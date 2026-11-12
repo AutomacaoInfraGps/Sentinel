@@ -9,6 +9,22 @@ from services.access_review_v1.queue import AccessReviewStorageError
 
 
 class AccessReviewApiTest(unittest.TestCase):
+    def test_event_total_survives_log_retention(self):
+        from threading import RLock
+        from datetime import datetime, timezone
+        source = Path(__file__).parents[2] / 'web_config.py'
+        tree = ast.parse(source.read_text(encoding='utf-8'))
+        function = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == '_append_background_job_event')
+        job = {'meta': {'events': []}}
+        namespace = {'_background_jobs_lock': RLock(), '_background_jobs': {'test': job},
+                     '_persist_access_review_job': Mock(), 'app': Mock(), 'datetime': datetime,
+                     'timezone': timezone, 'time': __import__('time')}
+        exec(compile(ast.Module(body=[function], type_ignores=[]), str(source), 'exec'), namespace)
+        for _ in range(1240):
+            namespace['_append_background_job_event']('test', 'windows', 'completed', 'Captura concluída.')
+        self.assertEqual(job['meta']['event_count'], 1240)
+        self.assertEqual(len(job['meta']['events']), 1000)
+
     def setUp(self):
         self.app = Flask(__name__)
         self.enqueue = Mock(return_value=1)
@@ -30,6 +46,19 @@ class AccessReviewApiTest(unittest.TestCase):
         response = self.client.post('/api/revisao-acessos/executions', json={'mode':'completa', 'audits':['linux','firewalls']})
         self.assertEqual(response.status_code, 202)
         self.enqueue.assert_called_once_with('job-1', 'completa', ['linux','firewalls'])
+
+    def test_accepts_only_known_windows_collection_outputs(self):
+        response = self.client.post('/api/revisao-acessos/executions', json={
+            'mode':'completa', 'audits':['windows'], 'windows_output':'xlsx'})
+        self.assertEqual(response.status_code, 202)
+        created = self.app.view_functions['api_executar_revisao_acessos'].__globals__['_create_background_job']
+        self.assertEqual(created.call_args.kwargs['meta']['windows_output'], 'xlsx')
+        for payload in (
+            {'mode':'completa', 'audits':['windows'], 'windows_output':'desconhecido'},
+            {'mode':'completa', 'audits':['linux'], 'windows_output':'xlsx'},
+        ):
+            with self.subTest(payload=payload):
+                self.assertEqual(self.client.post('/api/revisao-acessos/executions', json=payload).status_code, 400)
 
     def test_rejects_duplicates_and_arbitrary_names(self):
         for areas in ([], ['linux','linux'], ['arbitrary'], [123]):
@@ -95,6 +124,9 @@ class AccessReviewApiTest(unittest.TestCase):
         self.assertEqual(source.count('class="review-state-legend"'), 1)
         self.assertIn('class="execution-actions"', source)
         self.assertIn('id="selectedAuditCount"', source)
+        self.assertIn('id="windowsOutput"', source)
+        self.assertIn('windows_output:', source)
+        self.assertIn('Os modelos (DOCX) dos relatórios não foram encontrados:', source)
         self.assertNotIn('<select id="executionMode"', source)
         self.assertNotIn('auditoria', source.casefold())
         self.assertIn('.execution-event.retry', source)

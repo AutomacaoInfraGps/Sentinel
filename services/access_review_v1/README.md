@@ -2,6 +2,47 @@
 
 A automacao faz parte deste repositorio. A pagina `/revisao-acessos` executa as areas Windows, Linux, ADManager e Firewalls, isoladas ou em lote, pela mesma fila. O resultado e gravado diretamente no SQLite local e aparece no sino existente para operadores.
 
+## Coleta e finalizacao
+
+Linux, ADManager e Firewalls salvam o resultado completo antes do logout.
+Somente capturas obrigatorias presentes e validadas liberam esse marco.
+Logout/fechamento que falham geram aviso; a finalizacao web tem limite de
+20 segundos depois desse marco. Se travar, encerra-se somente a arvore do
+coletor iniciado e a montagem continua, sem repetir capturas. Navegadores
+externos via CDP nao sao encerrados pelo coletor. No AD Windows, fechamento
+das janelas tambem gera aviso separado, sem invalidar a coleta ja salva.
+O documento ainda precisa passar pela validacao para aprovar a revisao.
+
+## Coleta AD em paralelo
+
+Na revisao Windows com ambas as saidas, a consulta minima prepara as evidencias
+e a consulta completa do XLSX segue em outro PowerShell minimizado. Depois da
+ultima captura e do fechamento das janelas do AD, as demais areas usam a tela
+sequencialmente, sem aguardar o XLSX. O lote aguarda a consulta antes de concluir;
+falha da exportacao nao repete capturas preservadas. Saidas isoladas e remontagem
+mantem o processamento sequencial.
+
+## Metricas no historico
+
+O botao **Metricas**, em cada execucao, abre o resumo geral ou por sistema:
+duracao, capturas concluidas/com falha, tentativas, taxa de sucesso e regionais.
+As barras comparam a ultima coleta anterior de sucesso com o mesmo conjunto de
+revisoes e opcao Windows, dentro do historico retido. Remontagens nao contam
+como novas capturas. Registros antigos sem telemetria exibem `—`, nunca zero presumido.
+
+As metricas numericas ficam no payload sanitizado do SQLite, antes da limpeza
+dos PNGs. Falhas sao tecnicas; nao substituem a conferencia visual das imagens.
+A media regional considera o tempo medido nas capturas dessas regionais;
+o ritmo do velocimetro usa capturas concluidas por minuto de coleta.
+Barras, ponteiro e contadores animam uma vez, sem bibliotecas adicionais, e respeitam
+`prefers-reduced-motion`. O velocimetro usa escala fixa de 0 a 15 capturas/min,
+do vermelho (lento) ao azul (rapido), independente da coleta anterior.
+FortiManager e suas capturas regionais aparecem juntos, sem duplicar totais.
+Barras comparativas so aparecem quando os dois valores estao registrados.
+O painel abre em sequencia curta (menos de um segundo), revelando resumo,
+sistemas e comparativo. Contadores encerram ao fechar ou trocar a visao;
+nao ha animacao continua nem temporizadores permanentes.
+
 ## Preparacao
 
 Na raiz do Sentinel, usando seu ambiente Python:
@@ -103,3 +144,28 @@ Os eventos de fila/execucao e mensagens amigaveis ficam no estado persistente do
 ```
 
 Os testes usam configuracoes e documentos sinteticos, sem acessar os sistemas auditados.
+
+
+## Revisão do AD V2
+
+As revisões completas da área Windows utilizam o coletor PowerShell V2 e geram
+`Revisao-Acessos-AD.docx` e `Usuarios-AD.xlsx`, com contas ativas e desativadas.
+A coleta usa a identidade Windows real, descobre o domínio e não exige um modelo
+DOCX externo. As evidências antigas ainda podem ser remontadas pelo fluxo V1.
+
+Consulte [AD-V2.md](AD-V2.md) para o fluxo e os requisitos.
+A revisão de contas locais de servidores e a solução de sessão gráfica ativa
+continuam pendentes. A documentação em
+[DESCOBERTA-AD.md](DESCOBERTA-AD.md) descreve o fluxo anterior.
+
+## Padrão dos documentos
+
+Linux, ADManager Plus e Firewalls seguem a abertura e a hierarquia de tópicos
+do AD V2, com os campos técnicos adaptados a cada sistema. As listas presentes
+nos prints não são transcritas em tabelas ou parágrafos redundantes. Não há
+hyperlinks obrigatórios: referências são usadas somente quando necessárias.
+
+As novas coletas registram a identidade real do processo, o servidor coletor,
+o ambiente e os horários de início/fim em `metadados_documento`. A remontagem
+reutiliza esses dados preservados; campos ausentes nas coletas antigas aparecem
+como não registrados, sem assumir a identidade ou a máquina de quem remonta.

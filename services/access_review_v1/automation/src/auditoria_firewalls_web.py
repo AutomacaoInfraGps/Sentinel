@@ -3,8 +3,10 @@ from __future__ import annotations
 import argparse, ctypes, json, re, shutil, sys, time
 from datetime import datetime
 from pathlib import Path
-from access_review_progress import publish_detail, publish_progress
-from windows_evidence import capture_monitor
+from access_review_progress import publish_detail, publish_progress, publish_metric
+from windows_evidence import capture_monitor, settle_page
+from document_metadata import collection_metadata
+from collection_completion import commit_collection, save_result, supervise, safe_logout, close_browser
 
 CODE_ROOT = Path(__file__).resolve().parents[1]
 ROOT = Path(__import__("os").environ["SENTINEL_ACCESS_REVIEW_HOME"])
@@ -53,14 +55,13 @@ def selector(page, sels, label, timeout=30):
         time.sleep(.25)
     raise RuntimeError("Controle nao encontrado: "+label)
 
-def settle(page):
-    try: page.wait_for_load_state("networkidle",timeout=5000)
-    except Exception: pass
-    time.sleep(1)
+def settle(page, *, pause=1.75):
+    settle_page(page, network_idle_timeout=2000, pause=pause)
 
 def shot(page,path):
-    settle(page); page.evaluate("() => window.scrollTo(0,0)"); path.parent.mkdir(parents=True,exist_ok=True)
-    capture_monitor(page,path)
+    settle(page, pause=.25); page.evaluate("() => window.scrollTo(0,0)"); path.parent.mkdir(parents=True,exist_ok=True)
+    system='firewalls' if path.name.startswith('regional_') else 'fortianalyzer' if path.name=='p014_1.png' else 'fortimanager'
+    capture_monitor(page,path,system=system)
 
 def login(page,url,user,password):
     page.goto(url,wait_until="domcontentloaded")
@@ -75,7 +76,7 @@ def login(page,url,user,password):
         page.mouse.click(size["w"]*.5,size["h"]*.474); page.keyboard.type(user)
         page.mouse.click(size["w"]*.5,size["h"]*.527); page.keyboard.type(password)
     b=vis(page.get_by_role("button",name=re.compile("login|sign in|entrar",re.I))) or selector(page,["button[type='submit']","input[type='submit']"],"login")
-    b.click(); settle(page)
+    b.click(no_wait_after=True); settle(page)
 
 def click(page,name):
     x=control(page,name); x.scroll_into_view_if_needed(); x.click(); settle(page)
@@ -169,40 +170,38 @@ def logout(page):
     return False
 
 def discover_devices(page):
-    names=[]; unchanged=0
-    for _ in range(60):
-        state=page.evaluate("""
+    names = []
+    for _ in range(1000):
+        state = page.evaluate("""
         () => {
-          const valid = e => {
-            const r=e.getBoundingClientRect(), t=(e.innerText||'').trim();
-            return r.width>0 && r.height>0 && r.x>=240 && r.x<=500 && /^FGT_[A-Z0-9_&.-]+$/i.test(t);
-          };
-          const items=[...document.querySelectorAll('*')].filter(valid);
-          const marker=[...document.querySelectorAll('*')].find(e => {
-            const r=e.getBoundingClientRect(), t=(e.innerText||'').trim();
-            return r.width>0 && r.height>0 && r.x>=240 && r.x<=500 && /^NAO_INTEGRADOS(?:\\s*\\(\\d+\\))?$/i.test(t);
-          });
+          const visible=e=>{const r=e.getBoundingClientRect();return r.width>0&&r.height>0&&r.x>=240&&r.x<=500&&r.y>=70&&r.y<innerHeight;};
+          const leaves=[...document.querySelectorAll('span,a,[role=treeitem]')]
+            .filter(e=>visible(e)&&!e.querySelector('span,a,[role=treeitem]'))
+            .map(e=>({e,t:(e.innerText||'').trim(),y:e.getBoundingClientRect().y}))
+            .filter(x=>x.t.length>1);
+          const marker=leaves.find(x=>/^NAO_INTEGRADOS(?:\s*\(\d+\))?$/i.test(x.t));
+          const items=leaves.filter(x=>!/^Managed FortiGate(?:\s*\(\d+\))?$/i.test(x.t)&&
+            !/^NAO_INTEGRADOS/i.test(x.t)&&(!marker||x.y<marker.y));
+          const anchor=(items[0]||marker||{}).e;
           let scroller=null;
-          const anchor=items[0] || marker;
-          if(anchor){
-            for(let p=anchor.parentElement;p;p=p.parentElement){
-              if(p.scrollHeight>p.clientHeight+20){scroller=p;break;}
-            }
-          }
-          const before=scroller ? scroller.scrollTop : 0;
-          const maximum=scroller ? scroller.scrollHeight-scroller.clientHeight : 0;
-          if(scroller) scroller.scrollTop=Math.min(maximum,before+Math.max(300,scroller.clientHeight*.75));
-          return {names:items.map(e=>(e.innerText||'').trim()),marker:!!marker,before,maximum,after:scroller?scroller.scrollTop:0};
+          if(anchor)for(let p=anchor.parentElement;p;p=p.parentElement)
+            if(p.scrollHeight>p.clientHeight+20){scroller=p;break;}
+          const before=scroller?scroller.scrollTop:0;
+          if(scroller)scroller.scrollTop=Math.min(scroller.scrollHeight-scroller.clientHeight,before+Math.max(100,scroller.clientHeight*.7));
+          return {names:items.map(x=>x.t),marker:!!marker,moved:!!scroller&&scroller.scrollTop>before+1};
         }
         """)
-        old=len(names)
-        for value in state["names"]:
-            if value not in names: names.append(value)
-        unchanged = unchanged+1 if len(names)==old else 0
-        if state["marker"] or state["after"]>=state["maximum"] or unchanged>=2: break
-        time.sleep(.15)
-    if not names: raise RuntimeError("Nenhum dispositivo encontrado na arvore Managed FortiGate")
-    return names
+        for name in state['names']:
+            if name not in names:
+                names.append(name)
+        if state['marker']:
+            if not names:
+                raise RuntimeError('Nenhum dispositivo antes de NAO_INTEGRADOS')
+            return names
+        if not state['moved']:
+            raise RuntimeError('Lista incompleta: marcador NAO_INTEGRADOS não foi localizado')
+        time.sleep(.2)
+    raise RuntimeError('Lista não terminou no marcador NAO_INTEGRADOS')
 
 def device_search(page):
     for f in page.frames:
@@ -213,7 +212,7 @@ def device_search(page):
             if box and 240 <= box["x"] <= 520 and box["y"] < 100: return item
     raise RuntimeError("Campo de busca da lista de dispositivos nao encontrado")
 
-def open_device(page,name):
+def open_device(page,name,*,first=False):
     search=device_search(page); search.fill(name); time.sleep(.5)
     for f in page.frames:
         loc=f.get_by_text(name,exact=True)
@@ -222,33 +221,30 @@ def open_device(page,name):
             if not item.is_visible(): continue
             box=item.bounding_box()
             if box and 240 <= box["x"] <= 550:
-                item.click(); settle(page); return
+                item.click(); settle(page, pause=1.75 if first else .25); return
     raise RuntimeError("Dispositivo nao encontrado no painel esquerdo: "+name)
 
 def open_device_administrators(page):
     # Menu horizontal da configuracao do FortiGate, acima da tabela.
-    candidates=[]
-    for f in page.frames:
-        loc=f.get_by_text(re.compile(r"^System(?::.*)?$",re.I))
-        for i in range(loc.count()):
-            item=loc.nth(i)
-            if item.is_visible():
-                box=item.bounding_box()
-                if box and box["x"]>500 and box["y"]<130: candidates.append(item)
-    if not candidates: raise RuntimeError("Menu System do FortiGate nao encontrado")
-    candidates[0].click(); time.sleep(.4)
-    for f in page.frames:
-        loc=f.get_by_text("Administrators",exact=True)
-        for i in range(loc.count()):
-            item=loc.nth(i)
-            if not item.is_visible(): continue
-            box=item.bounding_box()
-            if box and box["x"]>500 and box["y"]<250:
-                item.click(force=True); settle(page); return
-    raise RuntimeError("Administrators do menu System do FortiGate nao encontrado")
+    for name,max_y in [(re.compile(r"^System(?::.*)?$",re.I),130),("Administrators",250)]:
+        deadline=time.monotonic()+10
+        while time.monotonic()<deadline:
+            candidates=[]
+            for f in page.frames:
+                loc=f.get_by_text(name,exact=True)
+                for i in range(loc.count()):
+                    item=loc.nth(i)
+                    if not item.is_visible(): continue
+                    box=item.bounding_box()
+                    if box and box["x"]>500 and box["y"]<max_y: candidates.append(item)
+            if candidates:
+                candidates[0].click(); settle(page); break
+            time.sleep(.1)
+        else:
+            raise RuntimeError("Menu System/Administrators do FortiGate nao ficou disponivel")
 
 def main():
-    ap=argparse.ArgumentParser(); ap.add_argument("--config",type=Path,required=True); ap.add_argument("--credentials",type=Path,required=True); ap.add_argument("--output",type=Path,required=True); ap.add_argument("--headless",action="store_true"); ap.add_argument("--cdp-url"); a=ap.parse_args()
+    ap=argparse.ArgumentParser(); ap.add_argument("--config",type=Path,required=True); ap.add_argument("--credentials",type=Path,required=True); ap.add_argument("--output",type=Path,required=True); ap.add_argument("--headless",action="store_true"); ap.add_argument("--cdp-url"); ap.add_argument('--collection-worker',action='store_true',help=argparse.SUPPRESS); a=ap.parse_args()
     if a.headless: raise ValueError("O modo headless não pode gerar evidências porque não exibe a barra de tarefas do Windows.")
     cfg=json.loads(a.config.read_text(encoding="utf-8-sig")); sec=env(a.credentials); out=a.output.resolve(); out.mkdir(parents=True,exist_ok=True)
     archive=None; existing=list(out.glob("*.png"))
@@ -256,7 +252,7 @@ def main():
         arc=ROOT/"dados"/"execucoes"/"Firewalls"/"prints_substituidos"/datetime.now().strftime("%Y%m%d-%H%M%S"); arc.mkdir(parents=True)
         for p in existing: shutil.move(str(p),str(arc/p.name))
         archive=str(arc)
-    result={"executado_em":datetime.now().astimezone().isoformat(timespec="seconds"),"capturas":[],"regionais":[],"arquivo_anterior":archive,"logout":{}}
+    result={"metadados_documento":collection_metadata(),"executado_em":datetime.now().astimezone().isoformat(timespec="seconds"),"capturas":[],"regionais":[],"arquivo_anterior":archive,"logout":{}}
     diag=ROOT/"dados"/"execucoes"/"Firewalls"; diag.mkdir(parents=True,exist_ok=True); step="inicio"
     for stale in (diag/"Erro-AuditoriaFirewalls.json",diag/"Erro-AuditoriaFirewalls.png"):
         stale.unlink(missing_ok=True)
@@ -271,9 +267,11 @@ def main():
         if not a.headless:
             s=ctx.new_cdp_session(page); wid=s.send("Browser.getWindowForTarget")["windowId"]; s.send("Browser.setWindowBounds",{"windowId":wid,"bounds":{"windowState":"maximized"}})
         try:
+            current_system='fortianalyzer'; publish_metric(current_system,'start')
             step="FortiAnalyzer login"; publish_progress('fortianalyzer_login',18); login(page,cfg["fortianalyzer_url"],sec["FORTIANALYZER_USUARIO"],sec["FORTIANALYZER_SENHA"])
             step="FortiAnalyzer ADOM"; publish_progress('fortianalyzer_adom',27); open_adom(page,cfg["fortianalyzer_adom"],"System Settings")
-            step="FortiAnalyzer Administrators"; click_or_point(page,"System Settings",.065,.417); click_or_point(page,"Administrators",.07,.50); control(page,re.compile(r"System Administrator",re.I),10); shot(page,out/"p014_1.png"); result["capturas"].append("p014_1.png"); result["fortianalyzer_administrators"]=tables(page); result["logout"]["fortianalyzer"]=logout(page)
+            step="FortiAnalyzer Administrators"; click_or_point(page,"System Settings",.065,.417); click_or_point(page,"Administrators",.07,.50); control(page,re.compile(r"System Administrator",re.I),10); shot(page,out/"p014_1.png"); result["capturas"].append("p014_1.png"); result["fortianalyzer_administrators"]=tables(page); result["logout"]["fortianalyzer"]=safe_logout(lambda:logout(page),result)
+            publish_metric(current_system,'finish'); current_system='fortimanager'; publish_metric(current_system,'start')
             step="FortiManager login"; publish_progress('fortimanager_login',38); login(page,cfg["fortimanager_url"],sec["FORTIMANAGER_USUARIO"],sec["FORTIMANAGER_SENHA"])
             step="FortiManager ADOM"; publish_progress('fortimanager_adom',46); open_adom(page,cfg["fortimanager_adom"],"Device Manager")
             step="FortiManager Device & Groups"; click(page,"Device Manager"); click(page,"Device & Groups")
@@ -281,26 +279,38 @@ def main():
             devices=discover_devices(page); result["dispositivos_descobertos"]=devices
             step="FortiManager Administrators"; click(page,"System Settings"); click(page,"Administrators"); shot(page,out/"p008_1.png"); result["capturas"].append("p008_1.png"); result["fortimanager_administrators"]=tables(page)
             step="retorno aos dispositivos"; click(page,"Device Manager"); click(page,"Device & Groups")
+            publish_metric(current_system,'finish'); current_system='firewalls'; publish_metric(current_system,'start')
+            publish_metric(current_system,'scope',count=len(devices))
             for index,name in enumerate(devices):
+                regional_started=time.monotonic()
                 publish_detail('Administradores do firewall', target=name)
                 publish_progress('firewall_devices', 56 + int(((index + 1) / max(len(devices), 1)) * 14), current=index + 1, total=len(devices))
-                step=f"regional {index+1}: {name}"; open_device(page,name)
+                step=f"regional {index+1}: {name}"; open_device(page,name,first=index==0)
                 if index==0: open_device_administrators(page)
                 filename=f"regional_{index+1:03}.png"
                 shot(page,out/filename); result["capturas"].append(filename); result["regionais"].append({"ordem":index+1,"dispositivo":name,"evidencia":filename,"administradores":tables(page)})
-            result["logout"]["fortimanager"]=logout(page)
+                publish_metric(current_system,'region_time',seconds=time.monotonic()-regional_started)
+            publish_metric(current_system,'finish')
+            result['metadados_documento']['fim']=datetime.now().astimezone().isoformat(timespec='seconds')
+            commit_collection(result,out,diag,ROOT,'firewalls')
             publish_progress('collecting_done',74)
+            step='logout final'
+            result['logout']['fortimanager']=safe_logout(lambda:logout(page),result)
+            save_result(result,diag,'firewalls')
         except Exception as e:
+            publish_metric(current_system,'finish' if result.get('coleta_completa') else 'failed')
             publish_detail(step, status='warning', error=e)
             (diag/"Erro-AuditoriaFirewalls.json").write_text(json.dumps({"etapa":step,"erro":"Falha na coleta da area.","tipo":type(e).__name__},ensure_ascii=False,indent=2),encoding="utf-8")
             try: capture_monitor(page,diag/"Erro-AuditoriaFirewalls.png")
             except Exception: pass
             raise RuntimeError(f"Falha na etapa '{step}': {e}") from e
         finally:
-            ctx.close()
-            if not external_browser: browser.close()
-    (diag/"Resultado-AuditoriaFirewalls.json").write_text(json.dumps(result,ensure_ascii=False,indent=2),encoding="utf-8")
+            close_browser(ctx,browser,external_browser,result)
+    if result['finalizacao']=='PENDENTE': result['finalizacao']='CONCLUIDA'
+    save_result(result,diag,'firewalls')
     print(json.dumps({"capturas":len(result["capturas"]),"regionais":len(result["regionais"]),"logout":result["logout"]},ensure_ascii=False))
 if __name__=="__main__":
-    try: main()
+    try:
+        if '--collection-worker' in sys.argv[1:]: main()
+        else: raise SystemExit(supervise(Path(__file__),sys.argv[1:],ROOT,'firewalls'))
     except Exception as e: print("FALHA:",e,file=sys.stderr); raise SystemExit(1)

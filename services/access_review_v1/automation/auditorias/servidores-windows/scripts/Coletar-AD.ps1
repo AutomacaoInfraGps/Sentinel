@@ -1,4 +1,4 @@
-﻿<##
+<##
 .SYNOPSIS
     Coleta dados de leitura do AD e gera um rascunho da auditoria de servidores Windows.
 .DESCRIPTION
@@ -100,8 +100,7 @@ $ous = @()
 try {
     # Consulta toda a subárvore. A identificação de uma filial é feita depois
     # pelas ACLs e grupos GGS explícitos, sem lista fixa de estados ou cidades.
-    $ous = @(Get-ADOrganizationalUnit -SearchBase $OuRegionais -SearchScope Subtree -Filter * -ErrorAction Stop |
-        Where-Object { $_.Name -notin @('Block_Rev_Acesso', 'Computadores', 'Demitidos') } |
+    $ous = @(Get-ADOrganizationalUnit -SearchBase $OuRegionais -SearchScope Subtree -Filter * -Properties nTSecurityDescriptor -ErrorAction Stop |
         Sort-Object DistinguishedName)
 }
 catch { $falhas.Add("Inventário de OUs: $($_.Exception.Message)") }
@@ -110,7 +109,8 @@ $dadosOus = @()
 foreach ($ou in $ous) {
     $regras = @()
     try {
-        $acl = Get-Acl -Path ('AD:\' + $ou.DistinguishedName) -ErrorAction Stop
+        $acl = $ou.nTSecurityDescriptor
+        if ($null -eq $acl) { throw 'Descritor de segurança da OU indisponível.' }
         $regras = @($acl.Access | Where-Object {
             $_.IdentityReference.Value -match '(?i)GGS_|Domain Admins'
         } | ForEach-Object {
@@ -121,7 +121,7 @@ foreach ($ou in $ous) {
                 Herdada = [bool]$_.IsInherited
                 Abrangencia = [string]$_.InheritanceType
             }
-        } | Sort-Object Principal, Direitos -Unique)
+        } | Sort-Object Principal, Tipo, Direitos, Herdada, Abrangencia -Unique)
     }
     catch { $falhas.Add("ACL da OU $($ou.DistinguishedName): $($_.Exception.Message)") }
     $associados = @($regras | Where-Object { -not $_.Herdada } | ForEach-Object {
@@ -139,7 +139,14 @@ foreach ($ou in $ous) {
 }
 Write-Output "OUs consultadas: $($dadosOus.Count)"
 
+$servidoresDominio = $null
+try {
+    $servidoresDominio = & (Join-Path $PSScriptRoot 'Coletar-ServidoresDominio.ps1') -DominioDn $dominio.DistinguishedName -DominioDNS $dominio.DNSRoot
+}
+catch { $falhas.Add("Inventário de servidores: $($_.Exception.Message)") }
+
 $dados = [pscustomobject]@{
+    ServidoresDominio = $servidoresDominio
     ColetadoEm = $instante.ToString('yyyy-MM-dd HH:mm:ss zzz')
     Dominio = $dominio.DNSRoot
     OuRegionais = $OuRegionais
@@ -155,6 +162,7 @@ $modelo = Join-Path $ProjectRoot 'modelos\Auditoria Galaxia Servidores Windows -
 $inventario = Join-Path $ProjectRoot 'dados\execucoes\Inventario-Evidencias-ServidoresWindows.json'
 & $python.Source (Join-Path $CodeRoot 'src\gerar_inventario_evidencias.py') $modelo $json
 if ($LASTEXITCODE -ne 0) { throw 'Falha ao gerar o inventário de evidências.' }
+$modelo = (Get-Content -Raw -Encoding UTF8 -LiteralPath $inventario | ConvertFrom-Json).modelo_gerado
 $docx = Join-Path $PastaSaida 'Auditoria Galaxia Servidores Windows - Rascunho Visual.docx'
 & $python.Source (Join-Path $CodeRoot 'src\render_servidores_windows_template.py') $modelo $inventario $docx
 if ($LASTEXITCODE -ne 0) { throw 'Falha ao gerar o DOCX.' }

@@ -49,6 +49,14 @@ def _remount_diagnostics(root, area):
     label, folder = AREAS[area]
     evidence = root / 'dados' / 'evidencias' / folder
     missing = []
+    if area == 'windows' and (root / 'dados/execucoes/ServidoresWindows/Resultado-AD-V2.json').is_file():
+        from .ad_v2 import evidence_files
+        try:
+            evidence_files(root)
+            return []
+        except (OSError, ValueError, KeyError, TypeError):
+            return [_diagnostic('remount_evidence_missing', f'{label}: coleta AD V2 incompleta ou alterada.',
+                                'Execute uma nova coleta completa do AD.', area)]
     if area == 'windows':
         inventory_path = root / 'dados' / 'execucoes' / 'Inventario-Evidencias-ServidoresWindows.json'
         try:
@@ -65,6 +73,26 @@ def _remount_diagnostics(root, area):
             missing = ['inventario']
     else:
         missing = [slot for slot in EVIDENCE_SLOTS[area] if not (evidence / f'{slot}.png').is_file()]
+
+    if area == 'linux':
+        data_path = root / 'dados' / 'execucoes' / folder / 'Dados-AuditoriaLinux.json'
+        try:
+            data = _read_object(data_path)
+            manifest = data.get('evidencias')
+            if manifest is not None:
+                missing = []
+                for system in ('zabbix', 'grafana'):
+                    names = manifest.get(system)
+                    if not isinstance(names, list) or not names or len(set(names)) != len(names):
+                        raise ValueError()
+                    for name in names:
+                        if not isinstance(name, str) or Path(name).name != name or not name.endswith('.png'):
+                            raise ValueError()
+                        target = (evidence / name).resolve()
+                        if not target.is_relative_to(evidence.resolve()) or not target.is_file():
+                            missing.append(system)
+        except (OSError, ValueError, TypeError, AttributeError):
+            missing.append('dados_linux')
 
     if area == 'firewalls':
         result_path = root / 'dados' / 'execucoes' / folder / 'Resultado-AuditoriaFirewalls.json'
@@ -144,7 +172,9 @@ def configuration_diagnostics(root=DATA_ROOT, selected=None, mode='completa'):
                 'area_disabled', f'{label} está desabilitada.',
                 'Habilite essa área na configuração geral da Revisão de Acessos.', area,
             ))
-        if not (root / 'modelos' / MODELS[area]).is_file():
+        legacy_model = area != 'windows' or (mode == 'somente_montagem' and not
+            (root / 'dados/execucoes/ServidoresWindows/Resultado-AD-V2.json').is_file())
+        if legacy_model and not (root / 'modelos' / MODELS[area]).is_file():
             diagnostics.append(_diagnostic(
                 'model_missing', f'{label}: o modelo do relatório não foi encontrado.',
                 'Disponibilize o modelo DOCX esperado antes de executar esta revisão.', area,

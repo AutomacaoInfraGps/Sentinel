@@ -12,6 +12,7 @@ from typing import Mapping
 from zoneinfo import ZoneInfo
 
 from .settings import DATA_ROOT
+from .metrics import sanitize_metrics
 
 
 ALLOWED_ORIGIN = "automacao-auditoria"
@@ -120,6 +121,7 @@ def sanitize_audit_payload(payload):
         if failure_stage not in (None, 'collection', 'document'):
             raise AuditPayloadError('Etapa de falha inválida.')
         audit['failure_stage'] = failure_stage
+        audit['metrics'] = sanitize_metrics(item.get('metrics'))
         if item.get("erro_amigavel") not in (None, ""):
             audit["erro_amigavel"] = _text(
                 item.get("erro_amigavel"), f"{prefix}.erro_amigavel", 500
@@ -138,6 +140,7 @@ def sanitize_audit_payload(payload):
         "resumo": {
             "executado_em": executed_at,
             "somente_montagem": _boolean(raw_summary.get("somente_montagem"), "resumo.somente_montagem"),
+            "windows_output": raw_summary.get('windows_output') if raw_summary.get('windows_output') in ('ambos', 'xlsx', 'evidencias') else None,
             "navegador_compartilhado": _boolean(raw_summary.get("navegador_compartilhado"), "resumo.navegador_compartilhado"),
             "documentos_validos": _boolean(raw_summary.get("documentos_validos"), "resumo.documentos_validos"),
             "prints_removidos": _integer(raw_summary.get("prints_removidos"), "resumo.prints_removidos"),
@@ -248,7 +251,7 @@ def _notification(payload, root=DATA_ROOT):
     for item in reviews:
         state = 'success' if item['status'] == 'OK' else item.get('failure_stage') or 'unknown'
         available = state == 'document' and recovery_available(root, payload['execucao_id'], item['id'])
-        states.append({'id': item['id'], 'name': item['nome'], 'state': state,
+        states.append({'id': item['id'], 'name': item['nome'], 'state': state, 'attempts': item['tentativas'],
                        'can_regenerate': available,
                        'reason': ('Evidências completas e preservadas.' if available else
                                   'Documento concluído — disponível para download.' if state == 'success' else
@@ -267,7 +270,11 @@ def _notification(payload, root=DATA_ROOT):
         "occurred_at": payload["data"],
         "log_label": local_time.strftime('RevAcc_%Y-%m-%d_%H:%M:%S'),
         "duration_seconds": duration,
+        "mode": 'somente_montagem' if payload['resumo']['somente_montagem'] else 'completa',
+        "windows_output": payload['resumo'].get('windows_output'),
+        "started_at": started.isoformat(),
         "reviews": states,
+        "metrics": {item['id']: item.get('metrics') for item in reviews},
         "source_execution_id": payload.get('source_execution_id'),
         "url": f"/revisao-acessos?execucao={payload['execucao_id']}",
     }

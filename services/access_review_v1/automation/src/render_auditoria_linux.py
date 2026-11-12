@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from document_footer import add_generation_footer
+
 import argparse
 import copy
 import io
@@ -198,6 +200,7 @@ def render(model: Path, evidence_dir: Path, target: Path, data_path: Path | None
     if body is None:
         raise ValueError("Documento sem corpo")
 
+    data = {}
     table_counts = {"zabbix": 0, "grafana": 0}
     if data_path is not None and data_path.is_file():
         data = json.loads(data_path.read_text(encoding="utf-8-sig"))
@@ -241,6 +244,26 @@ def render(model: Path, evidence_dir: Path, target: Path, data_path: Path | None
             if slot not in SLOTS:
                 raise ValueError(f"Imagem inesperada no modelo: {slot}")
             found_slots.add(slot)
+            manifest = data.get("evidencias")
+            if manifest is not None:
+                if slot == "p024_1":
+                    remove_drawing(paragraph, blip)
+                    continue
+                system = "zabbix" if slot == "p005_1" else "grafana"
+                names = manifest.get(system)
+                if not isinstance(names, list) or not names:
+                    raise ValueError("Manifesto de evidências incompleto")
+                if len(set(names)) != len(names):
+                    raise ValueError("Evidências duplicadas no manifesto")
+                for index, name in enumerate(names):
+                    path = evidence_dir / name
+                    if Path(name).name != name or not path.resolve().is_relative_to(evidence_dir.resolve()) or not path.is_file():
+                        raise ValueError("Evidência ausente ou fora da pasta autorizada")
+                    target_paragraph = paragraph if index == 0 else image_only_paragraph(paragraph)
+                    bind(target_paragraph, path, f"{slot}_capture{index+1}")
+                    if index:
+                        insertions.append((paragraph, target_paragraph))
+                continue
             path = evidence_dir / f"{slot}.png"
             if not path.is_file():
                 remove_drawing(paragraph, blip)
@@ -258,7 +281,7 @@ def render(model: Path, evidence_dir: Path, target: Path, data_path: Path | None
         missing = ", ".join(sorted(SLOTS - found_slots))
         raise ValueError(f"O modelo não contém todos os espaços esperados: {missing}")
 
-    for paragraph, addition in insertions:
+    for paragraph, addition in reversed(insertions):
         body.insert(list(body).index(paragraph) + 1, addition)
 
     for doc_id, item in enumerate(document.findall(".//wp:docPr", NS), 1):
@@ -278,12 +301,14 @@ def render(model: Path, evidence_dir: Path, target: Path, data_path: Path | None
         )
         for name, payload in media.items():
             output.writestr(name, payload)
+    add_generation_footer(temporary, system='Zabbix e Grafana', report='linux',
+                          metadata=data.get('metadados_documento') or {'inicio':data.get('coletado_em')})
     temporary.replace(target)
 
     return {
         "documento": str(target.resolve()),
         "posicoes_preenchidas": len(captured_slots),
-        "total_posicoes": len(SLOTS | EXTRA_SLOTS),
+        "total_posicoes": len(captured_slots) if data.get("evidencias") else len(SLOTS | EXTRA_SLOTS),
         "capturas": captured_slots,
         "linhas_tabelas": table_counts,
     }

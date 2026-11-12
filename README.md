@@ -42,6 +42,11 @@ python executar_tudo.py --no-browser
 
 A aplicacao fica disponivel em `http://localhost:5000`.
 
+As dependencias Python ficam centralizadas no `requirements.txt`, inclusive
+para a Revisao de Acessos e o catalogo FortiOS.
+Para verificar a importacao real do servidor, em processo isolado e com dados
+temporarios, execute `python -B -m unittest tests.unit.web_config_import_test -v`.
+
 ## Atualizacao e cache
 
 O checklist executa o lote completo e gera a primeira fotografia/cache do dia.

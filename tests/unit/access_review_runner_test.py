@@ -6,11 +6,11 @@ import threading
 import subprocess
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import patch, Mock
 import zipfile
 
 from services.access_review_v1.runner import (
-    AccessReviewRunnerError, _drain_details, _wait_with_progress, _windows_failure_message, run_access_review, runner_status,
+    AccessReviewRunnerError, _drain_details, _wait_with_progress, _windows_failure_message, cancellation_path, run_access_review, runner_status,
 )
 from services.access_review_v1.setup import initialize
 from services.access_review_v1.settings import EVIDENCE_SLOTS, MODELS
@@ -55,6 +55,10 @@ class AccessReviewRunnerTest(unittest.TestCase):
         firewall_result = self.root / 'dados' / 'execucoes' / 'Firewalls' / 'Resultado-AuditoriaFirewalls.json'
         firewall_result.parent.mkdir(parents=True, exist_ok=True)
         firewall_result.write_text('{"regionais": []}')
+        linux_result = self.root / 'dados/execucoes/Linux/Dados-AuditoriaLinux.json'
+        linux_result.parent.mkdir(parents=True, exist_ok=True)
+        linux_result.write_text(json.dumps({'evidencias': {
+            'zabbix': ['p005_1.png'], 'grafana': ['p023_1.png', 'p024_1.png']}}))
 
     def tearDown(self):
         self.temp.cleanup()
@@ -104,6 +108,82 @@ class AccessReviewRunnerTest(unittest.TestCase):
         self.assertEqual(len(alerts), 1)
         self.assertEqual(alerts[0]['severity'], 'success')
 
+    def test_failure_after_collection_does_not_repeat_screenshots(self):
+        config_path=self.root/'config/auditorias.json'
+        config=json.loads(config_path.read_text());config['tentativas']=3
+        config_path.write_text(json.dumps(config))
+        class Process:
+            def wait(self, timeout):
+                Path(str(progress)+'.collected').write_text('OK')
+                return 1
+        def spawn(command,**options):
+            nonlocal progress
+            progress=options['env']['SENTINEL_ACCESS_REVIEW_PROGRESS_FILE']
+            return Process()
+        progress=None
+        with patch('services.access_review_v1.runner.configuration_issues',return_value=[]):
+            factory=Mock(side_effect=spawn)
+            result=run_access_review('completa',audit_ids=['admanager'],root=self.root,popen_factory=factory)
+        self.assertFalse(result['success'])  # Documento nao foi gerado: nao inventar sucesso.
+        self.assertEqual(factory.call_count,1)
+        notification=load_access_review_notifications(authorized=True,path=self.root/'executions.sqlite3')[0]
+        self.assertEqual(notification['reviews'][0]['state'],'document')
+
+    def test_ad_xlsx_continues_while_other_areas_capture_without_repeating_ad(self):
+        root = self.root
+        calls, values = [], []
+        other_captures_done = threading.Event()
+        desktop_marker = None
+        windows_polls = 0
+        windows_doc = root / 'dados/execucoes/ServidoresWindows/Revisao-Acessos-AD.docx'
+
+        class Process:
+            def __init__(self, area):
+                self.area = area
+
+            def poll(self):
+                nonlocal windows_polls
+                if self.area == 'windows':
+                    windows_polls += 1
+                    if windows_polls == 2:
+                        desktop_marker.write_text('OK')
+                    if not other_captures_done.is_set():
+                        return None  # XLSX ainda consultando; as capturas ja podem continuar.
+                    document(windows_doc)
+                    return 2  # Falha do XLSX nao pode repetir as capturas do AD.
+                folder = {'linux': 'Linux', 'admanager': 'ADManager'}[self.area]
+                document(root / 'dados/execucoes' / folder / f'Revisao-{self.area}-20261112-123456-789.docx')
+                if self.area == 'admanager':
+                    other_captures_done.set()
+                return 0
+
+        def spawn(command, **options):
+            nonlocal desktop_marker
+            area = command[command.index('-Area') + 1]
+            calls.append(area)
+            if area == 'windows':
+                desktop_marker = Path(options['env']['SENTINEL_ACCESS_REVIEW_PROGRESS_FILE'] + '.desktop-released')
+            else:
+                self.assertTrue(desktop_marker.is_file(), 'Outra GUI iniciou antes da liberacao da tela')
+                self.assertGreaterEqual(windows_polls, 2)
+                self.assertFalse(other_captures_done.is_set(), 'XLSX foi aguardado antes das demais capturas')
+            return Process(area)
+
+        config_path = root / 'config/auditorias.json'
+        config = json.loads(config_path.read_text()); config['tentativas'] = 3
+        config_path.write_text(json.dumps(config))
+        with patch('services.access_review_v1.runner.configuration_issues', return_value=[]), \
+             patch('services.access_review_v1.runner.ad_v2_documents', return_value=([windows_doc], {'Estado': 'GERADO_COM_PENDENCIAS'})), \
+             patch('services.access_review_v1.runner.validate', return_value={'valido': True}):
+            result = run_access_review('completa', audit_ids=['windows', 'linux', 'admanager'],
+                root=root, popen_factory=spawn, progress=lambda percent, message: values.append(percent))
+        self.assertFalse(result['success'])
+        self.assertEqual(calls, ['windows', 'linux', 'admanager'])
+        self.assertEqual(values, sorted(values))
+        notification = load_access_review_notifications(authorized=True, path=root / 'executions.sqlite3')[0]
+        self.assertEqual([row['id'] for row in notification['reviews']], ['windows', 'linux', 'admanager'])
+        self.assertEqual([row['state'] for row in notification['reviews']], ['document', 'success', 'success'])
+
     def test_progress_uses_real_stage_file_and_never_moves_backwards(self):
         values = []
         root = self.root
@@ -122,6 +202,31 @@ class AccessReviewRunnerTest(unittest.TestCase):
         self.assertTrue(result['success'])
         self.assertEqual([value[0] for value in values], sorted(value[0] for value in values))
         self.assertTrue(any('validação' in message for _, message in values))
+
+    def test_cancelling_parallel_batch_joins_and_terminates_both_collectors(self):
+        execution_id = '550e8400-e29b-41d4-a716-446655440000'
+        calls = []
+
+        class Process:
+            def poll(self):
+                return None
+
+        def spawn(command, **options):
+            area = command[command.index('-Area') + 1]
+            calls.append(area)
+            if area == 'windows':
+                Path(options['env']['SENTINEL_ACCESS_REVIEW_PROGRESS_FILE'] + '.desktop-released').write_text('OK')
+            else:
+                cancellation_path(self.root, execution_id).write_text('CANCEL')
+            return Process()
+
+        with patch('services.access_review_v1.runner.configuration_issues', return_value=[]), \
+             patch('services.access_review_v1.runner._terminate_tree') as terminate:
+            with self.assertRaisesRegex(AccessReviewRunnerError, 'interrompida'):
+                run_access_review('completa', audit_ids=['windows', 'linux'], root=self.root,
+                    popen_factory=spawn, execution_id=execution_id)
+        self.assertEqual(calls, ['windows', 'linux'])
+        self.assertEqual(terminate.call_count, 2)
 
     def test_windows_final_failure_explains_incomplete_capture(self):
         result = self.root / 'dados' / 'execucoes' / 'ServidoresWindows' / 'Resultado-Teste-Completo.json'

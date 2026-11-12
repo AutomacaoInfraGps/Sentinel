@@ -660,6 +660,7 @@ def _append_background_job_event(job_id, audit_id, status, message):
         if not job:
             return None
         events = job.setdefault('meta', {}).setdefault('events', [])
+        job['meta']['event_count'] = max(job['meta'].get('event_count', 0), len(events)) + 1
         events.append({
             'audit_id': str(audit_id or ''),
             'status': str(status or ''),
@@ -1056,6 +1057,7 @@ def _run_access_review_job(job_id, mode, audit_ids):
         result = run_access_review(
             mode,
             audit_ids=audit_ids,
+            windows_output=(_get_background_job(job_id).get('meta') or {}).get('windows_output', 'ambos'),
             execution_id=job_id,
             source_execution_id=(_get_background_job(job_id).get('meta') or {}).get('source_execution_id'),
             progress=update_progress,
@@ -8042,7 +8044,7 @@ def api_background_job_status(job_id):
             'id', 'kind', 'status', 'percent', 'message', 'detail', 'created_at', 'updated_at'
         )}
         metadata = job.get('meta') or {}
-        public_job['meta'] = {key: metadata.get(key) for key in ('execution_started_at', 'execution_finished_at')}
+        public_job['meta'] = {key: metadata.get(key) for key in ('execution_started_at', 'execution_finished_at', 'audits', 'windows_output', 'mode', 'event_count')}
         public_job['meta']['events'] = metadata.get('events') or []
     return jsonify({
         'success': True,
@@ -11474,9 +11476,9 @@ def revisao_acessos():
 @app.get('/api/revisao-acessos/logs')
 @login_required
 def api_logs_revisao_acessos():
-    items = load_access_review_notifications(authorized=True, logger=current_app.logger, limit=8)
+    items = load_access_review_notifications(authorized=True, logger=current_app.logger, limit=500)
     return jsonify(success=True, logs=[{key: item.get(key) for key in (
-        'id', 'severity', 'log_label', 'url', 'duration_seconds', 'reviews', 'source_execution_id'
+        'id', 'severity', 'log_label', 'url', 'duration_seconds', 'reviews', 'source_execution_id', 'occurred_at', 'started_at', 'mode', 'windows_output', 'metrics'
     )} for item in items])
 
 
@@ -11548,7 +11550,7 @@ def api_executar_revisao_acessos():
     payload = request.get_json(silent=True)
     if not isinstance(payload, dict):
         return jsonify({'success': False, 'message': 'JSON invalido.'}), 400
-    if set(payload) - {'mode', 'audits', 'source_execution_id'}:
+    if set(payload) - {'mode', 'audits', 'source_execution_id', 'windows_output'}:
         return jsonify({'success': False, 'message': 'Campos de execucao invalidos.'}), 400
     mode = str(payload.get('mode') or '').strip().casefold()
     if mode not in {'completa', 'somente_montagem'}:
@@ -11563,6 +11565,9 @@ def api_executar_revisao_acessos():
         if audit_id not in allowed_audits or audit_id in normalized_audits:
             return jsonify({'success': False, 'message': 'Selecao de areas invalida.'}), 400
         normalized_audits.append(audit_id)
+    windows_output = str(payload.get('windows_output') or 'ambos').strip().casefold()
+    if windows_output not in {'evidencias', 'xlsx', 'ambos'} or ('windows' not in normalized_audits and windows_output != 'ambos'):
+        return jsonify({'success': False, 'message': 'Seleção da coleta de Servidores Windows inválida.'}), 400
     source_id = payload.get('source_execution_id')
     if mode == 'somente_montagem':
         from uuid import UUID
@@ -11590,7 +11595,8 @@ def api_executar_revisao_acessos():
         total=1,
         message='Preparando revisao de acessos...',
         detail='Aguardando a conclusão das revisões anteriores.',
-        meta={'mode': mode, 'audits': normalized_audits, 'events': [], 'source_execution_id': source_id},
+        meta={'mode': mode, 'audits': normalized_audits, 'events': [], 'source_execution_id': source_id,
+              'windows_output': windows_output},
     )
     _update_background_job(job_id, status='queued', message='Revisao adicionada a fila.')
     _append_background_job_event(job_id, 'queue', 'queued', 'Execucao adicionada a fila.')

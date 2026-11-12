@@ -15,7 +15,8 @@ from .settings import AREAS, DATA_ROOT
 
 def _final_name(area, name):
     if area == 'windows':
-        return name == 'Auditoria Galaxia Servidores Windows - Teste Completo.docx'
+        return name in {'Auditoria Galaxia Servidores Windows - Teste Completo.docx', 'Usuarios AD - Ativos.xlsx',
+                        'Revisao-Acessos-AD.docx', 'Usuarios-AD.xlsx'}
     return bool(re.fullmatch(rf'Revisao-{re.escape(area)}-\d{{8}}-\d{{6}}-?\d{{3}}\.docx', name))
 
 

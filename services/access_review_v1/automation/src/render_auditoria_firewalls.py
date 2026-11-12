@@ -32,19 +32,6 @@ def set_text(paragraph, value):
         ET.SubElement(run, f"{{{W}}}t").text = value
 
 
-def users_summary(rows):
-    found = []
-    for row in rows:
-        parts = row.split()
-        if len(parts) < 4 or not parts[0].isdigit() or "Local" not in parts:
-            continue
-        local = parts.index("Local")
-        if local > 1:
-            found.append(f"{parts[1]} ({parts[local - 1]})")
-    value = "; ".join(found) if found else "nenhum registro visível"
-    return f"Usuários e permissões identificados: {value}."
-
-
 def regional_headings(body):
     return [p for p in body.findall("w:p", NS) if re.match(r"^\d+\s+", ptext(p))]
 
@@ -98,10 +85,8 @@ def prepare_model(model, result, target):
         start = paragraphs.index(heading)
         image_index = next(i for i in range(start + 1, len(paragraphs)) if paragraphs[i].find(".//a:blip", NS) is not None)
         narrative = [p for p in paragraphs[start + 1:image_index] if ptext(p)]
-        if narrative:
-            set_text(narrative[0], users_summary(item.get("administradores", [])))
-            for paragraph in narrative[1:]:
-                set_text(paragraph, "")
+        for paragraph in narrative:
+            set_text(paragraph, "")
         slots.append(f"p{image_index:03}_1")
 
     entries["word/document.xml"] = engine.serialize_xml(root, namespaces)
@@ -133,7 +118,8 @@ def main():
             source = args.evidencias / item["evidencia"]
             shutil.copy2(source, evidence / f"{slot}.png")
         engine.SLOTS = base_slots | set(regional_slots)
-        rendered = engine.render(prepared, evidence, args.saida)
+        rendered = engine.render(prepared, evidence, args.saida, system='FortiManager, FortiAnalyzer e Firewalls',
+                                 report='firewalls', metadata=result.get('metadados_documento') or {'inicio':result.get('executado_em')})
 
     rendered.update({"tipo": "Auditoria Galaxia Firewalls", "regionais": len(regional_slots)})
     print(json.dumps(rendered, ensure_ascii=False))

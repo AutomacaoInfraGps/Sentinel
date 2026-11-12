@@ -11,8 +11,10 @@ import sys
 import time
 from datetime import datetime
 from pathlib import Path
-from access_review_progress import publish_detail, publish_progress
-from windows_evidence import capture_monitor
+from access_review_progress import publish_detail, publish_progress, publish_metric
+from windows_evidence import capture_monitor, settle_page
+from document_metadata import collection_metadata
+from collection_completion import commit_collection, save_result, supervise, safe_logout, close_browser
 
 
 CODE_ROOT = Path(__file__).resolve().parents[1]
@@ -106,11 +108,7 @@ def text_control(page, name: str, timeout_seconds: float = 20):
 
 
 def settle(page) -> None:
-    try:
-        page.wait_for_load_state("networkidle", timeout=8_000)
-    except Exception:
-        pass
-    time.sleep(0.7)
+    settle_page(page, network_idle_timeout=500, pause=.25)
 
 
 def screenshot(page, path: Path) -> None:
@@ -128,7 +126,7 @@ def screenshot(page, path: Path) -> None:
     )
     time.sleep(0.3)
     path.parent.mkdir(parents=True, exist_ok=True)
-    capture_monitor(page, path)
+    capture_monitor(page, path, system='admanager')
 
 
 def extract_tables(page) -> list[dict[str, object]]:
@@ -169,7 +167,7 @@ def login(page, url: str, username: str, password: str) -> None:
     submit = visible(page.get_by_role("button", name=re.compile(r"(login|sign in|entrar)", re.I)))
     if submit is None:
         submit = first_visible(page, ["button[type='submit']", "input[type='submit']"], "entrar no ADManager")
-    submit.click()
+    submit.click(no_wait_after=True)
     text_control(page, "Directory/Application Settings", timeout_seconds=25)
 
 
@@ -235,6 +233,7 @@ def main() -> None:
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--headless", action="store_true")
     parser.add_argument("--cdp-url")
+    parser.add_argument('--collection-worker',action='store_true',help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.headless:
         raise ValueError("O modo headless não pode gerar evidências porque não exibe a barra de tarefas do Windows.")
@@ -250,6 +249,7 @@ def main() -> None:
     output = args.output.resolve()
     archive = archive_existing(output)
     result = {
+        "metadados_documento": collection_metadata(),
         "executado_em": datetime.now().astimezone().isoformat(timespec="seconds"),
         "admanager_url": url,
         "arquivo_credenciais_exibido": False,
@@ -288,6 +288,7 @@ def main() -> None:
         page = context.new_page()
         maximize_window(context, page, args.headless)
         try:
+            publish_metric('admanager', 'start')
             step = "login"
             publish_progress('admanager_login', 18)
             login(page, url, secrets["ADMANAGER_USUARIO"], secrets["ADMANAGER_SENHA"])
@@ -309,13 +310,17 @@ def main() -> None:
             screenshot(page, target)
             result["capturas"].append(str(target))
             result["delegation"] = extract_tables(page)
+            publish_metric('admanager', 'finish')
+            result['metadados_documento']['fim']=datetime.now().astimezone().isoformat(timespec='seconds')
+            commit_collection(result,output,diagnostics,ROOT,'admanager')
+            publish_progress('collecting_done', 74)
 
             step = "logout"
             publish_progress('admanager_logout', 70)
-            logout(page)
-            result["logout"] = True
-            publish_progress('collecting_done', 74)
+            result["logout"] = safe_logout(lambda:logout(page),result)
+            save_result(result,diagnostics,'admanager')
         except Exception as error:
+            publish_metric('admanager', 'finish' if result.get('coleta_completa') else 'failed')
             publish_detail(step, target='ADManager Plus', status='warning', error=error)
             diagnostics.mkdir(parents=True, exist_ok=True)
             diagnostic = {"etapa": step, "erro": "Falha na coleta da area.", "tipo": type(error).__name__}
@@ -326,13 +331,10 @@ def main() -> None:
                 pass
             raise RuntimeError(f"Falha na etapa '{step}'.") from None
         finally:
-            context.close()
-            if not external_browser:
-                browser.close()
+            close_browser(context,browser,external_browser,result)
 
-    result_path = diagnostics / "Resultado-AuditoriaADManager.json"
-    result_path.parent.mkdir(parents=True, exist_ok=True)
-    result_path.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
+    if result['finalizacao']=='PENDENTE': result['finalizacao']='CONCLUIDA'
+    save_result(result,diagnostics,'admanager')
     print(json.dumps({
         "executado_em": result["executado_em"],
         "capturas": len(result["capturas"]),
@@ -344,7 +346,8 @@ def main() -> None:
 
 if __name__ == "__main__":
     try:
-        main()
+        if '--collection-worker' in sys.argv[1:]: main()
+        else: raise SystemExit(supervise(Path(__file__),sys.argv[1:],ROOT,'admanager'))
     except Exception as error:
         print(f"FALHA: {error}", file=sys.stderr)
         raise SystemExit(1)
