@@ -250,6 +250,7 @@ estao em [docs/ESTRUTURA_PROJETO.md](docs/ESTRUTURA_PROJETO.md).
 ## Documentacao
 
 - [Indice da documentacao](docs/README.md)
+- [Revisão de Acessos](services/access_review_v1/README.md)
 - [Estrutura atual](docs/ESTRUTURA_PROJETO.md)
 - [Guia de configuracao](GUIA_CONFIGURACAO.md)
 - [Autenticacao](README_AUTH.md)
@@ -612,7 +613,9 @@ quantidade de VPNs IPsec e permite navegar diretamente para a secao de tuneis.
 Os snapshots de VPN e firewall sao carregados e agrupados uma unica vez por acesso
 a pagina, evitando releituras para cada regional durante o login/redirecionamento.
 
-- Atualize este `README.md` em toda mudanca relevante.
+- Atualize este `README.md` e o README do modulo afetado em cada entrega relevante.
+- No README do modulo, mantenha recursos atuais no corpo e planos apenas no
+  topico final de futuras melhorias, sem apresentar pendencias como implementadas.
 - Documentos ativos descrevem apenas o comportamento atual.
 - Relatorios de implementacoes concluidas e versoes antigas ficam em
   `docs/archive/`.
