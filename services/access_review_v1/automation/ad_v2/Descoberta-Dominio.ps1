@@ -1,6 +1,10 @@
 ﻿Set-StrictMode -Version Latest
 
-function Get-AclScopeName($Names,[string]$Guid,[string]$Kind) {
+$script:KnownAclNames = @{}
+$catalog = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'assets/acl-right-names.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+foreach($entry in $catalog.PSObject.Properties){$script:KnownAclNames[$entry.Name]=$entry.Value}
+
+function Get-AclScopeName($Names,[string]$Guid,[string]$Kind,$FallbackNames=@{}) {
     if(-not $Guid){return 'Não informado na coleta'}
     if($Guid -eq '00000000-0000-0000-0000-000000000000'){
         if($Kind -eq 'Classe descendente'){return 'Sem filtro de classe'}
@@ -8,18 +12,8 @@ function Get-AclScopeName($Names,[string]$Guid,[string]$Kind) {
     }
     $key=$Guid.ToLowerInvariant()
     if($Names.ContainsKey($key) -and $Names[$key]){return $Names[$key]}
-    # Direitos padrao usados tambem na leitura de resultados anteriores/offline.
-    $known=@{
-        '1131f6aa-9c07-11d1-f79f-00c04fc2dcd2'='Replicar alterações do diretório'
-        '1131f6ad-9c07-11d1-f79f-00c04fc2dcd2'='Replicar todas as alterações do diretório'
-        '89e95b76-444d-4c62-991a-0facbeda640c'='Replicar alterações no conjunto filtrado'
-        '1131f6ab-9c07-11d1-f79f-00c04fc2dcd2'='Sincronizar replicação'
-        '1131f6ac-9c07-11d1-f79f-00c04fc2dcd2'='Gerenciar topologia de replicação'
-        '1131f6ae-9c07-11d1-f79f-00c04fc2dcd2'='Sincronizar segredos de replicação somente leitura'
-        '00299570-246d-11d0-a768-00aa006e0529'='Redefinir senha'
-        'bf9679c0-0de6-11d0-a285-00aa003049e2'='Atributo member (associação de grupo)'
-    }
-    if($known.ContainsKey($key)){return $known[$key]}
+    if($FallbackNames.ContainsKey($key) -and $FallbackNames[$key]){return $FallbackNames[$key]}
+    if($Kind -ne 'Classe descendente' -and $script:KnownAclNames.ContainsKey($key)){return $script:KnownAclNames[$key]}
     # Nao confundir duas regras desconhecidas nem descartar seu alcance.
     return ($Kind+' não resolvido ['+$Guid+']')
 }

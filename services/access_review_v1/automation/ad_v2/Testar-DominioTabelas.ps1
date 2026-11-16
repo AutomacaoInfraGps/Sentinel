@@ -1,6 +1,12 @@
 ﻿$ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot 'Coletar-PilotoAD.ps1')
 function Assert($Condition,[string]$Message){if(-not $Condition){throw $Message}}
+$property='e45795b2-9455-11d1-aebd-0000f80367c1'
+Assert ((Get-AclScopeName @{} $property 'Direito/propriedade') -eq $script:KnownAclNames[$property]) 'Conjunto de propriedades padrao nao resolvido'
+Assert ((Get-AclScopeName @{} $property 'Direito/propriedade' @{$property='Nome do catalogo real'}) -eq 'Nome do catalogo real') 'Catalogo do AD deve prevalecer sobre nomes padrao'
+$custom='11111111-1111-1111-1111-111111111111'
+Assert ((Get-AclScopeName @{} $custom 'Direito/propriedade' @{$custom='Propriedade personalizada'}) -eq 'Propriedade personalizada') 'Catalogo alternativo nao consultado'
+Assert ((Get-AclScopeName @{} $property 'Classe descendente') -match $property) 'Conjunto de propriedades foi confundido com classe'
 $dn='DC=TESTE,DC=invalid';$zero=[guid]::Empty.ToString()
 $guids=@('1131f6aa-9c07-11d1-f79f-00c04fc2dcd2','1131f6ad-9c07-11d1-f79f-00c04fc2dcd2','89e95b76-444d-4c62-991a-0facbeda640c','1131f6ab-9c07-11d1-f79f-00c04fc2dcd2','1131f6ac-9c07-11d1-f79f-00c04fc2dcd2','1131f6ae-9c07-11d1-f79f-00c04fc2dcd2')
 $rules=@(foreach($guid in $guids){[pscustomobject]@{Alvo=$dn;Classe='DOMINIO';Principal='Administrators';SIDPrincipal='S-1-5-32-544';Tipo='Allow';Direitos='ExtendedRight';Herdada=$false;Heranca='None';TipoObjeto=$guid;TipoObjetoHerdado=$zero}})

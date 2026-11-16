@@ -150,6 +150,28 @@ try{
     Assert ($review.Execucao.ElaboracaoEm -eq $review.Execucao.Inicio) 'Data de elaboracao nao corresponde a coleta'
     Assert ($review.Documento.ColetaLocalServidores -eq 'NAO_IMPLEMENTADA_NESTE_PACOTE') 'Inventario confundido com coleta local'
     & {
+        function Initialize-EvidenceDesktop{throw 'MODO_SEM_INTERFACE_ABRIU_DESKTOP'}
+        function Close-EvidenceDesktop{throw 'MODO_SEM_INTERFACE_TENTOU_FECHAR_DESKTOP'}
+        function Write-Evidence{throw 'MODO_SEM_INTERFACE_TENTOU_CAPTURAR'}
+        function Start-ReviewUsersExport{throw 'MODO_SEM_INTERFACE_ABRIU_PROCESSO_VISUAL'}
+        $callsBefore=$script:userCalls
+        $headlessFolder=Invoke-RegionalCollection -PastaSaida (Join-Path $temp 'sem-interface') -IncludeStandards $true -ExportReview $true -SemInterface $true
+        $headless=Get-Content -LiteralPath (Join-Path $headlessFolder 'Coleta-Piloto.json') -Raw -Encoding UTF8|ConvertFrom-Json
+        Assert ($headless.Execucao.Modalidade -eq 'CONSULTA_ESTRUTURADA_SEM_INTERFACE' -and -not $headless.Execucao.SomentePlanejamento) 'Consulta estruturada confundida com planejamento'
+        Assert ($headless.Execucao.TotalFalhas -eq 0 -and $headless.Execucao.Resultado -eq 'CONSULTA_ESTRUTURADA_CONCLUIDA_NO_ESCOPO') 'Modo sem interface nao concluiu'
+        Assert ($headless.Execucao.TotalImagens -eq 0 -and $headless.Controles.Count -gt 0) 'Consulta estruturada perdeu registros ou fabricou imagem'
+        Assert ($script:userCalls -eq $callsBefore+1 -and $headless.ExportacaoUsuarios.Registros.Count -eq 3) 'Sem interface deveria reutilizar uma consulta completa de usuarios'
+        Assert ($headless.Execucao.Coletor -and $headless.Execucao.IPColetor -and $headless.Execucao.ServidorConsultado -and $headless.Execucao.IPServidorConsultado) 'Faltou rastreabilidade do coletor ou DC'
+        Assert ($headless.Execucao.InicioConsultas -and $headless.Execucao.FimConsultas -and $headless.Execucao.FusoHorario) 'Faltaram horarios da consulta'
+        $cliRoot=Join-Path $temp 'sem-interface-cli'
+        . (Join-Path $PSScriptRoot 'Coletar-AD-SemInterface.ps1') -PastaSaida $cliRoot -ServidorAD 'DC.TESTE.invalid' -SomenteColeta
+        $cli=@(Get-ChildItem -LiteralPath $cliRoot -Filter Coleta-Piloto.json -Recurse)
+        Assert ($cli.Count -eq 1) 'CLI ignorou a pasta solicitada'
+        $cliReport=Get-Content -LiteralPath $cli[0].FullName -Raw -Encoding UTF8|ConvertFrom-Json
+        Assert ($cliReport.Execucao.ServidorConsultado -eq 'DC.TESTE.invalid') 'CLI ignorou o DC solicitado'
+        Assert (Test-Path -LiteralPath (Join-Path $cli[0].DirectoryName 'Registro-Consulta.jsonl')) 'CLI somente coleta nao preservou log'
+    }
+    & {
         $warnings=@(Invoke-RegionalCollection '' (Join-Path $temp 'sem-desktop-paralelo') $false $false $true 'Manual' 'ambos' 3>&1)
         $noDesktop=$warnings[-1]
         $saved=Get-Content -LiteralPath (Join-Path $noDesktop 'Coleta-Piloto.json') -Raw -Encoding UTF8|ConvertFrom-Json

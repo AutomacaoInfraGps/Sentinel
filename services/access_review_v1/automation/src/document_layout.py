@@ -1,6 +1,8 @@
 """Layout aprovado, aplicado depois de preencher os slots dos modelos."""
 import copy
+import importlib.util
 from datetime import datetime
+from pathlib import Path
 import re
 from lxml import etree as E
 
@@ -10,6 +12,10 @@ NS = {'w': W, 'a': 'http://schemas.openxmlformats.org/drawingml/2006/main',
       'wp': 'http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing'}
 WIDTH = 10206
 MISSING = 'Não registrado nesta coleta'
+_spec = importlib.util.spec_from_file_location('review_brand', Path(__file__).resolve().parents[1] / 'ad_v2/Gerar-RevisaoAD.py')
+_brand = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_brand)
+BRAND_PATH = _brand.BRAND_PATH
 
 
 def element(parent, tag, **attributes):
@@ -97,17 +103,10 @@ def opening(body,system,metadata,scope):
     element(element(row,'trPr'),'cantSplit')
     cell = element(row,'tc')
     element(element(cell,'tcPr'),'tcW',w=WIDTH,type='dxa')
-    brand = paragraph(cell,'GRUPO ',size=24,color='7F8A90',after=260)
-    brand.find('w:r/w:t',NS).set('{http://www.w3.org/XML/1998/namespace}space','preserve')
-    run = element(brand,'r')
-    props = element(run,'rPr')
-    element(props,'rFonts',ascii='Arial',hAnsi='Arial')
-    element(props,'sz',val=58)
-    element(props,'color',val='7F8A90')
-    element(props,'b')
-    element(run,'t').text = 'GPS'
+    temporary = _brand.E.Element('{'+W+'}body')
+    brand = E.fromstring(_brand.xml(_brand.logo_paragraph(temporary)))
+    cell.append(brand)
     props = brand.find('w:pPr',NS)
-    element(props,'jc',val='right')
     element(element(props,'pBdr'),'bottom',val='single',sz=8,space=12,color='064B63')
     paragraph(cell,'Revisão de acessos',size=46,bold=True,after=300)
     paragraph(cell,'Dados da coleta',size=24,color='064B63',bold=True,after=100)
@@ -179,6 +178,15 @@ def normalize_review_layout(document,system,*,report,relationships,metadata=None
     for child in list(body):
         body.remove(child)
     opening(body,system,metadata or {},scope)
+    logo_id = next((item.get('Id') for item in relationships if item.get('Target')=='media/grupo-gps.png'), None)
+    if logo_id is None:
+        logo_id = 'rIdBrandLogo'
+        used = {item.get('Id') for item in relationships}
+        while logo_id in used:
+            logo_id += '_'
+        E.SubElement(relationships, '{http://schemas.openxmlformats.org/package/2006/relationships}Relationship',
+                     Id=logo_id, Type=R+'/image', Target='media/grupo-gps.png')
+    body.find('.//a:blip', NS).set('{'+R+'}embed', logo_id)
     paragraph(body,'Tipos de permissão',size=22,color='064B63',bold=True,after=60)
     permission_types = {
         'linux': [

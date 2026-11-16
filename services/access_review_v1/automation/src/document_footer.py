@@ -1,5 +1,4 @@
 """Inclui a identificacao da geracao em todas as paginas do DOCX."""
-from datetime import datetime
 from pathlib import Path
 import zipfile
 from lxml import etree as E
@@ -19,6 +18,11 @@ def add_generation_footer(path: Path, *, system=None, report=None, metadata=None
         from document_layout import normalize_review_layout
         normalize_review_layout(document, system, report=report, relationships=rels, metadata=metadata)
     types = E.fromstring(entries["[Content_Types].xml"])
+    if system:
+        from document_layout import BRAND_PATH
+        entries['word/media/grupo-gps.png'] = BRAND_PATH.read_bytes()
+        if not any(item.get('Extension') == 'png' for item in types):
+            E.SubElement(types, '{'+CT+'}Default', Extension='png', ContentType='image/png')
     part = "footerSentinelGenerated.xml"
     relation_id = "rIdSentinelGeneratedFooter"
     for relationship in list(rels):
@@ -61,9 +65,11 @@ def add_generation_footer(path: Path, *, system=None, report=None, metadata=None
         text.text = value
 
     generated = paragraph()
-    text_run(generated, "Gerado por GPS - Sentinel - " + datetime.now().astimezone().strftime("%d/%m/%Y - %H:%M"))
+    from document_layout import clean, date_text
+    author = clean((metadata or {}).get('responsavel'))
+    text_run(generated, "Gerado por " + author + " - Sentinel - " + date_text((metadata or {}).get('inicio')))
     pagination = paragraph()
-    text_run(pagination, "Restrita | Página ")
+    text_run(pagination, "Classificação: Restrita | Página ")
     for field, cached in (("PAGE", "1"), ("NUMPAGES", "—")):
         field_node = E.SubElement(pagination, "{" + W + "}fldSimple")
         field_node.set("{" + W + "}instr", field)

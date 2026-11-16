@@ -174,7 +174,8 @@ function Get-RegionalCaptureEstimate($Metadata,$Control,[string]$DomainDN) {
     $blocks=@(Get-EvidenceBlocks $Control.Registros $width $DomainDN)
     return @(Get-EvidenceBlockPages $blocks $capacity).Count
 }
-function Invoke-RegionalCollection([string]$ServidorAD,[string]$PastaSaida,[bool]$Planejar=$false,[bool]$IncludeStandards=$false,[bool]$ExportReview=$false,[string]$ModoExecucao='Automatico',[ValidateSet('evidencias','xlsx','ambos')][string]$Saida='ambos') {
+function Invoke-RegionalCollection([string]$ServidorAD,[string]$PastaSaida,[bool]$Planejar=$false,[bool]$IncludeStandards=$false,[bool]$ExportReview=$false,[string]$ModoExecucao='Automatico',[ValidateSet('evidencias','xlsx','ambos')][string]$Saida='ambos',[bool]$SemInterface=$false) {
+    if($SemInterface){$Planejar=$true}
     $exportUsers=$ExportReview -and $Saida -ne 'evidencias'
     $exportDocument=$ExportReview -and $Saida -ne 'xlsx'
     $authorship=$null
@@ -192,6 +193,13 @@ function Invoke-RegionalCollection([string]$ServidorAD,[string]$PastaSaida,[bool
         Escopo='Até cinco tipos de evidência por OU compatível, quando os grupos opcionais existem e têm vínculo: suporte/vínculo, usuários ativos do suporte, delegações do suporte, bloqueio/vínculo e membros diretos do bloqueio. Ausências opcionais são omitidas. Sem GPOs, ACLs de subpastas ou descoberta ampla de privilégios.'}
     if($IncludeStandards){$meta.Modo='AD_FOCADO';$meta.Escopo+=' Inclui grupos administrativos padrao: permissoes apenas na raiz/objeto do proprio grupo e seus membros, sem repetir as mesmas regras em todas as OUs.'}
     if($exportDocument){$meta.ModoExecucao=$authorship.Modo;$meta.ResponsavelElaboracao=$authorship.Responsavel;$meta.ElaboracaoEm=$meta.Inicio}
+    if($SemInterface){
+        $meta.Modalidade='CONSULTA_ESTRUTURADA_SEM_INTERFACE';$meta.SomentePlanejamento=$false
+        $meta.FusoHorario=[TimeZoneInfo]::Local.Id
+        $meta.IPsColetor=@([Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()|Where-Object OperationalStatus -eq 'Up'|ForEach-Object{$_.GetIPProperties().UnicastAddresses}|Where-Object{$_.Address.AddressFamily -eq 'InterNetwork' -and -not [Net.IPAddress]::IsLoopback($_.Address)}|ForEach-Object{$_.Address.ToString()}|Sort-Object -Unique)
+        $meta.IPColetor=if($meta.IPsColetor.Count){$meta.IPsColetor -join ', '}else{'Não resolvido'}
+        $meta.OrigemIPColetor='INTERFACES_LOCAIS_ATIVAS_IPV4';$meta.OrigemIPServidorConsultado='RESOLUCAO_DNS_DO_DC'
+    }
     Write-ReviewMetric 'start'
     try{
         $meta.InicioConsultas=(Get-Date).ToString('o')
@@ -209,12 +217,12 @@ function Invoke-RegionalCollection([string]$ServidorAD,[string]$PastaSaida,[bool
         try{
             # Uma consulta de estado, nao uma consulta individual por usuario.
             $userProperties=@('Enabled')
-            if($exportUsers -and $Saida -eq 'xlsx'){$userProperties+=@('DisplayName','EmailAddress','Title','Department','LastLogonDate','whenCreated','primaryGroupID','SamAccountName')}
+            if($exportUsers -and ($Saida -eq 'xlsx' -or $SemInterface)){$userProperties+=@('DisplayName','EmailAddress','Title','Department','LastLogonDate','whenCreated','primaryGroupID','SamAccountName')}
             foreach($u in @(Get-ADUser -SearchBase $ctx.DomainDN -Filter * -Properties $userProperties @q)){$ctx.Users[$u.DistinguishedName]=$u}
         }catch{$ctx.Issues.Add([pscustomobject]@{Etapa='ESTADO_USUARIOS';Alvo=$meta.Dominio;Codigo=(Get-SafeError $_)})}
         if($exportUsers){
             try{
-                if($Saida -eq 'ambos'){
+                if($Saida -eq 'ambos' -and -not $SemInterface){
                     $usersTask=Start-ReviewUsersExport $ctx $folder
                     $meta.ExportacaoUsuariosEmParalelo=$true
                     Write-Host 'Consulta completa do XLSX em outro PowerShell minimizado; preparando evidencias.' -ForegroundColor Cyan
@@ -369,7 +377,7 @@ function Invoke-RegionalCollection([string]$ServidorAD,[string]$PastaSaida,[bool
         $meta.AlvosACLConsultados=@($alvos.ToArray());$meta.QuantidadeRegionais=$regionals.Count
         $meta.AlvosSuperioresACLConsultados=@($ancestorCache.Keys|Where-Object{$_ -ne $ctx.DomainDN -and $_ -notin $regionals.DN}|Sort-Object)
         $meta.TiposEvidencia=@($controls|Select-Object -ExpandProperty TipoEvidencia -Unique|Sort-Object)
-        foreach($ctl in $controls){$ctl.EstimativaCapturas=if($ctl.ReutilizadaDe){0}else{Get-RegionalCaptureEstimate $meta $ctl $ctx.DomainDN}}
+        foreach($ctl in $controls){$ctl.EstimativaCapturas=if($SemInterface -or $ctl.ReutilizadaDe){0}else{Get-RegionalCaptureEstimate $meta $ctl $ctx.DomainDN}}
         $meta.EstimativaCapturas=if($controls.Count){($controls|Measure-Object -Property EstimativaCapturas -Sum).Sum}else{0}
         $meta.EstimativaResolucao='120 colunas / 50 linhas; capturas reais podem variar conforme console/dados. Sem limite que descarte registros.'
         $meta.QuantidadeControles=$controls.Count
@@ -428,6 +436,11 @@ function Invoke-RegionalCollection([string]$ServidorAD,[string]$PastaSaida,[bool
         $meta.QuantidadeControles=$controls.Count
         $meta.TotalImagens=@(Get-ChildItem -LiteralPath $shots -Filter '*.png' -File).Count
         $meta.Resultado=if($Planejar){'PLANEJAMENTO_SEM_CAPTURAS'}elseif($ctx.Issues.Count){'COLETA_REGIONAL_COM_FALHAS_OU_LIMITACOES'}else{'COLETA_CONCLUIDA_NO_ESCOPO_REGIONAL'}
+        if($SemInterface){
+            $meta.FimConsultas=$meta.Fim
+            $meta.Resultado=if($ctx.Issues.Count){'CONSULTA_ESTRUTURADA_COM_PENDENCIAS'}else{'CONSULTA_ESTRUTURADA_CONCLUIDA_NO_ESCOPO'}
+            $meta.EstimativaResolucao='NAO_APLICAVEL_SEM_INTERFACE'
+        }
         $result=[ordered]@{Execucao=$meta;Controles=@($controls.ToArray());Falhas=@($ctx.Issues.ToArray())}
         if($ExportReview){
             if($exportUsers){$result.ExportacaoUsuarios=$usersExport}
@@ -436,7 +449,7 @@ function Invoke-RegionalCollection([string]$ServidorAD,[string]$PastaSaida,[bool
         }
         $result|ConvertTo-Json -Depth 18|Set-Content -LiteralPath (Join-Path $folder 'Coleta-Piloto.json') -Encoding UTF8
         $desktopClosed=$true
-        try{if(-not (Close-EvidenceDesktop $state)){throw 'ENCERRAMENTO_INCOMPLETO'}}catch{
+        try{if(-not $SemInterface -and -not (Close-EvidenceDesktop $state)){throw 'ENCERRAMENTO_INCOMPLETO'}}catch{
             $desktopClosed=$false
             $meta.AvisosFinalizacao=@('JANELAS_NAO_CONFIRMADAS')
             Write-Warning 'Coleta preservada; fechamento das janelas nao confirmado. Nao e necessario repetir as capturas.'

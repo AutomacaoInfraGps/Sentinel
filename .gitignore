@@ -10,6 +10,7 @@ output/*
 !templates/*.html
 !templates/**/*.html
 *.png
+!services/access_review_v1/automation/ad_v2/assets/grupo-gps.png
 !static/sofia/media/sofia-portrait-transparent.png
 !static/sofia/media/sofia-thinking-crossed-hd-a.png
 !static/sofia/media/sofia-thinking-crossed-hd-b.png

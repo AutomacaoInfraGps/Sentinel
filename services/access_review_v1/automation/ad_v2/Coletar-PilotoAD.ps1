@@ -113,11 +113,12 @@ function Add-PilotAcl($Context,$Object,[string]$Kind) {
             $sid=$ace.IdentityReference.Value
             $name=if ($Context.Names.ContainsKey($sid)) {$Context.Names[$sid].Name} else {$sid}
             $scopeNames=if([string]$ace.ActiveDirectoryRights -match 'ExtendedRight'){$Context.RightNames}else{$Context.SchemaNames}
+            $fallbackNames=if([string]$ace.ActiveDirectoryRights -match 'ExtendedRight'){$Context.SchemaNames}else{$Context.RightNames}
             $row=[pscustomobject]@{Alvo=$Object.DistinguishedName;Classe=$Kind;Principal=$name;SIDPrincipal=$sid;
                 Tipo=[string]$ace.AccessControlType;Direitos=[string]$ace.ActiveDirectoryRights;
                 Herdada=[bool]$ace.IsInherited;Heranca=[string]$ace.InheritanceType;
                 TipoObjeto=$ace.ObjectType.ToString();TipoObjetoHerdado=$ace.InheritedObjectType.ToString();
-                PermissaoEspecifica=(Get-AclScopeName $scopeNames $ace.ObjectType.ToString() 'Direito/propriedade');
+                PermissaoEspecifica=(Get-AclScopeName $scopeNames $ace.ObjectType.ToString() 'Direito/propriedade' $fallbackNames);
                 Aplicacao=(Get-AclScopeName $Context.SchemaNames $ace.InheritedObjectType.ToString() 'Classe descendente')}
             $Context.AclRows.Add($row)
             if(-not $Context.AclBySid.ContainsKey($sid)){$Context.AclBySid[$sid]=[Collections.Generic.List[object]]::new()}

@@ -22,6 +22,7 @@ PAGE_WIDTH = 11906
 PAGE_HEIGHT = 16838
 PAGE_MARGIN = 850
 CONTENT_WIDTH = PAGE_WIDTH - 2 * PAGE_MARGIN
+BRAND_PATH = Path(__file__).with_name('assets') / 'grupo-gps.png'
 E.register_namespace('w', W)
 E.register_namespace('r', R)
 
@@ -409,17 +410,7 @@ def cover_separator(parent):
 
 def document_cover_header(parent, domain, author, elaboration):
     """Abertura em retrato: marca, título e classificação com hierarquia visual."""
-    brand = cover_paragraph(parent, '', align='right', after=260)
-    brand.remove(brand.find(f'{{{W}}}r'))
-    for value, size, bold in [('GRUPO ', 24, False), ('GPS', 58, True)]:
-        run = node(brand, W, 'r')
-        props = node(run, W, 'rPr')
-        node(props, W, 'rFonts', {f'{{{W}}}ascii': 'Arial', f'{{{W}}}hAnsi': 'Arial'})
-        if bold:
-            node(props, W, 'b')
-        node(props, W, 'color', {f'{{{W}}}val': '7F8A90'})
-        node(props, W, 'sz', {f'{{{W}}}val': str(size)})
-        node(run, W, 't', {'{http://www.w3.org/XML/1998/namespace}space': 'preserve'}, value)
+    brand = logo_paragraph(parent)
     rule = E.Element(f'{{{W}}}pBdr')
     brand.find(f'{{{W}}}pPr').insert(0, rule)
     node(rule, W, 'bottom', {f'{{{W}}}val': 'single', f'{{{W}}}sz': '8', f'{{{W}}}space': '12', f'{{{W}}}color': '064B63'})
@@ -454,14 +445,25 @@ def document_collection_details(parent, meta):
             cover_paragraph(tc, value, size=22, after=0)
 
 
-def image_paragraph(parent, rid, number, width, height):
+def logo_paragraph(parent):
+    width, height = struct.unpack('>II', BRAND_PATH.read_bytes()[16:24])
+    p = image_paragraph(parent, 'rIdBrandLogo', 0, width, height, max_width=2400000, max_height=900000)
+    p.find(f'{{{W}}}pPr/{{{W}}}jc').set(f'{{{W}}}val', 'right')
+    p.find(f'{{{W}}}pPr/{{{W}}}spacing').set(f'{{{W}}}after', '260')
+    props = p.find('.//{http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing}docPr')
+    props.set('name', 'Logo Grupo GPS')
+    props.set('descr', 'Grupo GPS')
+    return p
+
+
+def image_paragraph(parent, rid, number, width, height, *, max_width=CONTENT_WIDTH * 635, max_height=7.3 * 914400):
     # Imagem integral; nao recorta nem produz pixels de evidencia.
     wp = 'http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing'
     a = 'http://schemas.openxmlformats.org/drawingml/2006/main'
     pic = 'http://schemas.openxmlformats.org/drawingml/2006/picture'
     # A largura segue a área útil da página A4 em retrato; a imagem permanece
     # integral, incluindo a barra de tarefas, sem corte ou alteração de pixels.
-    scale = min(CONTENT_WIDTH * 635 / width, 7.3 * 914400 / height)
+    scale = min(max_width / width, max_height / height)
     cx, cy = str(round(width * scale)), str(round(height * scale))
     p = paragraph(parent, align='center')
     p.remove(p.find(f'{{{W}}}r'))
@@ -642,7 +644,8 @@ def write_docx(report, path, folder):
             sid, regional = control.get('SIDGrupo'), control.get('Regional')
             bindings[(sid, regional)] = items(control['Registros'])[0]
             units.setdefault(sid, set()).add(regional)
-    rels = [('rIdFooter', 'footer', 'footer.xml'), ('rIdSettings', 'settings', 'settings.xml'), ('rIdStyles', 'styles', 'styles.xml')]
+    rels = [('rIdFooter', 'footer', 'footer.xml'), ('rIdSettings', 'settings', 'settings.xml'), ('rIdStyles', 'styles', 'styles.xml'),
+            ('rIdBrandLogo', 'image', 'media/grupo-gps.png')]
     pictures, problems = {}, []
     original_image_bytes = 0
     current_regional = None
@@ -712,8 +715,9 @@ def write_docx(report, path, folder):
     node(section, W, 'pgSz', {f'{{{W}}}w': str(PAGE_WIDTH), f'{{{W}}}h': str(PAGE_HEIGHT), f'{{{W}}}orient': 'portrait'})
     node(section, W, 'pgMar', {f'{{{W}}}top': '900', f'{{{W}}}right': str(PAGE_MARGIN), f'{{{W}}}bottom': '800', f'{{{W}}}left': str(PAGE_MARGIN), f'{{{W}}}header': '250', f'{{{W}}}footer': '300', f'{{{W}}}gutter': '0'})
     footer_xml = E.Element(f'{{{W}}}ftr')
-    cover_paragraph(footer_xml, 'Gerado por GPS - Sentinel - ' + datetime.now().astimezone().strftime('%d/%m/%Y - %H:%M'), size=16, color='59666E', after=40, align='center')
-    pagination = cover_paragraph(footer_xml, 'Restrita | Página ', size=14, color='59666E', after=0, align='center')
+    collection_time = date_text(meta.get('InicioConsultas') or meta.get('Inicio'))
+    cover_paragraph(footer_xml, 'Gerado por ' + safe_text(author) + ' - Sentinel - ' + collection_time, size=16, color='59666E', after=40, align='center')
+    pagination = cover_paragraph(footer_xml, 'Classificação: Restrita | Página ', size=14, color='59666E', after=0, align='center')
     for field, cached in [('PAGE', '1'), ('NUMPAGES', '—')]:
         if field == 'NUMPAGES':
             run = node(pagination, W, 'r')
@@ -753,6 +757,7 @@ def write_docx(report, path, folder):
         package.writestr('_rels/.rels', relationships([('rId1', 'officeDocument', 'word/document.xml')]))
         package.writestr('word/_rels/document.xml.rels', relationships(rels))
         package.writestr('[Content_Types].xml', content_types([('rels', 'application/vnd.openxmlformats-package.relationships+xml'), ('xml', 'application/xml'), ('png', 'image/png')], types))
+        package.writestr('word/media/grupo-gps.png', BRAND_PATH.read_bytes())
         for name, payload in pictures.items():
             package.writestr('word/' + name, payload)
     return {'ImagensIncorporadas': len(pictures), 'PendenciasMontagem': problems,

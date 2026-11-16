@@ -194,12 +194,12 @@ class ReportsTest(unittest.TestCase):
                     self.assertEqual(sum(int(c.find(f'{{{review.W}}}tcPr/{{{review.W}}}tcW').get(f'{{{review.W}}}w')) for c in row.findall(f'{{{review.W}}}tc')), review.CONTENT_WIDTH)
                 language = root.find(f'.//{{{review.W}}}lang')
                 self.assertEqual(language.get(f'{{{review.W}}}val'), 'pt-BR')
-                self.assertIn(b'Gerado por GPS - Sentinel -', package.read('word/footer.xml'))
+                self.assertIn(b'Gerado por TESTE\\pessoa.exemplo - Sentinel -', package.read('word/footer.xml'))
                 footer = E.fromstring(package.read('word/footer.xml'))
                 self.assertEqual([f.get(f'{{{review.W}}}instr') for f in footer.iter(f'{{{review.W}}}fldSimple')], ['PAGE', 'NUMPAGES'])
                 self.assertIn('Restrita', ''.join(t.text or '' for t in footer.iter(f'{{{review.W}}}t')))
                 footer_text = ''.join(t.text or '' for t in footer.iter(f'{{{review.W}}}t'))
-                self.assertIn('Restrita | Página ', footer_text)
+                self.assertIn('Classificação: Restrita | Página ', footer_text)
                 self.assertNotIn('  |', footer_text)
                 for field in footer.iter(f'{{{review.W}}}fldSimple'):
                     self.assertEqual(field.find(f'.//{{{review.W}}}sz').get(f'{{{review.W}}}val'), '14')
@@ -323,7 +323,7 @@ class ReportsTest(unittest.TestCase):
             with zipfile.ZipFile(output) as package:
                 root = E.fromstring(package.read('word/document.xml'))
                 paragraphs = list(root.find(f'{{{review.W}}}body'))
-                images = [i for i, p in enumerate(paragraphs) if p.find(f'.//{{{review.W}}}drawing') is not None]
+                images = [i for i, p in enumerate(paragraphs) if p.tag == f'{{{review.W}}}p' and p.find(f'.//{{{review.W}}}drawing') is not None]
                 self.assertEqual(len(images), 2)
                 for i, unit in zip(images, ['Unidade A', 'Unidade B']):
                     self.assertEqual(paragraphs[i].find(f'{{{review.W}}}pPr/{{{review.W}}}keepNext').get(f'{{{review.W}}}val'), '1')

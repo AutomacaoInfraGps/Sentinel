@@ -30,8 +30,8 @@ class AccessReviewDocumentFooterTest(unittest.TestCase):
                     </w:document>''')
                 package.writestr("word/_rels/document.xml.rels", '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"/>')
 
-            add_generation_footer(output)
-            add_generation_footer(output)
+            add_generation_footer(output, metadata={'responsavel': 'TESTE\\operador', 'inicio': '2025-01-02T03:04:05-03:00'})
+            add_generation_footer(output, metadata={'responsavel': 'TESTE\\operador', 'inicio': '2025-01-02T03:04:05-03:00'})
 
             with zipfile.ZipFile(output) as package:
                 footer = E.fromstring(package.read("word/footerSentinelGenerated.xml"))
@@ -45,8 +45,9 @@ class AccessReviewDocumentFooterTest(unittest.TestCase):
                 if item.get("Type") == R + "/footer" and item.get("Target") == "footerSentinelGenerated.xml"
             ]
 
-            self.assertIn("Gerado por GPS - Sentinel -", text)
-            self.assertIn("Restrita | Página ", text)
+            self.assertIn("Gerado por TESTE\\operador - Sentinel -", text)
+            self.assertIn('02/01/2025 - 03:04', text)
+            self.assertIn("Classificação: Restrita | Página ", text)
             self.assertIn("Página 1 de —", text)
             self.assertEqual(fields, ["PAGE", "NUMPAGES"])
             self.assertEqual(len(footer_relationships), 1)

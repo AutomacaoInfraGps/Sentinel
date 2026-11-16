@@ -1,14 +1,18 @@
 """Verifica o padrao aprovado sem Office nem dados corporativos."""
 from pathlib import Path
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
+from zipfile import ZipFile
 from lxml import etree as E
 
 SRC = Path(__file__).resolve().parents[2] / 'services/access_review_v1/automation/src'
 sys.path.insert(0,str(SRC))
 from document_layout import NS, W, R, normalize_review_layout
 from document_metadata import collection_metadata
+from document_footer import add_generation_footer
+from document_layout import BRAND_PATH
 
 
 def fixture(report):
@@ -31,6 +35,27 @@ def fixture(report):
 
 
 class ReviewLayoutTest(unittest.TestCase):
+    def test_logo_is_embedded_in_each_document_with_original_proportions(self):
+        import struct
+        width, height = struct.unpack('>II', BRAND_PATH.read_bytes()[16:24])
+        for report in ('linux', 'admanager', 'firewalls'):
+            root, rels, _ = fixture(report)
+            with tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / 'review.docx'
+                with ZipFile(path, 'w') as package:
+                    package.writestr('word/document.xml', E.tostring(root))
+                    package.writestr('word/_rels/document.xml.rels', E.tostring(rels))
+                    package.writestr('[Content_Types].xml', '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>')
+                add_generation_footer(path, system=report, report=report)
+                add_generation_footer(path, system=report, report=report)
+                with ZipFile(path) as package:
+                    self.assertEqual(package.read('word/media/grupo-gps.png'), BRAND_PATH.read_bytes())
+                    doc = E.fromstring(package.read('word/document.xml'))
+                    extent = doc.find('.//wp:extent', NS)
+                    self.assertAlmostEqual(int(extent.get('cx')) / int(extent.get('cy')), width / height, places=4)
+                    types = E.fromstring(package.read('[Content_Types].xml'))
+                    self.assertEqual(sum(item.get('Extension')=='png' for item in types), 1)
+
     def test_approved_structure_preserves_all_images_and_is_idempotent(self):
         metadata = {'responsavel':'TESTE\\operador','coletor':'COLETOR-TESTE','ambiente':'TESTE.invalid',
                     'inicio':'2026-11-12T09:00:00-03:00','fim':'2026-11-12T09:10:00-03:00'}
@@ -47,8 +72,11 @@ class ReviewLayoutTest(unittest.TestCase):
                 self.assertNotIn('conta_teste',text)
                 self.assertEqual(text.count('Tipos de permissão'),1)
                 self.assertIn('O acesso efetivo depende das configurações',text)
-                self.assertEqual(len(root.findall('.//a:blip',NS)),images)
-                self.assertEqual([b.get('{'+R+'}embed') for b in root.findall('.//a:blip',NS)],original_ids)
+                self.assertEqual(len(root.findall('.//a:blip',NS)),images+1)
+                self.assertEqual([b.get('{'+R+'}embed') for b in root.findall('.//a:blip',NS)][1:],original_ids)
+                logo_id = root.find('.//a:blip',NS).get('{'+R+'}embed')
+                self.assertEqual(next(r.get('Target') for r in rels if r.get('Id')==logo_id), 'media/grupo-gps.png')
+                self.assertEqual(sum(r.get('Target')=='media/grupo-gps.png' for r in rels), 1)
                 self.assertEqual(len(root.findall('.//w:outlineLvl',NS)),count)
                 self.assertEqual(root.findall('.//w:hyperlink',NS),[])
                 self.assertEqual(len(root.findall('w:body/w:sdt',NS)),1)
