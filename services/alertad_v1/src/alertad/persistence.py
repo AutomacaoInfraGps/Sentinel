@@ -1433,10 +1433,19 @@ class EventStore:
                     event.authentication_package, int(after_lockout), json.dumps(signals),
                 )).rowcount == 1
             if inserted:
+                previous = connection.execute('SELECT * FROM authentication_state WHERE account_sid=?',
+                                              (account_sid,)).fetchone()
+                current = previous is None or timestamp >= previous['evaluated_at_utc']
+                # Reavaliar eventos atrasados na janela mais recente da conta,
+                # sem voltar seu marco temporal ao horário do evento recebido.
+                evaluated_at = (at if current else
+                                datetime.fromisoformat(previous['evaluated_at_utc']))
+                evaluated_timestamp = _utc_iso(evaluated_at)
+                evaluation_start = _utc_iso(evaluated_at - timedelta(hours=1))
                 counts = connection.execute('''SELECT event_id, COUNT(*) AS total
                     FROM authentication_events WHERE account_sid=? AND outcome='failure'
                       AND occurred_at_utc>? AND occurred_at_utc<=? GROUP BY event_id''',
-                    (account_sid, start, timestamp)).fetchall()
+                    (account_sid, evaluation_start, evaluated_timestamp)).fetchall()
                 # Sem identificador comum entre protocolos, somar IDs inflaria a contagem.
                 failure_count = max((row['total'] for row in counts), default=0)
                 origins = connection.execute('''SELECT COUNT(DISTINCT COALESCE(ip_address, workstation))
@@ -1449,14 +1458,12 @@ class EventStore:
                     signals.append('tentativa_com_conta_bloqueada')
                 connection.execute('UPDATE authentication_events SET signals_json=? WHERE event_key=?',
                                    (json.dumps(signals), event.event_key))
-                previous = connection.execute('SELECT * FROM authentication_state WHERE account_sid=?',
-                                              (account_sid,)).fetchone()
                 level = min(failure_count, 3)
-                current = previous is None or timestamp >= previous['evaluated_at_utc']
-                # Eventos atrasados permanecem no histórico, sem regredir estado ou reenviar avisos antigos.
-                if current:
+                # Fora da janela, o evento fica somente no histórico. Dentro dela,
+                # o nível persistido evita reenviar o alerta já gerado/entregue.
+                if current or timestamp > evaluation_start:
                     previous_level = (previous['level'] if previous is not None
-                                      and previous['evaluated_at_utc'] > start else 0)
+                                      and previous['evaluated_at_utc'] > evaluation_start else 0)
                     before_count = max((row['total'] - int(row['event_id'] == event.event_id
                                          and event.outcome == 'failure') for row in counts), default=0)
                     previous_level = min(previous_level, before_count)
@@ -1465,7 +1472,7 @@ class EventStore:
                         kinds.append('critical' if level >= 3 else 'preventive')
                     for signal, kind in ((after_lockout, 'after_lockout'),
                                          ('origem_publica' in signals, 'public_origin')):
-                        if signal and connection.execute('''SELECT 1 FROM account_alerts a
+                        if current and signal and connection.execute('''SELECT 1 FROM account_alerts a
                             JOIN events e ON e.event_key=a.event_key
                             WHERE e.member_sid=? AND a.kind=? AND e.time_created_utc>?
                             LIMIT 1''', (account_sid, kind, start)).fetchone() is None:
@@ -1474,7 +1481,8 @@ class EventStore:
                         self._add_account_alert(connection,
                             key=event.event_key + ':' + kind, sid=account_sid, name=account_name,
                             kind=kind, severity='warning' if kind in {'preventive', 'public_origin'} else 'critical',
-                            at=at, source=event.source_computer, channels=channels,
+                            at=evaluated_at if kind in {'preventive', 'critical'} else at,
+                            source=event.source_computer, channels=channels,
                             event_id=event.event_id, record_id=event.event_record_id, failure_count=failure_count,
                             details=(f'Falhas na janela de 1 hora (maior contagem por tipo de evento): {failure_count}.\n'
                                      f'IP: {sanitize_text(ip or "Não informado")}. '
@@ -1483,7 +1491,7 @@ class EventStore:
                                      'Criticidade não confirma bloqueio nem ataque externo.'))
                     connection.execute('''INSERT INTO authentication_state VALUES (?, ?, ?)
                         ON CONFLICT(account_sid) DO UPDATE SET evaluated_at_utc=excluded.evaluated_at_utc,
-                            level=excluded.level''', (account_sid, timestamp, level))
+                            level=excluded.level''', (account_sid, evaluated_timestamp, level))
             self._advance_checkpoint(connection, checkpoint_advance, _utc_iso(now))
             return inserted
 

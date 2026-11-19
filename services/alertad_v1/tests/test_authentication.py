@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
+from itertools import permutations
 from pathlib import Path
 
 from alertad.contracts import CheckpointAdvance, DeliveryResult, DirectoryLockoutState
@@ -293,13 +294,97 @@ class AuthenticationTests(unittest.TestCase):
         self.assertNotIn('origem_publica', self.account()['signals'])
         self.assertIsNone(next(row for row in self.history() if row['event_record_id'] == 4)['ip_address'])
 
-    def test_late_events_do_not_regress_state_or_send_old_alerts(self):
+    def test_late_events_in_current_window_recalculate_alerts_without_regressing_state(self):
         self.ingest(xml(at=NOW - timedelta(minutes=20), record=1))
         self.ingest(xml(record=2))
         self.ingest(xml(at=NOW - timedelta(minutes=10), record=3))
-        self.assertEqual(1, len(self.alerts()))
+        self.assertEqual(2, len(self.alerts()))
         self.assertEqual(3, self.account()['failures_last_hour'])
         self.assertEqual('critical', self.account()['severity'])
+
+    def test_newest_oldest_middle_alerts_once_even_after_delivery_restart_and_replay(self):
+        events = [xml(at=NOW, record=3),
+                  xml(at=NOW - timedelta(minutes=20), record=1),
+                  xml(at=NOW - timedelta(minutes=10), record=2)]
+        for index, event in enumerate(events):
+            self.ingest(event)
+            self.assertEqual(0 if index == 0 else 1, self.worker.dispatch_due())
+        self.assertEqual(3, self.account()['failures_last_hour'])
+        self.assertEqual('critical', self.account()['severity'])
+        alerts = self.alerts()
+        self.assertEqual({'preventive', 'critical'}, {a.account_alert_kind for a in alerts})
+        self.assertEqual(2, len(alerts))
+        self.assertEqual({NOW.isoformat()}, {a.occurred_at_utc for a in alerts})
+        critical = next(a for a in alerts if a.account_alert_kind == 'critical')
+        self.assertEqual(3, critical.failed_events_last_hour)
+        original_ids = {a.notification_id for a in alerts}
+        self.assertEqual(2, len(self.notifier.messages))
+
+        self.store = EventStore(self.store.database_path)
+        self.build_worker()
+        for event in events:
+            self.ingest(event)
+        # Uma quarta falha distinta na mesma janela não repete o nível crítico.
+        self.ingest(xml(at=NOW - timedelta(minutes=5), record=4))
+        self.assertEqual(4, self.account()['failures_last_hour'])
+        self.assertEqual(0, self.worker.dispatch_due())
+        self.assertEqual(original_ids, {a.notification_id for a in self.alerts()})
+        self.assertEqual(2, len(self.notifier.messages))
+        with closing(sqlite3.connect(self.store.database_path)) as connection:
+            self.assertEqual((NOW.isoformat(), 3), connection.execute(
+                'SELECT evaluated_at_utc, level FROM authentication_state WHERE account_sid=?',
+                (SID,)).fetchone())
+            self.assertEqual([('sent', 2)], connection.execute(
+                'SELECT status, COUNT(*) FROM deliveries GROUP BY status').fetchall())
+
+    def test_all_arrival_orders_reach_thresholds_with_one_alert_per_level(self):
+        for index, order in enumerate(permutations((20, 10, 0))):
+            with self.subTest(order=order):
+                self.store = EventStore(self.root / f'order-{index}.db')
+                self.source = FakeSource([])
+                self.notifier = Notifier()
+                self.build_worker()
+                last_evaluation = None
+                for record, minutes in enumerate(order, 1):
+                    self.ingest(xml(at=NOW - timedelta(minutes=minutes), record=record))
+                    with closing(sqlite3.connect(self.store.database_path)) as connection:
+                        evaluation = connection.execute(
+                            'SELECT evaluated_at_utc FROM authentication_state WHERE account_sid=?',
+                            (SID,)).fetchone()[0]
+                    if last_evaluation is not None:
+                        self.assertGreaterEqual(evaluation, last_evaluation)
+                    last_evaluation = evaluation
+                self.assertEqual(3, self.account()['failures_last_hour'])
+                self.assertEqual('critical', self.account()['severity'])
+                self.assertEqual(['critical', 'preventive'], sorted(
+                    a.account_alert_kind for a in self.alerts()))
+                self.assertEqual(2, self.worker.dispatch_due())
+                self.assertEqual(0, self.worker.dispatch_due())
+
+    def test_events_outside_current_window_do_not_change_state_or_trigger_alerts(self):
+        self.ingest(xml(record=1))
+        self.ingest(xml(at=NOW - timedelta(hours=1, seconds=1), record=2))
+        self.ingest(xml(at=NOW - timedelta(hours=1), record=3))
+        self.assertEqual(3, len(self.history()))
+        self.assertEqual(1, self.account()['failures_last_hour'])
+        self.assertEqual((), self.alerts())
+        with closing(sqlite3.connect(self.store.database_path)) as connection:
+            self.assertEqual((NOW.isoformat(), 1), connection.execute(
+                'SELECT evaluated_at_utc, level FROM authentication_state WHERE account_sid=?',
+                (SID,)).fetchone())
+        self.ingest(xml(at=NOW - timedelta(minutes=10), record=4))
+        self.assertEqual(2, self.account()['failures_last_hour'])
+        self.assertEqual(['preventive'], [a.account_alert_kind for a in self.alerts()])
+
+    def test_out_of_order_thresholds_keep_maximum_per_protocol(self):
+        for record, (event_id, minutes) in enumerate(
+            ((4771, 0), (4625, 20), (4776, 15), (4771, 10), (4625, 5), (4771, 1)), 1
+        ):
+            self.ingest(xml(event_id, at=NOW - timedelta(minutes=minutes), record=record))
+        self.assertEqual(6, len(self.history()))
+        self.assertEqual(3, self.account()['failures_last_hour'])
+        self.assertEqual(['critical', 'preventive'], sorted(
+            a.account_alert_kind for a in self.alerts()))
 
     def test_checkpoint_conflict_rolls_back_authentication_and_alerts(self):
         self.ingest(xml())
