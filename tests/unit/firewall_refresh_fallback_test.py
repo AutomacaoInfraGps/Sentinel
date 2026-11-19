@@ -144,7 +144,7 @@ class FirewallRefreshFallbackTest(unittest.TestCase):
                     "status": "success",
                     "version_list": [{
                         "platform": "FortiGate-60F",
-                        "versions": [{"type": "GA", "version": "7.6.8-b3744"}],
+                        "versions": [{"type": "GA", "version": "7.4.15-b3744"}],
                     }],
                 },
             }],
@@ -161,7 +161,7 @@ class FirewallRefreshFallbackTest(unittest.TestCase):
         firewall = result["firewalls_por_regional"]["REG_BAHIA"][0]
         self.assertEqual(firewall["nome"], "FGT_REGBAHIA")
         self.assertEqual(firewall["firmware_update"]["state"], "update")
-        self.assertEqual(firewall["firmware_update"]["available_version"], "7.6.8")
+        self.assertEqual(firewall["firmware_update"]["available_version"], "7.4.15")
         save_cache.assert_called_once()
 
     def test_refresh_button_uses_short_label(self):

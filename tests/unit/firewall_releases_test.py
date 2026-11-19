@@ -29,17 +29,17 @@ class ReleaseTests(unittest.TestCase):
 
         self.assertEqual(catalog, {"FG-60F": [(7, 0, 0), (7, 1, 0), (8, 0, 2)]})
 
-    def test_update_rule_stays_within_installed_major_family(self):
+    def test_update_rule_stays_within_installed_major_minor_family(self):
         checked = datetime(2026, 11, 9, 12, 30, tzinfo=timezone.utc)
         cases = [
-            ([(7, 0, 0), (7, 1, 0)], "update", "7.1.0"),
-            ([(7, 0, 0), (7, 1, 0), (8, 0, 0)], "update", "7.1.0"),
-            ([(7, 0, 0), (8, 0, 0)], "current", None),
-            ([(7, 0, 0)], "current", None),
+            ([(7, 4, 13), (7, 4, 15)], "update", "7.4.15"),
+            ([(7, 4, 13), (7, 4, 15), (7, 6, 13), (8, 0, 0)], "update", "7.4.15"),
+            ([(7, 4, 13), (7, 6, 13), (8, 0, 0)], "current", None),
+            ([(7, 4, 13)], "current", None),
         ]
         for releases, state, available in cases:
             with self.subTest(releases=releases):
-                result = module.assess({"FG-60F": releases}, "FortiGate-60F", "7.0.0", checked)
+                result = module.assess({"FG-60F": releases}, "FortiGate-60F", "7.4.13", checked)
                 self.assertEqual(result["state"], state)
                 self.assertEqual(result.get("available_version"), available)
                 if available:
@@ -75,9 +75,11 @@ class ReleaseTests(unittest.TestCase):
                     "unknown",
                 )
 
-    def test_other_major_family_alone_does_not_confirm_current_firmware(self):
-        result = module.assess({"FG-60F": [(8, 0, 2)]}, "FortiGate-60F", "7.4.13")
-        self.assertEqual(result["state"], "unknown")
+    def test_other_family_alone_does_not_confirm_current_firmware(self):
+        for releases in [[(7, 6, 13)], [(8, 0, 2)]]:
+            with self.subTest(releases=releases):
+                result = module.assess({"FG-60F": releases}, "FortiGate-60F", "7.4.13")
+                self.assertEqual(result["state"], "unknown")
 
 
 if __name__ == "__main__":
