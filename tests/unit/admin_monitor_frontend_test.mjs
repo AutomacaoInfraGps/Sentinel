@@ -150,7 +150,7 @@ export async function runMonitorSimulation(baseUrl = 'http://127.0.0.1:5089', op
         getElementById:get, createElement:() => new Element(), addEventListener:() => {} };
     let browserHref = baseUrl + '/admin-logins?area=ad' + (options.linkedAccount ? '&account=' + encodeURIComponent(options.linkedAccount === true ? sid : options.linkedAccount) : '');
     const location = {get href() { return browserHref; }, set href(value) { browserHref = new URL(value, browserHref).href; }};
-    const context = vm.createContext({ window, document, URL, Date, Event:class { constructor(type) { this.type = type; } },
+    const context = vm.createContext({ window, document, URL, Date, AbortController, Event:class { constructor(type) { this.type = type; } },
         location, history:{ replaceState:(_, __, url) => { location.href = String(url); } },
         setInterval: (fn, ms) => intervals.push({ fn, ms }),
         fetch: async (path, options) => {

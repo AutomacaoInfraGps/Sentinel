@@ -2,7 +2,7 @@
 {% block title %}Monitoramento de Admins - Sentinel{% endblock %}
 {% block extra_css %}<link rel="stylesheet" href="{{ url_for('static', filename='admin_monitor/monitor.css') }}">{% endblock %}
 {% block content %}
-<div id="admin-monitor" data-api="{{ url_for('api_admin_monitor_ad') }}" data-area="{{ 'ad' if request.args.get('area') == 'ad' else 'fortinet' }}" data-demo="{{ 'true' if admin_monitor_demo|default(false) else 'false' }}">
+<div id="admin-monitor" class="admin-monitor-page" data-api="{{ url_for('api_admin_monitor_ad') }}" data-area="{{ 'ad' if request.args.get('area') == 'ad' else 'fortinet' }}" data-demo="{{ 'true' if admin_monitor_demo|default(false) else 'false' }}">
     <header class="monitor-hero">
         <div><h2><i class="bi bi-shield-check" aria-hidden="true"></i> Monitoramento de Admins</h2><p>Administradores Fortinet e contas monitoradas do Active Directory</p></div>
         <button type="button" class="monitor-refresh" id="monitor-refresh" data-forti-url="{{ url_for('listar_admin_logins', refresh=1, area='fortinet') }}"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i> Atualizar</button>
