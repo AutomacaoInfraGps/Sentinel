@@ -50,6 +50,34 @@ def synthetic_alert(index=1, occurred_at="2026-10-02T12:00:00+00:00"):
 
 
 class AlertADNotificationTests(unittest.TestCase):
+    def test_account_notification_preserves_severity_and_account_context(self):
+        alert = replace(synthetic_alert(), action='authentication', severity='warning',
+                        title='Aviso preventivo de autenticação', group_name='',
+                        message='Texto antigo com severidade, origem e data',
+                        account_sid='S-1-5-21-100-200-300-1101',
+                        account_alert_kind='preventive', failed_events_last_hour=2)
+        result = load_alertad_notifications(
+            {'alertad': {'enabled': True, 'sqlite_path': str(Path.cwd() / 'synthetic.db')}},
+            authorized=True, reader_factory=Mock(return_value=FakeReader((alert,))), environ={})
+        self.assertEqual('warning', result[0]['severity'])
+        self.assertEqual(alert.member_label, result[0]['device'])
+        self.assertEqual('SENTINEL | MONITORAMENTO DE CONTAS', result[0]['title'])
+        self.assertEqual('Aviso preventivo de autenticação\nConta: EXAMPLE\\usuario\nTentativas de login (1h): 2', result[0]['message'])
+        self.assertEqual('/admin-logins?area=ad&account=' + alert.account_sid, result[0]['url'])
+        self.assertNotIn('Grupo:', result[0]['message'])
+        for field in ('Severidade:', 'Data/hora:', 'Origem:', 'IP:', 'Estação:', alert.source_computer):
+            self.assertNotIn(field, result[0]['message'])
+
+    def test_after_lockout_notification_is_compact_and_does_not_infer_missing_count(self):
+        alert = replace(synthetic_alert(), action='authentication', group_name='',
+                        title='Tentativa após bloqueio registrado', account_alert_kind='after_lockout')
+        result = load_alertad_notifications(
+            {'alertad': {'enabled': True, 'sqlite_path': str(Path.cwd() / 'synthetic.db')}},
+            authorized=True, reader_factory=Mock(return_value=FakeReader((alert,))), environ={})
+        self.assertIn('Tentativa de acesso após bloqueio', result[0]['message'])
+        self.assertIn('Tentativas de login (1h): Não informado', result[0]['message'])
+        self.assertEqual('critical', result[0]['severity'])
+
     def test_unauthorized_user_does_not_consult_source_or_parse_config(self):
         factory = Mock(side_effect=AssertionError("reader must not be called"))
 
@@ -91,8 +119,6 @@ class AlertADNotificationTests(unittest.TestCase):
                     "Grupo: Domain Admins",
                     "Usuário: EXAMPLE\\usuario",
                     "Executor: EXAMPLE\\operador",
-                    "Origem: DC01.EXAMPLE.LOCAL",
-                    "Data/hora: 02/10/2026 09:00:00 (Brasília)",
                 )
             ),
             result[0]["message"],

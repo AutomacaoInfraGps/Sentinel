@@ -117,6 +117,8 @@ def format_alert(
 
 def format_alert_html(message: str) -> str:
     """Apresenta os campos operacionais em tabela HTML aceita pelo Teams."""
+    if message.startswith('SENTINEL | MONITORAMENTO DE CONTAS PRIVILEGIADAS'):
+        return '<div>' + '<br>'.join(escape(line) for line in message.splitlines()) + '</div>'
     labels = ("Ação", "Grupo", "Usuário", "Executor", "Origem", "Data/hora")
     details: dict[str, str] = {}
     for raw_line in message.splitlines():

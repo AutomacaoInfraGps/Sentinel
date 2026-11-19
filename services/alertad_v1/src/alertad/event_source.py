@@ -15,7 +15,7 @@ from .contracts import (
     EventBatch,
     EventCheckpoint,
 )
-from .models import EVENT_DEFINITIONS
+from .models import EVENT_DEFINITIONS, LOCKOUT_EVENT_IDS, AUTHENTICATION_EVENT_IDS
 
 
 LOGGER = logging.getLogger(__name__)
@@ -218,6 +218,8 @@ class WindowsEventLogSource:
         overlap_size: int = DEFAULT_OVERLAP_SIZE,
         backend: LocalEventLogBackend | None = None,
         generation_factory: Callable[[], str] | None = None,
+        include_lockouts: bool = False,
+        include_authentication: bool = False,
     ) -> None:
         if not isinstance(channel, str) or not channel.strip():
             raise ValueError("channel não pode ser vazio")
@@ -233,7 +235,10 @@ class WindowsEventLogSource:
         self.backend = backend or PyWin32EventLogBackend()
         self._generation_factory = generation_factory or (lambda: uuid.uuid4().hex)
         event_filter = " or ".join(
-            f"EventID={event_id}" for event_id in sorted(EVENT_DEFINITIONS)
+            f"EventID={event_id}" for event_id in sorted(
+                set(EVENT_DEFINITIONS) | (LOCKOUT_EVENT_IDS if include_lockouts else set())
+                | (AUTHENTICATION_EVENT_IDS if include_authentication else set())
+            )
         )
         self.xpath_query = f"*[System[({event_filter})]]"
 

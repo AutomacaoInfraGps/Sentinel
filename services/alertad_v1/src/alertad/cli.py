@@ -13,12 +13,14 @@ from .directory import CachingDirectoryResolver, PowerShellADWSLookupClient
 from .event_source import EventLogReadError, WindowsEventLogSource
 from .formatting import format_alert
 from .logging_setup import configure_logging
+from .lockouts import LockoutMonitor
 from .notifiers import GraphEmailNotifier, graph_teams_notifiers_from_environment
 from .parsing import EventParseError, parse_windows_event
 from .persistence import EventStore
 from .reporting import export_attention_report
 from .rules import GroupMatcher
 from .sentinel_environment import load_sentinel_graph_environment
+from .sentinel_read import SentinelAlertReader
 from .service import EventProcessor, ProcessStatus
 from .worker import (
     AlertWorker,
@@ -58,6 +60,10 @@ def _build_parser() -> argparse.ArgumentParser:
     worker_command.add_argument("--dry-run", action="store_true")
     worker_command.add_argument("--once", action="store_true")
     worker_command.add_argument("--initialize-at-end", action="store_true")
+    worker_command.add_argument(
+        "--account-scope", type=Path,
+        help="Inventário efetivo; habilita autenticações, alertas e acompanhamento de bloqueios.",
+    )
     worker_command.add_argument("--log-file", type=Path, default=Path("logs/alertad.jsonl"))
     worker_command.add_argument(
         "--env-file",
@@ -73,6 +79,14 @@ def _build_parser() -> argparse.ArgumentParser:
     status_command = subcommands.add_parser("status", help="Mostra o estado local do banco.")
     status_command.add_argument("database", type=Path)
     status_command.add_argument("--dry-run", action="store_true")
+
+    for name in ('accounts', 'authentications', 'lockouts'):
+        query = subcommands.add_parser(name, help='Consulta somente leitura do monitoramento de contas.')
+        query.add_argument('database', type=Path)
+        query.add_argument('--limit', type=int, default=100)
+        query.add_argument('--offset', type=int, default=0)
+        if name != 'accounts':
+            query.add_argument('--account-sid')
 
     diagnose_command = subcommands.add_parser(
         "diagnose",
@@ -174,9 +188,14 @@ def _run_worker(args) -> int:
         max_delivery_attempts=settings.max_delivery_attempts,
         database_mode=mode,
     )
+    resolver = _directory_resolver(settings)
+    lockouts = (LockoutMonitor(store, resolver.client, args.account_scope)
+                if args.account_scope is not None else None)
     source = WindowsEventLogSource(
         settings.event_log_channel,
         overlap_size=settings.event_overlap_size,
+        include_lockouts=lockouts is not None,
+        include_authentication=lockouts is not None,
     )
     if args.initialize_at_end:
         initialize_checkpoint_at_end(source, store)
@@ -184,7 +203,7 @@ def _run_worker(args) -> int:
     worker = AlertWorker(
         source=source,
         store=store,
-        resolver=_directory_resolver(settings),
+        resolver=resolver,
         matcher=GroupMatcher(settings.fixed_groups, settings.group_name_prefix),
         channels=(settings.delivery_channels if args.dry_run else tuple(notifiers)),
         notifiers=notifiers,
@@ -192,6 +211,7 @@ def _run_worker(args) -> int:
         poll_interval_seconds=settings.poll_interval_seconds or 30,
         dry_run=args.dry_run,
         retention=settings.retention,
+        lockouts=lockouts,
         on_dry_run_message=print if args.dry_run else None,
     )
     if args.once:
@@ -219,6 +239,16 @@ def main() -> int:
     _configure_output_encoding()
     args = _build_parser().parse_args()
     try:
+        if args.command in {'accounts', 'authentications', 'lockouts'}:
+            reader = SentinelAlertReader(args.database)
+            if args.command == 'accounts':
+                rows = reader.list_accounts(limit=args.limit, offset=args.offset)
+            else:
+                query = (reader.list_authentications if args.command == 'authentications'
+                         else reader.list_lockout_history)
+                rows = query(account_sid=args.account_sid, limit=args.limit, offset=args.offset)
+            print(json.dumps(rows, ensure_ascii=False))
+            return 0
         if args.command == "init-db":
             EventStore(args.database, database_mode=_database_mode(args))
             print(f"Banco inicializado: {args.database}")

@@ -13,6 +13,11 @@ Este diretorio separa referencias atuais de material historico.
 O `README.md` da raiz e a fonte principal e deve ser atualizado junto com toda
 mudanca funcional, operacional ou estrutural.
 
+## AlertAD
+
+- [Último pacote de HML e validação consolidada](ALERTAD-ATUALIZACAO-HML.md)
+- [Publicação de produção por PR e Git](ALERTAD-INSTALACAO-PRODUCAO.md)
+
 ## Historico
 
 `archive/` contem analises, relatorios de implementacao e descricoes de versoes

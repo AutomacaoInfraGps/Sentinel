@@ -1,4 +1,4 @@
-"""
+﻿"""
 Interface Web para Sistema de Automação - Versão Hierárquica
 Sistema organizado por Regionais → Servidores -> Switches → Fortigates → Links de Internet
 Este módulo contém a configuração principal do Flask, rotas, autenticação e integração com os módulos
@@ -121,6 +121,8 @@ from services.firewall_releases import catalog_from_fortimanager, assess as asse
 from services.unifi_models import normalizar_modelo_ap
 from services.map_wifi_overlay import overlay_wifi_networks
 from services.alertad_notifications import load_alertad_notifications
+from services.alertad_monitoring import monitor_data
+from services.fortinet_monitoring import classify_snapshot
 from services.access_review_v1.notifications import load_access_review_notifications
 from services.access_review_v1.queue import AccessReviewStorageError, access_review_queue
 from services.access_review_v1.runner import (
@@ -345,6 +347,7 @@ _OPERATOR_ONLY_ENDPOINTS = {
     "api_atualizar_emails_contatos",
     "api_cadastrar_emails_contatos",
     "listar_admin_logins",
+    "api_admin_monitor_ad",
     "admin_aprovar_usuario",
     "admin_remover_baseline",
     "admin_definir_baseline",
@@ -8712,6 +8715,28 @@ def _save_admin_baseline(baseline: dict):
 # ---------------------------------------------------------------------------
 # Monitoramento de logins / admins nos FortiGates
 # ---------------------------------------------------------------------------
+@app.get('/api/admin-monitor/ad')
+@app.get('/api/admin-monitor/ad/<sid>')
+@login_required
+def api_admin_monitor_ad(sid=None):
+    if not can_operate_sentinel(_current_user_groups()):
+        return jsonify(error='Acesso não autorizado'), 403
+    try:
+        offset = int(request.args.get('offset', '0'))
+        limit = int(request.args.get('limit', '20'))
+        if offset < 0 or not 1 <= limit <= 100:
+            raise ValueError()
+    except ValueError:
+        return jsonify(error='Página ou limite inválido'), 400
+    try:
+        return jsonify(monitor_data(ENV_CONFIG, authorized=True, sid=sid, offset=offset, limit=limit))
+    except LookupError:
+        return jsonify(error='Conta fora do escopo ativo'), 404
+    except Exception as exc:
+        current_app.logger.warning('Monitor AD indisponivel; reason=%s', type(exc).__name__)
+        return jsonify(error='Não foi possível consultar o AlertAD. Tente atualizar novamente.'), 503
+
+
 @app.route('/admin-logins')
 @login_required
 def listar_admin_logins(return_data=False):
@@ -8723,6 +8748,15 @@ def listar_admin_logins(return_data=False):
     erros = []
     dispositivos = {}  # {device_key: {...}}
 
+    if not return_data and request.args.get('area') == 'ad':
+        cached = classify_snapshot(_carregar_cache_dashboard('admins') or {})
+        return render_template('admin_logins.html',
+            dispositivos=cached.get('dispositivos', {}), baseline=_load_admin_baseline(),
+            total_disp=cached.get('total_disp', 0), total_alertas=cached.get('total_alertas', 0),
+            total_offline=cached.get('total_offline', 0), total_sem_perm=cached.get('total_sem_perm', 0),
+            total_indisponivel=cached.get('total_indisponivel', 0), total_ok=cached.get('total_ok', 0),
+            admin_eventos=cached.get('admin_eventos', []), cache_atualizado_em=cached.get('atualizado_em'))
+
     adom = _get_fortimanager_adom()
     baseline = _load_admin_baseline()
     cache_anterior = _carregar_cache_dashboard("admins") or {}
@@ -8731,6 +8765,7 @@ def listar_admin_logins(return_data=False):
     if not force_refresh:
         cached = _carregar_cache_dashboard("admins", ttl_seconds=1800)
         if cached:
+            cached = classify_snapshot(cached)
             if return_data:
                 return cached
             return render_template(
@@ -8743,7 +8778,7 @@ def listar_admin_logins(return_data=False):
                 total_sem_perm=cached.get("total_sem_perm", 0),
                 total_indisponivel=cached.get("total_indisponivel", 0),
                 total_ok=cached.get("total_ok", 0),
-                admin_eventos=[],
+                admin_eventos=cached.get('admin_eventos', []),
                 cache_atualizado_em=cached.get("atualizado_em"),
                 usando_cache=True,
             )
@@ -8897,16 +8932,19 @@ def listar_admin_logins(return_data=False):
     except Exception as exc:
         erros.append(f"FortiAnalyzer admins: {exc}")
 
-    # --- Totais ---
-    total_disp        = len(dispositivos)
-    total_alertas     = sum(1 for d in dispositivos.values() if d.get("novos") or d.get("removidos"))
-    total_offline     = sum(1 for d in dispositivos.values() if d.get("offline"))
-    total_sem_perm    = sum(1 for d in dispositivos.values() if d.get("sem_permissao"))
-    total_indisponivel = sum(1 for d in dispositivos.values() if d.get("consulta_indisponivel"))
-    total_ok          = total_disp - total_alertas - total_offline - total_sem_perm - total_indisponivel
+    # Condições independentes compartilhadas pelos contadores e filtros.
+    classified = classify_snapshot({'dispositivos': dispositivos})
+    dispositivos = classified['dispositivos']
+    total_disp = classified['total_disp']
+    total_alertas = classified['total_alertas']
+    total_offline = classified['total_offline']
+    total_sem_perm = classified['total_sem_perm']
+    total_indisponivel = classified['total_indisponivel']
+    total_ok = classified['total_ok']
 
     admin_snapshot = {
         "atualizado_em": datetime.now().isoformat(),
+        "admin_eventos": cache_anterior.get('admin_eventos', []),
         "dispositivos": dispositivos,
         "total_disp": total_disp,
         "total_alertas": total_alertas,
@@ -8915,8 +8953,8 @@ def listar_admin_logins(return_data=False):
         "total_indisponivel": total_indisponivel,
         "total_ok": total_ok,
     }
-    _salvar_cache_dashboard("admins", admin_snapshot)
     if return_data:
+        _salvar_cache_dashboard("admins", admin_snapshot)
         return admin_snapshot
 
     for err in erros:
@@ -8930,6 +8968,9 @@ def listar_admin_logins(return_data=False):
         admin_eventos = faz_ev.get_admin_events(minutes_back=minutos, limit=200)
     except Exception:
         pass  # eventos são opcionais; não bloqueia o dashboard
+
+    admin_snapshot['admin_eventos'] = admin_eventos
+    _salvar_cache_dashboard('admins', admin_snapshot)
 
     return render_template(
         'admin_logins.html',

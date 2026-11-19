@@ -1,8 +1,12 @@
 from __future__ import annotations
 
 import sqlite3
+import json
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from .models import ACCOUNT_ALERT_TITLES
+from .formatting import _brasilia_timezone
 
 from .persistence import (
     CURRENT_SCHEMA_VERSION,
@@ -29,6 +33,9 @@ class SentinelAlert:
     event_record_id: int
     occurred_at_utc: str
     received_at_utc: str
+    account_sid: str | None = None
+    account_alert_kind: str | None = None
+    failed_events_last_hour: int | None = None
 
 
 @dataclass(frozen=True)
@@ -95,9 +102,8 @@ class SentinelAlertReader:
         sid = str(row["subject_user_sid"] or "").strip()
         return sid or "Não informado"
 
-    def list_recent(self, *, limit: int = 100) -> tuple[SentinelAlert, ...]:
-        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 500:
-            raise ValueError("limit deve estar entre 1 e 500")
+    def list_recent(self, *, limit: int = 100, offset: int = 0) -> tuple[SentinelAlert, ...]:
+        self._page(limit, offset)
 
         connection = self._connect()
         try:
@@ -109,16 +115,21 @@ class SentinelAlertReader:
                     member_sid, member_name, subject_user_sid,
                     subject_user_name, subject_domain_name, alert_message,
                     directory_account_name, directory_domain_name,
-                    received_at_utc
-                FROM events
+                    received_at_utc,
+                    a.kind AS account_alert_kind, a.severity AS account_alert_severity
+                FROM events LEFT JOIN account_alerts a USING (event_key)
                 WHERE snapshot_version = ?
                   AND alert_message IS NOT NULL
                   AND trim(alert_message) <> ''
                 ORDER BY time_created_utc DESC, event_key DESC
-                LIMIT ?
+                LIMIT ? OFFSET ?
                 """,
-                (CURRENT_SNAPSHOT_VERSION, limit),
+                (CURRENT_SNAPSHOT_VERSION, limit, offset),
             ).fetchall()
+            account_context = {
+                str(row['event_key']): self._account_alert_context(connection, row)
+                for row in rows if row['action'] == 'authentication'
+            }
         finally:
             connection.close()
 
@@ -126,21 +137,21 @@ class SentinelAlertReader:
         for row in rows:
             event_key = str(row["event_key"])
             action = str(row["action"] or "")
-            if action not in {"add", "remove"}:
+            if action not in {"add", "remove", "authentication"}:
                 raise RuntimeError("Snapshot AlertAD contém ação inválida")
-            title = {
+            title = (ACCOUNT_ALERT_TITLES[str(row['account_alert_kind'])] if action == 'authentication' else {
                 "add": "Usuário adicionado a grupo crítico",
                 "remove": "Usuário removido de grupo crítico",
-            }[action]
+            }[action])
             alerts.append(
                 SentinelAlert(
                     notification_id=f"alertad:{event_key}",
                     alert_id=event_key[:12],
-                    severity="critical",
+                    severity=str(row['account_alert_severity']) if action == 'authentication' else 'critical',
                     title=title,
                     message=str(row["alert_message"]),
                     action=action,
-                    group_name=str(row["target_user_name"]),
+                    group_name='' if action == 'authentication' else str(row["target_user_name"]),
                     member_label=self._member_label(row),
                     actor_label=self._actor_label(row),
                     source_computer=str(row["source_computer"]),
@@ -148,9 +159,115 @@ class SentinelAlertReader:
                     event_record_id=int(row["event_record_id"]),
                     occurred_at_utc=str(row["time_created_utc"]),
                     received_at_utc=str(row["received_at_utc"]),
+                    **account_context.get(event_key, {}),
                 )
             )
         return tuple(alerts)
+
+    @staticmethod
+    def _account_alert_context(connection: sqlite3.Connection, row: sqlite3.Row) -> dict:
+        at = datetime.fromisoformat(row['time_created_utc'])
+        start = (at - timedelta(hours=1)).isoformat()
+        sid = str(row['member_sid'])
+        failures = connection.execute('''SELECT COUNT(*) FROM authentication_events
+            WHERE account_sid=? AND outcome='failure'
+              AND occurred_at_utc>? AND occurred_at_utc<=?''',
+            (sid, start, at.isoformat())).fetchone()[0]
+        return dict(account_sid=sid, account_alert_kind=str(row['account_alert_kind']),
+                    failed_events_last_hour=int(failures))
+
+    @staticmethod
+    def _page(limit: int, offset: int) -> None:
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 500:
+            raise ValueError('limit deve estar entre 1 e 500')
+        if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
+            raise ValueError('offset deve ser inteiro não negativo')
+
+    def list_authentications(
+        self, *, account_sid: str | None = None, limit: int = 100, offset: int = 0,
+    ) -> tuple[dict, ...]:
+        self._page(limit, offset)
+        connection = self._connect()
+        try:
+            rows = connection.execute('''SELECT * FROM authentication_events
+                WHERE (? IS NULL OR account_sid=?)
+                ORDER BY occurred_at_utc DESC, event_key DESC LIMIT ? OFFSET ?''',
+                (account_sid, account_sid, limit, offset)).fetchall()
+            return tuple(dict(row, signals=json.loads(row['signals_json'])) for row in rows)
+        finally:
+            connection.close()
+
+    def list_accounts(
+        self, *, now: datetime | None = None, limit: int = 100, offset: int = 0,
+    ) -> tuple[dict, ...]:
+        self._page(limit, offset)
+        now = now or datetime.now(timezone.utc)
+        if now.tzinfo is None:
+            raise ValueError('now deve possuir fuso horário')
+        now = now.astimezone(timezone.utc)
+        start = (now - timedelta(hours=1)).isoformat()
+        day_start = now.astimezone(_brasilia_timezone()).replace(
+            hour=0, minute=0, second=0, microsecond=0).astimezone(timezone.utc).isoformat()
+        connection = self._connect()
+        try:
+            accounts = connection.execute('''SELECT a.*, l.locked_out,
+                l.state_at_utc AS lockout_state_at_utc, l.next_check_at_utc, l.checked_at_utc,
+                l.check_error FROM monitored_accounts a
+                LEFT JOIN account_lockouts l USING (account_sid)
+                WHERE a.enabled=1 ORDER BY a.account_name COLLATE NOCASE, a.account_sid
+                LIMIT ? OFFSET ?''', (limit, offset)).fetchall()
+            result = []
+            for account in accounts:
+                counts = connection.execute('''SELECT event_id, outcome, COUNT(*) AS total,
+                    SUM(CASE WHEN occurred_at_utc>? THEN 1 ELSE 0 END) AS recent
+                    FROM authentication_events WHERE account_sid=? AND occurred_at_utc>=?
+                      AND occurred_at_utc<=? GROUP BY event_id, outcome''',
+                    (start, account['account_sid'], min(start, day_start), now.isoformat())).fetchall()
+                failures = max((row['recent'] for row in counts if row['outcome'] == 'failure'), default=0)
+                day_counts = connection.execute('''SELECT outcome, event_id, COUNT(*) AS total,
+                    SUM(after_lockout) AS after_lockout FROM authentication_events
+                    WHERE account_sid=? AND occurred_at_utc>=? AND occurred_at_utc<=?
+                    GROUP BY outcome, event_id''',
+                    (account['account_sid'], day_start, now.isoformat())).fetchall()
+                last = connection.execute('''SELECT MAX(occurred_at_utc) FROM authentication_events
+                    WHERE account_sid=? AND occurred_at_utc<=?''',
+                    (account['account_sid'], now.isoformat())).fetchone()[0]
+                origin = connection.execute('''SELECT ip_address, workstation, source_computer
+                    FROM authentication_events WHERE account_sid=? AND occurred_at_utc<=?
+                    ORDER BY occurred_at_utc DESC, event_key DESC LIMIT 1''',
+                    (account['account_sid'], now.isoformat())).fetchone()
+                signals = connection.execute('''SELECT DISTINCT signals_json FROM authentication_events
+                    WHERE account_sid=? AND occurred_at_utc>=? AND occurred_at_utc<=?''',
+                    (account['account_sid'], day_start, now.isoformat())).fetchall()
+                result.append(dict(account,
+                    failures_last_hour=failures,
+                    severity='critical' if account['locked_out'] or failures >= 3 else 'warning' if failures >= 2 else 'normal',
+                    events_today=sum(row['total'] for row in day_counts),
+                    success_events_today=sum(row['total'] for row in day_counts if row['outcome'] == 'success'),
+                    failure_events_today=sum(row['total'] for row in day_counts if row['outcome'] == 'failure'),
+                    after_lockout_events_today=sum(row['after_lockout'] for row in day_counts),
+                    event_counts_today=[dict(row) for row in day_counts],
+                    signals=sorted({signal for row in signals for signal in json.loads(row['signals_json'])}),
+                    last_authentication_at_utc=last,
+                    last_origin=(origin['ip_address'] or origin['workstation'] or origin['source_computer']) if origin else None,
+                    counting_method='maximum_per_event_id',
+                ))
+            return tuple(result)
+        finally:
+            connection.close()
+
+    def list_lockout_history(
+        self, *, account_sid: str | None = None, limit: int = 100, offset: int = 0,
+    ) -> tuple[dict, ...]:
+        self._page(limit, offset)
+        connection = self._connect()
+        try:
+            return tuple(dict(row) for row in connection.execute('''SELECT * FROM lockout_history
+                WHERE (? IS NULL OR account_sid=?)
+                ORDER BY occurred_at_utc DESC, entry_key DESC LIMIT ? OFFSET ?''',
+                (account_sid, account_sid, limit, offset)))
+        finally:
+            connection.close()
 
     def status(self) -> SentinelAlertStatus:
         connection = self._connect()

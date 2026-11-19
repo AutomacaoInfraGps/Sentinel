@@ -7,6 +7,7 @@ param(
 
     [string]$EnvironmentFile,
     [string]$SentinelEnvironmentFile,
+    [string]$AccountScope,
 
     [string]$LogFile = "logs\alertad.jsonl",
     [switch]$DryRun,
@@ -38,6 +39,7 @@ if ($EnvironmentFile) {
 if ($SentinelEnvironmentFile) {
     $workerArguments += @("--sentinel-environment", $SentinelEnvironmentFile)
 }
+if ($AccountScope) { $workerArguments += @('--account-scope', $AccountScope) }
 
 if ($DryRun) { $workerArguments += "--dry-run" }
 if ($Once) { $workerArguments += "--once" }

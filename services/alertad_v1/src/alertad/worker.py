@@ -21,6 +21,8 @@ from .contracts import (
 )
 from .event_source import EventLogReadError
 from .formatting import format_alert
+from .lockouts import LockoutMonitor
+from .models import AccountLockoutEvent, AuthenticationEvent
 from .parsing import EventParseError, UnsupportedEventError, parse_windows_event
 from .persistence import Delivery, EventStore
 from .rules import GroupMatcher
@@ -174,6 +176,7 @@ class AlertWorker:
         on_dry_run_message: Callable[[str], None] | None = None,
         retry_policy: RetryPolicy | None = None,
         retention: RetentionPolicy | None = None,
+        lockouts: LockoutMonitor | None = None,
     ) -> None:
         if not 1 <= batch_size <= 500:
             raise ValueError("batch_size deve estar entre 1 e 500")
@@ -198,6 +201,9 @@ class AlertWorker:
         self.retention = retention or RetentionPolicy()
         self._next_maintenance_at: datetime | None = None
         self.metrics = WorkerMetrics()
+        self.lockouts = lockouts
+        if lockouts is not None:
+            lockouts.channels = self.channels
 
     def _record_invalid(
         self,
@@ -220,6 +226,13 @@ class AlertWorker:
         self.metrics.events_invalid += 1
 
     def ingest_available(self, stop_event: threading.Event | None = None) -> int:
+        if self.lockouts is not None:
+            try:
+                self.lockouts.refresh_scope()
+            except ValueError:
+                # Não avançar o cursor com um escopo ilegível: o próximo ciclo tenta novamente.
+                LOGGER.error("account_scope_unavailable collection_paused=true")
+                return 0
         checkpoint = self.store.get_checkpoint(getattr(self.source, "source"))
         processed = 0
         while True:
@@ -239,12 +252,48 @@ class AlertWorker:
                 self.metrics.events_read += 1
                 advance = _checkpoint_advance(checkpoint, collected.checkpoint)
                 try:
-                    event = parse_windows_event(collected.xml)
+                    event = parse_windows_event(collected.xml,
+                        include_lockouts=self.lockouts is not None,
+                        include_authentication=self.lockouts is not None)
+                    if isinstance(event, AuthenticationEvent) and event.time_created_utc > self.clock() + timedelta(minutes=5):
+                        raise EventParseError('Horário de autenticação futuro')
                 except UnsupportedEventError:
                     self._record_invalid(collected.xml, "unsupported_event", advance)
                 except EventParseError:
                     self._record_invalid(collected.xml, "invalid_event_xml", advance)
                 else:
+                    if isinstance(event, AuthenticationEvent):
+                        sid = self.lockouts.resolve_account(event)
+                        if sid is None:
+                            self.store.advance_checkpoint(advance)
+                            self.metrics.events_filtered += 1
+                        else:
+                            inserted = self.store.add_authentication_event(event,
+                                account_sid=sid,
+                                account_name=self.lockouts.accounts[sid]['SamAccountName'],
+                                channels=self.channels, checkpoint_advance=advance, now=self.clock())
+                            if inserted:
+                                self.metrics.events_persisted += 1
+                            else:
+                                self.metrics.events_duplicate += 1
+                        checkpoint = collected.checkpoint
+                        processed += 1
+                        continue
+                    if isinstance(event, AccountLockoutEvent):
+                        if event.account_sid in self.lockouts.account_sids:
+                            inserted = self.store.add_lockout_event(event, checkpoint_advance=advance,
+                                channels=self.channels,
+                                account_name=self.lockouts.accounts[event.account_sid]['SamAccountName'])
+                            if inserted:
+                                self.metrics.events_persisted += 1
+                            else:
+                                self.metrics.events_duplicate += 1
+                        else:
+                            self.store.advance_checkpoint(advance)
+                            self.metrics.events_filtered += 1
+                        checkpoint = collected.checkpoint
+                        processed += 1
+                        continue
                     if not self.matcher.matches(event):
                         self.store.advance_checkpoint(advance)
                         self.metrics.events_filtered += 1
@@ -452,11 +501,17 @@ class AlertWorker:
         return activity
 
     def run_maintenance(self) -> int:
+        checks = 0
+        if self.lockouts is not None:
+            try:
+                checks = self.lockouts.check_due(self.clock)
+            except ValueError:
+                LOGGER.error("account_scope_unavailable lockout_checks_paused=true")
         if not self.retention.purge_enabled:
-            return 0
+            return checks
         now = self.clock()
         if self._next_maintenance_at is not None and now < self._next_maintenance_at:
-            return 0
+            return checks
         event_days = max(
             int(self.retention.events_and_deliveries_days or 0),
             int(self.retention.deduplication_guard_days or 0),
@@ -472,7 +527,7 @@ class AlertWorker:
         self._next_maintenance_at = now + timedelta(
             seconds=self.poll_interval_seconds if removed >= 500 else 86400
         )
-        return removed
+        return removed + checks
 
     def run(self, stop_event: threading.Event) -> None:
         with WorkerInstanceLock(self.store.database_path):

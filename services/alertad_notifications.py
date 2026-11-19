@@ -4,41 +4,15 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Mapping
-
-try:
-    from zoneinfo import ZoneInfo
-except ImportError:  # pragma: no cover - Python 3.11 possui zoneinfo
-    ZoneInfo = None  # type: ignore[assignment]
+from urllib.parse import urlencode
 
 from services.alertad_v1.src.alertad.sentinel_read import SentinelAlertReader
 
 
 _TRUE_VALUES = frozenset({"1", "true", "yes", "on", "sim"})
 _FALSE_VALUES = frozenset({"0", "false", "no", "off", "nao", "não", ""})
-
-
-def _brasilia_timezone():
-    if ZoneInfo is not None:
-        try:
-            return ZoneInfo("America/Sao_Paulo")
-        except Exception:
-            pass
-    return timezone(timedelta(hours=-3), name="BRT")
-
-
-def _display_datetime(value: object) -> str:
-    raw_value = str(value or "").strip()
-    try:
-        parsed = datetime.fromisoformat(raw_value.replace("Z", "+00:00"))
-    except ValueError:
-        return raw_value or "Não informado"
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
-    local_time = parsed.astimezone(_brasilia_timezone())
-    return f"{local_time:%d/%m/%Y %H:%M:%S} (Brasília)"
 
 
 def _common_name(value: object) -> str:
@@ -138,27 +112,39 @@ class AlertADNotificationSettings:
 
 def _notification(alert) -> dict[str, object]:
     """Seleciona explicitamente apenas campos aprovados para a API web."""
-    message = "\n".join(
-        (
-            f"Grupo: {alert.group_name}",
-            f"Usuário: {_common_name(alert.member_label)}",
-            f"Executor: {alert.actor_label}",
-            f"Origem: {alert.source_computer}",
-            f"Data/hora: {_display_datetime(alert.occurred_at_utc)}",
+    authentication = alert.action == 'authentication'
+    title = alert.title
+    url = '/admin-logins?area=ad'
+    if authentication:
+        title = 'SENTINEL | MONITORAMENTO DE CONTAS'
+        kind = ('Tentativa de acesso após bloqueio'
+                if alert.account_alert_kind == 'after_lockout' else alert.title)
+        attempts = (str(alert.failed_events_last_hour)
+                    if alert.failed_events_last_hour is not None else 'Não informado')
+        message = '\n'.join((kind, f'Conta: {alert.member_label}',
+                             f'Tentativas de login (1h): {attempts}'))
+        if alert.account_sid:
+            url = '/admin-logins?' + urlencode({'area':'ad', 'account':alert.account_sid})
+    else:
+        message = "\n".join(
+            (
+                f"Grupo: {alert.group_name}",
+                f"Usuário: {_common_name(alert.member_label)}",
+                f"Executor: {alert.actor_label}",
+            )
         )
-    )
     return {
         "id": alert.notification_id,
         "type": "alertad",
-        "severity": "critical",
+        "severity": alert.severity,
         "icon": "bi-shield-lock-fill",
-        "title": alert.title,
+        "title": title,
         "message": message,
         "regional": "Active Directory",
-        "device": alert.group_name,
+        "device": alert.member_label if authentication else alert.group_name,
         "persistent": False,
         "occurred_at": alert.occurred_at_utc,
-        "url": "#",
+        "url": url,
     }
 
 

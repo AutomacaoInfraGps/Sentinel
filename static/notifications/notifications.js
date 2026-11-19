@@ -178,6 +178,7 @@
         if (!document.hidden) load();
     });
     window.addEventListener('online', load);
+    window.addEventListener('sentinel:notifications-refresh', load);
 
     load();
 })();
