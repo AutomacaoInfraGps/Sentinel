@@ -1,32 +1,46 @@
 {% extends "base.html" %}
 {% block title %}Monitoramento de Admins - Sentinel{% endblock %}
-{% block extra_css %}<link rel="stylesheet" href="{{ url_for('static', filename='admin_monitor/monitor.css') }}">{% endblock %}
+{% block extra_css %}<link rel="stylesheet" href="{{ url_for('static', filename='admin_monitor/monitor.css', v='20261130-validity-neutral') }}">{% endblock %}
 {% block content %}
 <div id="admin-monitor" class="admin-monitor-page" data-api="{{ url_for('api_admin_monitor_ad') }}" data-area="{{ 'ad' if request.args.get('area') == 'ad' else 'fortinet' }}" data-demo="{{ 'true' if admin_monitor_demo|default(false) else 'false' }}">
     <header class="monitor-hero">
         <div><h2><i class="bi bi-shield-check" aria-hidden="true"></i> Monitoramento de Admins</h2><p>Administradores Fortinet e contas monitoradas do Active Directory</p></div>
         <button type="button" class="monitor-refresh" id="monitor-refresh" data-forti-url="{{ url_for('listar_admin_logins', refresh=1, area='fortinet') }}"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i> Atualizar</button>
     </header>
-    {% if admin_monitor_demo|default(false) %}
+    <p id="monitor-refresh-status" class="monitor-refresh-status" role="status" aria-live="polite" hidden></p>
+    {% if admin_monitor_demo|default(false) and not admin_monitor_capture|default(false) %}
     <div class="simulation-toolbar"><strong>Simulação local · dados fictícios</strong><label>Conta <select id="simulation-account" aria-label="Conta da simulação"></select></label><button type="button" data-simulation="success">Simular sucesso</button><button type="button" data-simulation="failure">Simular falha</button><button type="button" data-simulation="protocols">Falha em 3 protocolos</button><button type="button" data-simulation="duplicate">Repetir último evento</button><button type="button" data-simulation="lock">Registrar bloqueio</button><button type="button" data-simulation="unlock">Desbloqueio explícito</button><button type="button" data-simulation="hold">Manter bloqueada no AD simulado</button><button type="button" data-simulation="unavailable">AD simulado indisponível</button><button type="button" data-simulation="release">Liberar no AD simulado</button><button type="button" data-simulation="advance">Avançar 65 min</button><button type="button" data-simulation="advance5">Avançar 5 min</button></div>
+    {% if admin_monitor_password_demo|default(false) %}
+    <div class="simulation-toolbar"><strong>Validade de senhas · simulação</strong><button type="button" data-simulation="advance_day">Avançar um dia</button><button type="button" data-simulation="password_reset">Trocar senha no AD simulado</button><span>Troca confirmada na próxima consulta diária.</span></div>
+    {% endif %}
     {% endif %}
     <div class="monitor-tabs" role="tablist" aria-label="Área de monitoramento">
         <button type="button" id="tab-fortinet" role="tab" data-area="fortinet" aria-controls="panel-fortinet" aria-selected="true">Fortinet</button>
         <button type="button" id="tab-ad" role="tab" data-area="ad" aria-controls="panel-ad" aria-selected="false">Active Directory</button>
     </div>
-    <section id="panel-fortinet" role="tabpanel" aria-labelledby="tab-fortinet" class="fortinet-monitor">
-        <p class="monitor-meta">Última consulta Fortinet: {{ cache_atualizado_em[:19].replace('T', ' ') if cache_atualizado_em else 'Ainda não disponível' }}</p>
+    <section id="panel-fortinet" role="tabpanel" aria-labelledby="tab-fortinet" class="fortinet-monitor" data-refresh-errors="{{ admin_monitor_refresh_errors|default(0) }}"{% if request.args.get('area') == 'ad' %} hidden{% endif %}>
+
         <div class="monitor-section-title"><h3>Lista completa de dispositivos</h3><span>Administradores e baseline</span></div>
         {% include 'components/admin_fortinet.html' %}
+        <p class="monitor-meta">Última consulta Fortinet: {{ cache_atualizado_em[:19].replace('T', ' ') if cache_atualizado_em else 'Ainda não disponível' }}</p>
     </section>
-    <section id="panel-ad" role="tabpanel" aria-labelledby="tab-ad" hidden>
+    <section id="panel-ad" role="tabpanel" aria-labelledby="tab-ad"{% if request.args.get('area') != 'ad' %} hidden{% endif %}>
         <div id="ad-message" role="status" aria-live="polite"></div>
+        <section class="monitor-container ad-overview" aria-label="Resumo do Active Directory">
+            <div class="monitor-section-title"><h3>Resumo</h3></div>
+            <div class="ad-overview-grid">
+                <div class="ad-summary-box"><h4><i class="bi bi-bar-chart-line" aria-hidden="true"></i> Alertas por mês</h4><div id="ad-monthly-chart" class="ad-monthly-chart"></div><div class="ad-chart-legend" aria-label="Legenda"><span><i class="ad-legend-dot amber" aria-hidden="true"></i>Falhas de acesso</span><span><i class="ad-legend-dot red" aria-hidden="true"></i>Bloqueio</span><span><i class="ad-legend-dot purple" aria-hidden="true"></i>Senhas expiradas</span></div></div>
+                <div class="ad-critical-lists"><section class="ad-summary-box"><i class="bi bi-clipboard-check ad-list-icon" aria-hidden="true"></i><h4>Senhas expiradas <span id="ad-expired-count"></span></h4><div id="ad-expired-list" class="ad-action-list"></div></section><section class="ad-summary-box"><i class="bi bi-clipboard-check ad-list-icon" aria-hidden="true"></i><h4>Bloqueio <span id="ad-blocked-count"></span></h4><div id="ad-blocked-list" class="ad-action-list"></div></section></div>
+            </div>
+        </section>
         <div class="ad-metrics" id="ad-metrics" aria-label="Filtros de contas"></div>
-        <div class="monitor-meta"><span id="ad-updated">Aguardando consulta</span><span id="ad-mode"></span></div>
         <section class="monitor-container">
             <div class="monitor-section-title"><h3>Lista completa de contas</h3><span id="ad-count" aria-live="polite"></span></div>
-            <div class="monitor-table-scroll"><table class="monitor-table"><thead><tr><th>Conta</th><th>Sucessos hoje</th><th>Falhas hoje</th><th>Última origem</th><th>Situação</th><th><span class="visually-hidden">Detalhes</span></th></tr></thead><tbody id="ad-accounts"></tbody></table></div>
-            <p class="monitor-note">Totais diários representam eventos recebidos. O aviso usa a maior contagem por tipo de evento na janela móvel de 1 hora: 2 falhas = preventivo; 3+ = crítico. O bloqueio depende de evidência própria.</p>
+            <div class="monitor-table-scroll"><table class="monitor-table"><thead><tr><th scope="col" data-sort-header="account" aria-sort="none"><button type="button" class="sort-heading" data-sort-column="account" data-sort-label="Conta">Conta<span class="sort-indicator" aria-hidden="true">↕</span></button></th><th scope="col" data-sort-header="success" aria-sort="none"><button type="button" class="sort-heading" data-sort-column="success" data-sort-label="Sucessos hoje">Sucessos hoje<span class="sort-indicator" aria-hidden="true">↕</span></button></th><th scope="col" data-sort-header="failures" aria-sort="none"><button type="button" class="sort-heading" data-sort-column="failures" data-sort-label="Falhas hoje">Falhas hoje<span class="sort-indicator" aria-hidden="true">↕</span></button></th><th scope="col" data-sort-header="origin" aria-sort="none"><button type="button" class="sort-heading" data-sort-column="origin" data-sort-label="Última origem">Última origem<span class="sort-indicator" aria-hidden="true">↕</span></button></th><th scope="col" data-sort-header="validity" aria-sort="none"><button type="button" class="sort-heading" data-sort-column="validity" data-sort-label="Validade">Validade<span class="sort-indicator" aria-hidden="true">↕</span></button></th><th scope="col" data-sort-header="status" aria-sort="none"><button type="button" class="sort-heading" data-sort-column="status" data-sort-label="Situação">Situação<span class="sort-indicator" aria-hidden="true">↕</span></button></th><th scope="col"><span class="visually-hidden">Detalhes</span></th></tr></thead><tbody id="ad-accounts"></tbody></table></div>
+            <footer class="ad-accounts-footer">
+                <p>Uma conta pode aparecer em mais de um filtro. Expira em breve reúne senhas com vencimento em até 14 dias ou troca obrigatória.</p>
+                <div class="ad-footer-meta"><span id="ad-updated">Aguardando consulta</span><span id="ad-mode"></span></div>
+            </footer>
         </section>
         <section class="monitor-container ad-history">
             <div class="monitor-section-title"><h3>AlertAD - Histórico</h3><span>Mais recentes primeiro</span></div>
@@ -34,6 +48,12 @@
             <div class="monitor-log-footer"><span id="ad-history-count"></span><button type="button" id="ad-more" hidden>Mostrar mais registros</button></div>
         </section>
     </section>
+    {% if admin_monitor_capture|default(false) %}
+    <div class="simulation-toolbar" role="status"><strong>Captura offline anonimizada do AD</strong><span>Referência: {{ admin_monitor_capture.captured_at_utc }}. Atualizar relê a captura; não consulta o Rigel. Fortinet permanece com dados fictícios.</span>{% if admin_monitor_capture.metadata.truncated %}<strong>Recorte limitado: parte do histórico não foi exportada.</strong>{% endif %}</div>
+    {% endif %}
+    {% if admin_monitor_capture|default(false) and admin_monitor_capture.metadata.unavailable_sections|default([]) %}
+    <div class="simulation-toolbar" role="status"><strong>Captura parcial · esquema {{ admin_monitor_capture.metadata.source_schema }}</strong><span>O banco de origem não possui todos os históricos desta tela. Campos sem coleta aparecem como indisponíveis; não representam ausência de eventos.</span></div>
+    {% endif %}
 </div>
 {% endblock %}
-{% block extra_js %}<script src="{{ url_for('static', filename='admin_monitor/monitor.js') }}" defer></script>{% endblock %}
+{% block extra_js %}<script src="{{ url_for('static', filename='admin_monitor/monitor.js', v='20261130-validity-neutral') }}" defer></script>{% endblock %}

@@ -345,3 +345,21 @@ mudanças e preservação do inventário efetivo em falhas.
 Referências: [wecutil](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/wecutil),
 [auditoria avançada](https://learn.microsoft.com/en-us/windows-server/identity/ad-ds/plan/security-best-practices/advanced-audit-policy-configuration),
 [limites de XPath de eventos](https://learn.microsoft.com/en-us/windows/win32/wes/queryschema-querytype-complextype).
+
+## Fonte de encaminhamento
+
+A seleção dos DCs que encaminham eventos é administrada nas subscriptions pelo
+responsável do ambiente. A cobertura das regionais pelo DC selecionado precisa
+ser confirmada na infraestrutura; não é inferida pelo monitor.
+
+Não foi adicionado filtro por nome de DC no worker nem nas consultas da tela.
+O worker continua lendo o canal ForwardedEvents e preservando o Computer original
+dos eventos. Histórico SQLite e eventos já recebidos no coletor não são apagados
+pela mudança de subscription; portanto, períodos anteriores podem conter as três
+fontes. Não reinicializar checkpoints para aplicar essa alteração.
+
+Na versão local, o sincronizador de contas atualiza apenas a Query quando a
+assinatura AlertAD-Autenticacoes já existe, preservando sua configuração atual.
+Se precisar criar a assinatura novamente, ele herda a configuração da assinatura
+base; nesse caso, conferir novamente o escopo de encaminhamento. Não há evidência
+local suficiente para afirmar como políticas externas administram as subscriptions.

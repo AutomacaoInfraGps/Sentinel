@@ -14,6 +14,7 @@ from .event_source import EventLogReadError, WindowsEventLogSource
 from .formatting import format_alert
 from .logging_setup import configure_logging
 from .lockouts import LockoutMonitor
+from .password_expiry import PasswordExpiryMonitor
 from .notifiers import GraphEmailNotifier, graph_teams_notifiers_from_environment
 from .parsing import EventParseError, parse_windows_event
 from .persistence import EventStore
@@ -60,6 +61,10 @@ def _build_parser() -> argparse.ArgumentParser:
     worker_command.add_argument("--dry-run", action="store_true")
     worker_command.add_argument("--once", action="store_true")
     worker_command.add_argument("--initialize-at-end", action="store_true")
+    worker_command.add_argument('--password-expiry', action='store_true',
+                                help='Consulta diária da validade; exige --account-scope.')
+    worker_command.add_argument('--password-expiry-deliveries', action='store_true',
+                                help='Ativação explícita pelo ADM dos envios de validade.')
     worker_command.add_argument(
         "--account-scope", type=Path,
         help="Inventário efetivo; habilita autenticações, alertas e acompanhamento de bloqueios.",
@@ -169,6 +174,10 @@ def _notifiers(settings: Settings):
 
 
 def _run_worker(args) -> int:
+    if args.password_expiry_deliveries and not args.password_expiry:
+        raise ValueError('--password-expiry-deliveries exige --password-expiry')
+    if args.password_expiry and args.account_scope is None:
+        raise ValueError('--password-expiry exige --account-scope')
     if args.env_file is not None:
         if not args.env_file.is_file():
             raise ValueError(f"Arquivo de ambiente não encontrado: {args.env_file}")
@@ -212,6 +221,8 @@ def _run_worker(args) -> int:
         dry_run=args.dry_run,
         retention=settings.retention,
         lockouts=lockouts,
+        password_expiry=PasswordExpiryMonitor(store, resolver.client,
+            deliveries_enabled=args.password_expiry_deliveries) if args.password_expiry else None,
         on_dry_run_message=print if args.dry_run else None,
     )
     if args.once:

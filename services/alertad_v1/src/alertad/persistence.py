@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from .access_policy import ACCESS_ALERT_KINDS, access_alerts_exempt
+
 import ctypes
 import json
 import ipaddress
@@ -1363,6 +1365,8 @@ class EventStore:
         event_id: int = 0, record_id: int = 0, failure_count: int = 0,
         details: str = '',
     ) -> None:
+        if kind in ACCESS_ALERT_KINDS and access_alerts_exempt(name):
+            return
         message = '\n'.join((
             'SENTINEL | MONITORAMENTO DE CONTAS PRIVILEGIADAS',
             ACCOUNT_ALERT_TITLES[kind], f'Conta: {sanitize_text(name)}',

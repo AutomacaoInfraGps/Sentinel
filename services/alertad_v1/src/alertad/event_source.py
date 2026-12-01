@@ -22,6 +22,8 @@ LOGGER = logging.getLogger(__name__)
 CURSOR_VERSION = 2
 DEFAULT_OVERLAP_SIZE = 10
 MAX_OVERLAP_SIZE = 500
+# EvtNext pode falhar com 1734 em sistemas ocupados para lotes maiores que 31.
+MAX_NATIVE_EVENT_HANDLES = 31
 
 
 class EventLogReadError(RuntimeError):
@@ -630,7 +632,8 @@ class PyWin32EventLogBackend:
                             return EventLogPage((), False)
                         raise
 
-            event_handles = tuple(api.EvtNext(result, limit + 1, 0, 0))
+            native_count = min(limit + 1, MAX_NATIVE_EVENT_HANDLES)
+            event_handles = tuple(api.EvtNext(result, native_count, 0, 0))
             records: list[EventLogRecord] = []
             for event_handle in event_handles[:limit]:
                 xml = api.EvtRender(event_handle, api.EvtRenderEventXml)
@@ -644,7 +647,9 @@ class PyWin32EventLogBackend:
                 finally:
                     self._close(item_bookmark)
                 records.append(EventLogRecord(str(xml), str(bookmark_xml)))
-            return EventLogPage(tuple(records), len(event_handles) > limit)
+            # Um lote nativo cheio pode ter mais resultados, mesmo abaixo do limite
+            # lógico do worker. Retomar pelo bookmark, sem considerar o log esgotado.
+            return EventLogPage(tuple(records), len(event_handles) == native_count)
         except (InvalidBookmarkError, EventLogReadError):
             raise
         except Exception as exc:  # pragma: no cover - depende do Rigel

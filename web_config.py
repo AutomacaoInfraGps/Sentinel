@@ -123,7 +123,7 @@ from services.firewall_releases import catalog_from_fortimanager, assess as asse
 from services.unifi_models import normalizar_modelo_ap
 from services.map_wifi_overlay import overlay_wifi_networks
 from services.alertad_notifications import load_alertad_notifications
-from services.alertad_monitoring import monitor_data
+from services.alertad_monitoring import monitor_data, manual_refresh_data
 from services.fortinet_monitoring import classify_snapshot
 from services.access_review_v1.notifications import load_access_review_notifications
 from services.access_review_v1.queue import AccessReviewStorageError, access_review_queue
@@ -8741,6 +8741,24 @@ def api_admin_monitor_ad(sid=None):
         return jsonify(error='Não foi possível consultar o AlertAD. Tente atualizar novamente.'), 503
 
 
+@app.post('/api/admin-monitor/ad-refresh')
+@app.get('/api/admin-monitor/ad-refresh/<request_id>')
+@login_required
+def api_admin_monitor_refresh(request_id=None):
+    if not can_operate_sentinel(_current_user_groups()):
+        return jsonify(error='Acesso não autorizado'), 403
+    if request.method == 'POST' and request.headers.get('Origin') not in {None, request.host_url.rstrip('/')}:
+        return jsonify(error='Origem inválida'), 403
+    try:
+        data = manual_refresh_data(ENV_CONFIG, authorized=True, request_id=request_id)
+        return jsonify(data), 202 if data['status'] in {'pending', 'running'} else 200
+    except LookupError:
+        return jsonify(error='Pedido de atualização não encontrado ou substituído.'), 404
+    except Exception as exc:
+        current_app.logger.warning('Atualização manual AD indisponível; reason=%s', type(exc).__name__)
+        return jsonify(error='Não foi possível solicitar a consulta extra. Confira o worker de validade e a permissão de gravação do pedido.'), 503
+
+
 @app.route('/admin-logins')
 @login_required
 def listar_admin_logins(return_data=False):
@@ -8971,7 +8989,7 @@ def listar_admin_logins(return_data=False):
         minutos = int(ENV_CONFIG.get("fortianalyzer", {}).get("admin_monitor_minutes_back", 1440))
         admin_eventos = faz_ev.get_admin_events(minutes_back=minutos, limit=200)
     except Exception:
-        pass  # eventos são opcionais; não bloqueia o dashboard
+        erros.append('Histórico de administradores indisponível no FortiAnalyzer.')
 
     admin_snapshot['admin_eventos'] = admin_eventos
     _salvar_cache_dashboard('admins', admin_snapshot)
@@ -8988,6 +9006,7 @@ def listar_admin_logins(return_data=False):
         total_ok=total_ok,
         admin_eventos=admin_eventos,
         cache_atualizado_em=admin_snapshot.get("atualizado_em"),
+        admin_monitor_refresh_errors=len(erros),
         usando_cache=False,
     )
 

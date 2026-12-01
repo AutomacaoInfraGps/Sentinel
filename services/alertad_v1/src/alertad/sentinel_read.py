@@ -6,7 +6,9 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from .models import ACCOUNT_ALERT_TITLES
+from .access_policy import access_alerts_exempt
 from .formatting import _brasilia_timezone
+from .password_expiry import STATE_PREFIX, WARNING_DAYS, expiry_view
 
 from .persistence import (
     CURRENT_SCHEMA_VERSION,
@@ -36,6 +38,8 @@ class SentinelAlert:
     account_sid: str | None = None
     account_alert_kind: str | None = None
     failed_events_last_hour: int | None = None
+    password_expiry: dict | None = None
+    persistent: bool = False
 
 
 @dataclass(frozen=True)
@@ -121,6 +125,7 @@ class SentinelAlertReader:
                 WHERE snapshot_version = ?
                   AND alert_message IS NOT NULL
                   AND trim(alert_message) <> ''
+                  AND (a.kind IS NULL OR a.kind NOT LIKE 'password_%')
                 ORDER BY time_created_utc DESC, event_key DESC
                 LIMIT ? OFFSET ?
                 """,
@@ -163,6 +168,40 @@ class SentinelAlertReader:
                 )
             )
         return tuple(alerts)
+
+    def list_password_expiry_notices(self, *, now=None, limit=100) -> tuple[SentinelAlert, ...]:
+        """Aviso atual por ciclo de senha; registros de envio não duplicam o sino."""
+        self._page(limit, 0)
+        now = now or datetime.now(timezone.utc)
+        connection = self._connect()
+        try:
+            rows = connection.execute('''SELECT a.account_sid, a.account_name, m.value
+                FROM monitored_accounts a JOIN runtime_metadata m
+                ON m.key=? || a.account_sid WHERE a.enabled=1''', (STATE_PREFIX,)).fetchall()
+        finally:
+            connection.close()
+        notices = []
+        day = now.astimezone(_brasilia_timezone()).date().isoformat()
+        for row in rows:
+            state = json.loads(row['value'])
+            view = expiry_view(dict(state, error=None), now)
+            if view['status'] != 'expired' and not (
+                view['status'] == 'valid' and 1 <= view['days_remaining'] <= max(WARNING_DAYS)
+            ):
+                continue
+            view['stale'] = bool(state.get('error')) or state.get('attempt_day') != day
+            expired = view['status'] == 'expired'
+            at = state['expires_at_utc'] if expired else state['last_success_at_utc']
+            notices.append(SentinelAlert(
+                notification_id='alertad:password:' + state['cycle'], alert_id=state['cycle'][:12],
+                severity='critical' if expired else 'warning',
+                title='Senha expirada' if expired else 'Senha próxima do vencimento', message='',
+                action='password_expiry', group_name='', member_label=row['account_name'],
+                actor_label='', source_computer='', event_id=0, event_record_id=0,
+                occurred_at_utc=at, received_at_utc=state['last_success_at_utc'],
+                account_sid=row['account_sid'], password_expiry=view, persistent=True))
+        notices.sort(key=lambda item: (item.severity != 'critical', item.occurred_at_utc, item.member_label))
+        return tuple(notices[:limit])
 
     @staticmethod
     def _account_alert_context(connection: sqlite3.Connection, row: sqlite3.Row) -> dict:
@@ -218,6 +257,10 @@ class SentinelAlertReader:
                 LIMIT ? OFFSET ?''', (limit, offset)).fetchall()
             result = []
             for account in accounts:
+                password_row = connection.execute(
+                    'SELECT value FROM runtime_metadata WHERE key=?',
+                    (STATE_PREFIX + account['account_sid'],)).fetchone()
+                password = expiry_view(json.loads(password_row['value']) if password_row else None, now)
                 counts = connection.execute('''SELECT event_id, outcome, COUNT(*) AS total,
                     SUM(CASE WHEN occurred_at_utc>? THEN 1 ELSE 0 END) AS recent
                     FROM authentication_events WHERE account_sid=? AND occurred_at_utc>=?
@@ -240,8 +283,10 @@ class SentinelAlertReader:
                     WHERE account_sid=? AND occurred_at_utc>=? AND occurred_at_utc<=?''',
                     (account['account_sid'], day_start, now.isoformat())).fetchall()
                 result.append(dict(account,
+                    password_expiry=password,
+                    access_alerts_exempt=access_alerts_exempt(account['account_name']),
                     failures_last_hour=failures,
-                    severity='critical' if account['locked_out'] or failures >= 3 else 'warning' if failures >= 2 else 'normal',
+                    severity='critical' if account['locked_out'] or (failures >= 3 and not access_alerts_exempt(account['account_name'])) else 'warning' if failures >= 2 and not access_alerts_exempt(account['account_name']) else 'normal',
                     events_today=sum(row['total'] for row in day_counts),
                     success_events_today=sum(row['total'] for row in day_counts if row['outcome'] == 'success'),
                     failure_events_today=sum(row['total'] for row in day_counts if row['outcome'] == 'failure'),
@@ -268,6 +313,42 @@ class SentinelAlertReader:
                 (account_sid, account_sid, limit, offset)))
         finally:
             connection.close()
+
+    def monthly_summary(self, *, now: datetime | None = None) -> dict:
+        """Alertas persistidos, sem inferir meses completos a partir de ausência de linhas."""
+        now = now or datetime.now(timezone.utc)
+        local = now.astimezone(_brasilia_timezone())
+        months = []
+        for delta in range(5, -1, -1):
+            index = local.year * 12 + local.month - 1 - delta
+            months.append(f'{index // 12:04d}-{index % 12 + 1:02d}')
+        start = datetime.fromisoformat(months[0] + '-01').replace(
+            tzinfo=_brasilia_timezone()).astimezone(timezone.utc).isoformat()
+        connection = self._connect()
+        try:
+            rows = connection.execute('''SELECT e.time_created_utc, a.kind, m.account_name
+                FROM account_alerts a JOIN events e USING(event_key)
+                JOIN monitored_accounts m ON m.account_sid=e.member_sid
+                WHERE m.enabled=1 AND e.time_created_utc>=? AND e.time_created_utc<=?
+                  AND a.kind IN ('preventive','critical','after_lockout','public_origin','locked','password_expired')''',
+                (start, now.astimezone(timezone.utc).isoformat())).fetchall()
+            coverage = connection.execute('''SELECT MIN(occurred_at_utc), MAX(occurred_at_utc)
+                FROM authentication_events WHERE occurred_at_utc<=?''',
+                (now.astimezone(timezone.utc).isoformat(),)).fetchone()
+        finally:
+            connection.close()
+        buckets = {month: dict(month=month, access=0, lockouts=0, expired=0) for month in months}
+        for row in rows:
+            month = datetime.fromisoformat(row['time_created_utc']).astimezone(_brasilia_timezone()).strftime('%Y-%m')
+            if month not in buckets:
+                continue
+            kind = row['kind']
+            if kind not in {'locked', 'password_expired'} and access_alerts_exempt(row['account_name']):
+                continue
+            key = 'lockouts' if kind == 'locked' else 'expired' if kind == 'password_expired' else 'access'
+            buckets[month][key] += 1
+        return dict(months=list(buckets.values()), first_event_at_utc=coverage[0],
+                    last_event_at_utc=coverage[1], coverage_complete=False)
 
     def status(self) -> SentinelAlertStatus:
         connection = self._connect()

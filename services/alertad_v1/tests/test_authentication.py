@@ -101,6 +101,37 @@ class AuthenticationTests(unittest.TestCase):
         return next(item for item in SentinelAlertReader(self.store.database_path).list_accounts(now=self.now)
                     if item['account_sid'] == SID)
 
+    def test_fortinet_exempts_access_only_and_preserves_records_and_lockout(self):
+        self.inventory['contas'][0]['SamAccountName'] = 'FoRtInEt'
+        self.write_inventory()
+        self.build_worker()
+        for i in range(1, 5):
+            self.ingest(xml(record=i, name='FoRtInEt'))
+        self.assertEqual(4, len(self.history()))
+        self.assertEqual([], list(self.alerts()))
+        self.assertEqual([], self.store.pending_deliveries())
+        self.assertEqual('normal', self.account()['severity'])
+        self.assertTrue(self.account()['access_alerts_exempt'])
+        self.assertEqual(4, self.account()['failure_events_today'])
+        self.ingest(lock_xml(4740, NOW, 20, SID))
+        self.assertIn('locked', [a.account_alert_kind for a in self.alerts()])
+        self.assertEqual(1, self.account()['locked_out'])
+        before = len(self.alerts())
+        self.ingest(xml(record=21, name='FoRtInEt', ip='8.8.8.8'))
+        self.assertEqual(before, len(self.alerts()))
+        self.assertEqual(5, len(self.history()))
+
+    def test_monthly_summary_uses_brasilia_and_keeps_empty_months_explicit(self):
+        self.now = datetime(2026, 12, 1, 2, 30, tzinfo=timezone.utc)
+        for i in range(1, 4):
+            self.ingest(xml(at=self.now, record=i))
+        report = SentinelAlertReader(self.store.database_path).monthly_summary(now=self.now)
+        self.assertEqual('2026-11', report['months'][-1]['month'])
+        self.assertEqual(2, report['months'][-1]['access'])
+        self.assertEqual(6, len(report['months']))
+        self.assertFalse(report['coverage_complete'])
+        self.assertIsNotNone(report['first_event_at_utc'])
+
     def test_parser_all_five_ids_and_status_results(self):
         for event_id, status, outcome in (
             (4624, '0x0', 'success'), (4625, '0xc000006d', 'failure'),

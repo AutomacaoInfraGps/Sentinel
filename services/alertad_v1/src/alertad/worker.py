@@ -177,6 +177,7 @@ class AlertWorker:
         retry_policy: RetryPolicy | None = None,
         retention: RetentionPolicy | None = None,
         lockouts: LockoutMonitor | None = None,
+        password_expiry=None,
     ) -> None:
         if not 1 <= batch_size <= 500:
             raise ValueError("batch_size deve estar entre 1 e 500")
@@ -202,8 +203,11 @@ class AlertWorker:
         self._next_maintenance_at: datetime | None = None
         self.metrics = WorkerMetrics()
         self.lockouts = lockouts
+        self.password_expiry = password_expiry
         if lockouts is not None:
             lockouts.channels = self.channels
+        if password_expiry is not None and lockouts is None:
+            raise ValueError('Validade de senhas exige escopo de contas')
 
     def _record_invalid(
         self,
@@ -505,6 +509,8 @@ class AlertWorker:
         if self.lockouts is not None:
             try:
                 checks = self.lockouts.check_due(self.clock)
+                if self.password_expiry is not None:
+                    checks += self.password_expiry.run(self.lockouts.accounts, self.clock(), self.channels)
             except ValueError:
                 LOGGER.error("account_scope_unavailable lockout_checks_paused=true")
         if not self.retention.purge_enabled:

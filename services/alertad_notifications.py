@@ -113,9 +113,20 @@ class AlertADNotificationSettings:
 def _notification(alert) -> dict[str, object]:
     """Seleciona explicitamente apenas campos aprovados para a API web."""
     authentication = alert.action == 'authentication'
+    password = alert.action == 'password_expiry'
     title = alert.title
     url = '/admin-logins?area=ad'
-    if authentication:
+    if password:
+        title = 'SENTINEL | MONITORAMENTO DE CONTAS'
+        validity = alert.password_expiry
+        detail = (f'Senha expirada há {validity["expired_days"]} dia(s).'
+                  if validity['status'] == 'expired' else
+                  f'Senha expira em {validity["days_remaining"]} dia(s).')
+        message = '\n'.join((detail, f'Conta: {alert.member_label}'))
+        if validity.get('stale'):
+            message += '\nConsulta de hoje não confirmada; exibindo a última validade conhecida.'
+        url = '/admin-logins?' + urlencode({'area':'ad', 'account':alert.account_sid})
+    elif authentication:
         title = 'SENTINEL | MONITORAMENTO DE CONTAS'
         kind = ('Tentativa de acesso após bloqueio'
                 if alert.account_alert_kind == 'after_lockout' else alert.title)
@@ -141,8 +152,8 @@ def _notification(alert) -> dict[str, object]:
         "title": title,
         "message": message,
         "regional": "Active Directory",
-        "device": alert.member_label if authentication else alert.group_name,
-        "persistent": False,
+        "device": alert.member_label if authentication or password else alert.group_name,
+        "persistent": alert.persistent,
         "occurred_at": alert.occurred_at_utc,
         "url": url,
     }
@@ -155,6 +166,7 @@ def load_alertad_notifications(
     logger=None,
     reader_factory=SentinelAlertReader,
     environ: Mapping[str, str] | None = None,
+    now=None,
 ) -> list[dict[str, object]]:
     """Carrega alertas sem expor estado, erro ou metadado a não operadores."""
     if not authorized:
@@ -168,10 +180,15 @@ def load_alertad_notifications(
         if not settings.enabled:
             return []
         reader = reader_factory(settings.database_path)
-        return [
+        active_reader = getattr(reader, 'list_password_expiry_notices', None)
+        options = {'limit': settings.recent_limit}
+        if now is not None:
+            options['now'] = now
+        active = list(active_reader(**options)) if callable(active_reader) else []
+        return [_notification(alert) for alert in active] + [
             _notification(alert)
             for alert in reader.list_recent(limit=settings.recent_limit)
-        ]
+        ][:max(settings.recent_limit - len(active), 0)]
     except Exception as exc:
         if logger is not None:
             logger.warning(

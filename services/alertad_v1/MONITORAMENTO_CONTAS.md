@@ -152,3 +152,184 @@ permanece fora desta entrega e Graph real fica com o outro administrador.
 Referências: [4768](https://learn.microsoft.com/en-us/previous-versions/windows/it-pro/windows-10/security/threat-protection/auditing/event-4768),
 [4776](https://learn.microsoft.com/en-us/previous-versions/windows/it-pro/windows-10/security/threat-protection/auditing/event-4776),
 [4625](https://learn.microsoft.com/windows/security/threat-protection/auditing/event-4625).
+
+
+## Validade de senhas — implementação local em 26/11/2026
+
+A rotina é opcional e utiliza as mesmas contas habilitadas do inventário.
+Consulta no AD o atributo calculado msDS-UserPasswordExpiryTimeComputed,
+pwdLastSet e a indicação de senha sem expiração; não acessa o conteúdo da senha
+nem fixa 90 dias no código. Troca obrigatória no próximo acesso é um estado
+separado e não recebe um vencimento fictício.
+
+- Uma tentativa de consulta por conta/dia civil de Brasília, no primeiro ciclo
+  ativo do worker naquele dia. Falhas e reinicializações não causam nova tentativa
+  no mesmo dia. Não há horário fixo de execução configurado nesta versão.
+- Avisos prévios nos dias 14, 7, 3, 2 e 1, previstos somente para Teams.
+- Depois do vencimento: aviso Teams diário com a quantidade de dias de atraso.
+- E-mail na primeira confirmação da expiração de cada ciclo de senha.
+- Sextas-feiras: um e-mail consolidado se houver contas ainda expiradas.
+  O resumo cobre o e-mail inicial das contas nele incluídas, sem duplicar esse
+  primeiro e-mail na sexta. Uma conta que expirar depois do resumo pode receber
+  seu primeiro aviso separadamente.
+- O sino mantém um aviso persistente por ciclo de senha, atualizando os dias.
+  Uma troca confirmada na consulta diária encerra esse aviso e acompanha o novo
+  prazo. Ver/limpar o sino não resolve a pendência.
+- Consulta indisponível conserva a última validade no sino, marcada como
+  desatualizada; não gera novos lembretes sem confirmação da consulta diária.
+- Se o vencimento ocorrer depois da consulta do dia, a rotina pode reconhecê-lo
+  pela data conhecida sem consultar novamente o AD.
+
+Datas, último dia consultado e marcadores de envio usam chaves versionadas em
+runtime_metadata. O esquema permanece 7; não há migração nova de tabelas.
+A fila existente conserva suas retentativas de entrega; a deduplicação impede
+recriar o mesmo registro em cada ciclo, não constitui garantia de envio externo
+exatamente uma vez em falhas de comunicação com o provedor.
+
+### Ativação e responsabilidade dos envios
+
+A função fica desativada sem o parâmetro MonitorPasswordExpiry do launcher
+(--password-expiry na CLI), que também exige AccountScope.
+A ativação da consulta e do sino, sozinha, NÃO gera entregas por Graph.
+A geração dessas entregas exige uma segunda opção explícita:
+EnablePasswordExpiryDelivery (--password-expiry-deliveries na CLI).
+Essa segunda opção deve permanecer ausente até revisão e ativação pelo dono
+do Sentinel. Não alterar a tarefa de produção nem executar mensagens de teste
+sem esse responsável. Canais e destinatários seguem a configuração existente,
+sem criar grupos ou incluir novos destinatários automaticamente.
+
+Validação local: testes de regra e fila SQLite temporária, diretório simulado e
+interface/API locais. Nenhuma chamada real ao AD ou Graph e nenhuma mensagem
+real enviada. Os testes reais de Teams/e-mail ficam exclusivamente com o dono.
+A prévia local pode ser iniciada com scripts/preview_admin_monitor.py --password-expiry;
+ela usa dados fictícios e nunca ativa entregas. Os controles permitem avançar
+um dia e simular troca, reconhecida na próxima consulta diária.
+
+
+### Apresentação na aba Active Directory
+
+A validade permanece na mesma lista, em uma coluna antes de Situação: 87 Dias,
+34 Dias, 12 Dias ou 01 Dia. Senhas vencidas mostram Expirada hoje ou Expirada há
+NN Dias. Sem expiração, troca obrigatória, ausência de consulta e indisponibilidade
+recebem textos próprios, sem atribuir um prazo fictício.
+
+Os cards seguem Contas Monitoradas, OK, Bloqueio, Falhas de acesso, Atenção,
+Senhas expiradas e Sem eventos. Roxo indica bloqueio, vermelho as falhas críticas
+de acesso, amarelo atenção e rosa senha expirada, com suporte aos dois temas.
+Atenção inclui duas falhas de acesso, prazo de senha de até 14 dias ou troca
+obrigatória. Os filtros de validade e acesso podem se sobrepor; uma conta com
+senha vencida e falhas críticas aparece nos dois filtros. Isso não soma eventos
+entre protocolos nem transforma senha expirada em bloqueio de conta.
+
+A data de vencimento e a última consulta válida ficam disponíveis no título da
+célula. Detalhes e estado vazio abrangem as sete colunas, preservando a rolagem
+interna e a paginação. Validação automatizada local aprovada; conferência visual
+específica deste arranjo ainda pendente. Graph permanece sem ativação de entregas.
+
+
+### Ordenação diretamente nos cabeçalhos
+
+Os títulos da tabela são botões de ordenação. Primeiro clique: decrescente;
+segundo: crescente; terceiro: restaura a ordem padrão de prioridade da situação.
+As setas indicam o estado e aria-sort informa a direção às tecnologias assistivas.
+São ordenáveis Conta, Sucessos hoje, Falhas hoje, Última origem, Validade e Situação;
+O cabeçalho Falhas hoje ordena o total diário. Não existem seletores externos.
+
+A ordenação é aplicada após o filtro e permanece ao consultar novamente os dados
+ou trocar de filtro. Contas sem prazo conhecido ficam ao final ao ordenar validade,
+nas duas direções. A nota explicativa sobre contagem diária e limiares foi retirada
+da tela, preservando as regras de detecção. Regra, persistência, canais e bloqueio
+de entregas reais não foram alterados por esse ajuste visual.
+
+Validação local deste arranjo: 46 testes Sentinel aprovados e regressões do
+JavaScript real com DOM sintético aprovadas, incluindo sete critérios, ciclo de
+três estados, setas/aria-sort, filtros, persistência durante atualização e percurso
+integrado de 48 requisições. Sem Graph real. Prévia atualizada em localhost:5107,
+com dados fictícios e entregas desativadas; conferência visual ainda pendente.
+
+Refinamento visual em 26/11: a célula inteira do cabeçalho funciona como controle de ordenação, sem caixa de botão interna, com seta permanente e destaque inferior quando ativa. Divisórias entre linhas e colunas preservadas nos dois temas. Botão secundário de falhas por hora removido do HTML; contagem horária preservada nos registros. Aceite visual pendente.
+
+### Atualização manual de toda a página — 26/11/2026
+
+O botão Atualizar consulta AD e Fortinet, independentemente da aba selecionada,
+sem navegar para outra página. A troca de aba continua sem disparar coleta Fortinet.
+Filtros e ordenação são preservados; a consulta manual recolhe os detalhes AD.
+
+No AD, POST `/api/admin-monitor/ad-refresh` registra um pedido em uma chave fixa
+de `runtime_metadata` (esquema 7). GET no mesmo caminho seguido do identificador
+apenas acompanha seu estado. Ambos exigem sessão e permissão de operador.
+O servidor web não executa PowerShell, não acessa o diretório e não inicia worker.
+Somente o worker com `MonitorPasswordExpiry` realiza a consulta extra das contas
+habilitadas no escopo, inclusive quando a rotina diária já consultou essas contas.
+Não altera senha nem registra renovação por declaração do usuário: a retirada do
+aviso depende da validade efetivamente retornada pelo AD.
+
+A consulta extra não ingere/reprocessa autenticações, não antecipa verificações de
+bloqueio e não chama geração ou envio de mensagens. Ao confirmar um novo ciclo de
+senha, os lembretes desse novo ciclo ficam para a próxima rotina diária; consultas
+manuais posteriores no mesmo dia também não os geram. Se o ciclo não mudou,
+avisos automáticos futuros já previstos continuam habilitados e deduplicados.
+A fila de entregas existente mantém seu funcionamento normal; a consulta manual
+não reenvia nem cancela mensagens anteriormente enfileiradas.
+
+Pedidos simultâneos compartilham um registro. Consultas concluídas há menos de
+30 segundos são reutilizadas, com informação explícita na tela. O worker publica
+sua disponibilidade; ausência de confirmação nos últimos cinco minutos impede
+novo pedido. Há reserva de cinco minutos para recuperação após interrupção,
+expiração do pedido após quinze minutos e espera de até dois minutos na tela.
+Fim dessa espera não implica reenvio do pedido nem sucesso. Falhas de contas são
+apresentadas como conclusão parcial, com validade indisponível na tabela.
+
+No Fortinet, o botão reutiliza a coleta existente via FortiManager/FortiAnalyzer,
+inclusive histórico, e substitui apenas o painel. A comparação com baseline e a
+confirmação de remoções em duas coletas válidas consecutivas são preservadas;
+uma coleta manual válida pode ser a segunda confirmação. Nenhuma regra de
+offline foi alterada. Falhas de transporte preservam o painel anterior; respostas
+com falhas de coleta indicam a limitação. O sino é relido sem gerar mensagens.
+
+Nova exigência operacional: o site precisa gravar o pedido no SQLite e o worker
+precisa estar atualizado e ativo. O acesso de leitura existente, isoladamente,
+não permite esse pedido. Não criar/migrar o banco pelo endpoint web. Homologar
+permissões de arquivo/diretório (incluindo WAL/SHM) com as identidades reais antes
+da publicação. Os testes executados usam somente diretório fictício e SQLite
+temporário; os canais reais continuam sob responsabilidade do dono do Sentinel.
+
+Validação local desta alteração: 264 testes do núcleo e 49 testes Sentinel
+aprovados; regressão JavaScript da atualização global e percurso integrado de
+58 requisições aprovados. Cobertos confirmação de renovação, ausência de novas
+entregas na consulta manual, repetição/reinício, rotina futura, erro parcial,
+permissões dos endpoints e preservação dos filtros. Prévia em localhost:5107
+reiniciada com dados fictícios; aceite visual e homologação real pendentes.
+
+Atualização visual de 26/11: ordem dos cards Contas Monitoradas, OK, Bloqueio
+(vermelho), Falha de Acesso (amarelo), Senhas Expiradas (roxo), Expira em breve
+(rosa) e Sem Eventos. Cores aplicadas também às linhas e aos indicadores de
+validade. Expira em breve reúne validade até 14 dias ou troca obrigatória;
+avisos preventivos e críticos de acesso ficam no filtro Falha de Acesso,
+preservando os limiares e as severidades do worker/sino. Regressões JavaScript
+de filtros e ordenação e percurso integrado de 58 requisições aprovados.
+# Resumo operacional e exceção de acesso — 30/11/2026
+
+A conta cujo `SamAccountName` é exatamente `Fortinet` (sem distinção de maiúsculas)
+não gera novos avisos `preventive`, `critical`, `after_lockout` ou `public_origin`.
+A regra é aplicada antes da criação do alerta e de suas entregas, abrangendo sino
+e canais Graph. Autenticações, contagens e checkpoints são preservados. Bloqueio,
+desbloqueio e validade de senha continuam monitorados. A tela não classifica essa
+conta em Falha de Acesso somente pelo volume de falhas. Alertas antigos e entregas
+anteriormente enfileiradas não são apagados pela mudança.
+
+O resumo da aba AD apresenta seis meses de alertas registrados, separados em
+acesso, bloqueio e senha expirada, e duas listas compactas de contas com senha
+expirada ou bloqueio, com acesso aos detalhes. A legenda usa marcadores coloridos.
+A comparação usa o mês de Brasília e o
+histórico persistido das contas atualmente habilitadas; não representa tentativas
+únicas, contas únicas nem cobertura mensal garantida. A exceção também se aplica
+à série de acesso. Zeros não comprovam ausência de ocorrências. O mês atual é
+parcial. O intervalo de autenticações e a explicação de cobertura foram retirados
+do resumo visual; os limites do histórico continuam documentados aqui.
+
+Não há migração de esquema. É necessário atualizar o código do worker e reiniciá-lo
+na janela autorizada para aplicar a exceção na geração de novos alertas; atualizar
+somente a interface não altera o worker já em execução. Web e worker devem usar
+a mesma versão. Desenvolvimento local validado com testes sintéticos; homologação
+visual e implantação permanecem pendentes, sem envio real de Graph.

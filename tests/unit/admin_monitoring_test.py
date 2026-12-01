@@ -23,6 +23,28 @@ class AdminMonitoringTests(unittest.TestCase):
             self.assertIn(expected,text)
         self.assertNotIn('id="searchInput"',text)
 
+    def test_manual_refresh_uses_worker_and_confirms_synthetic_reset_without_messages(self):
+        from datetime import timedelta
+        from services.alertad_v1.src.alertad.contracts import DirectoryPasswordExpiry
+        with tempfile.TemporaryDirectory() as folder:
+            app = create_demo_app(Path(folder), password_expiry=True)
+            scenario = app.config['SCENARIO']
+            client = app.test_client()
+            account = scenario.accounts[6]
+            sid = account['SID']
+            before = client.get('/api/admin-monitor/ad').json
+            scenario.password_data[sid] = DirectoryPasswordExpiry(scenario.now+timedelta(days=90), scenario.now)
+            result = client.post('/api/admin-monitor/ad-refresh').json
+            self.assertEqual('done', result['status'])
+            self.assertEqual(8, result['checked'])
+            self.assertEqual(result, client.get('/api/admin-monitor/ad-refresh/'+result['id']).json)
+            self.assertEqual(result['id'], client.post('/api/admin-monitor/ad-refresh').json['id'])
+            after = client.get('/api/admin-monitor/ad').json
+            self.assertEqual('valid', next(a for a in after['accounts'] if a['account_sid']==sid)['password_expiry']['status'])
+            self.assertEqual(before['status']['events'], after['status']['events'])
+            self.assertEqual(0, after['status']['pending_deliveries'])
+            self.assertEqual(403, client.post('/api/admin-monitor/ad-refresh', headers={'Origin':'https://external.invalid'}).status_code)
+
     def test_simulation_flows_through_worker_to_monitor_and_bell(self):
         initial = self.client.get('/api/admin-monitor/ad').json
         self.assertEqual(8,len(initial['accounts']))
@@ -198,6 +220,41 @@ class AdminMonitoringTests(unittest.TestCase):
             monitor_data(scenario.config,authorized=True,environ={},sid='not-in-scope')
         for path in ('/api/admin-monitor/ad?offset=-1','/api/admin-monitor/ad?limit=1000'):
             self.assertEqual(400,self.client.get(path).status_code)
+
+    def test_password_expiry_preview_api_and_persistent_bell_until_daily_reset_check(self):
+        with tempfile.TemporaryDirectory() as folder:
+            app = create_demo_app(Path(folder), password_expiry=True)
+            client = app.test_client()
+            scenario = app.config['SCENARIO']
+            sid = scenario.accounts[5]['SID']
+            page = client.get('/admin-logins?area=ad').get_data(as_text=True)
+            self.assertIn('data-simulation="advance_day"', page)
+            self.assertIn('data-simulation="password_reset"', page)
+            self.assertLess(page.index('data-sort-header="validity"'), page.index('data-sort-header="status"'))
+            self.assertIn('data-sort-column="validity"', page)
+            self.assertNotIn('data-sort-column="failures-hour"', page)
+            self.assertNotIn('sort-secondary', page)
+            self.assertIn('aria-sort="none"', page)
+            self.assertNotIn('id="ad-sort"', page)
+            self.assertNotIn('Totais diários representam eventos recebidos.', page)
+            accounts = client.get('/api/admin-monitor/ad').get_json()['accounts']
+            expired = next(a for a in accounts if a['account_sid'] == sid)
+            self.assertEqual('expired', expired['password_expiry']['status'])
+            self.assertEqual(0, expired['password_expiry']['expired_days'])
+            notices = client.get('/api/notifications').get_json()['notifications']
+            notice = next(n for n in notices if n['id'].startswith('alertad:password:')
+                          and n['device'] == expired['account_name'])
+            self.assertTrue(notice['persistent'])
+            self.assertIn('Senha expirada há 0 dia(s)', notice['message'])
+            self.assertIn('account=' + sid, notice['url'])
+            client.post('/api/notifications/clear', json={'ids': [notice['id']]})
+            notices = client.get('/api/notifications').get_json()['notifications']
+            self.assertIn(notice['id'], {n['id'] for n in notices})
+            client.post('/simulation', json={'action': 'password_reset', 'sid': sid})
+            # A rotina diária não é forçada pela troca no diretório simulado.
+            self.assertIn(notice['id'], {n['id'] for n in client.get('/api/notifications').get_json()['notifications']})
+            client.post('/simulation', json={'action': 'advance_day', 'sid': sid})
+            self.assertNotIn(notice['id'], {n['id'] for n in client.get('/api/notifications').get_json()['notifications']})
         self.assertEqual(403,self.client.get('/api/admin-monitor/ad',headers={'Host':'other.example'}).status_code)
         self.assertEqual(403,self.client.post('/simulation',json={},headers={'Origin':'https://other.example'}).status_code)
 
@@ -210,14 +267,15 @@ class MonitorRoutePermissionsTests(unittest.TestCase):
         from flask import Flask, current_app, jsonify, request
         source = (Path(__file__).resolve().parents[2]/'web_config.py').read_text(encoding='utf-8-sig')
         tree=ast.parse(source)
-        node=next(item for item in tree.body if isinstance(item,ast.FunctionDef) and item.name=='api_admin_monitor_ad')
-        assert any(isinstance(item,ast.Name) and item.id=='login_required' for item in node.decorator_list)
+        nodes=[item for item in tree.body if isinstance(item,ast.FunctionDef) and item.name in {'api_admin_monitor_ad','api_admin_monitor_refresh'}]
+        for node in nodes:
+            assert any(isinstance(item,ast.Name) and item.id=='login_required' for item in node.decorator_list)
         cls.app=Flask('monitor-route-test')
         cls.namespace={'app':cls.app,'login_required':lambda function:function,
                        'current_app':current_app,'jsonify':jsonify,'request':request,
                        'ENV_CONFIG':{},'_current_user_groups':lambda:[],
-                       'can_operate_sentinel':lambda groups:False,'monitor_data':Mock()}
-        exec(compile(ast.Module(body=[node],type_ignores=[]),'web_config.py','exec'),cls.namespace)
+                       'can_operate_sentinel':lambda groups:False,'monitor_data':Mock(), 'manual_refresh_data':Mock()}
+        exec(compile(ast.Module(body=nodes,type_ignores=[]),'web_config.py','exec'),cls.namespace)
 
     def setUp(self):
         self.client=self.app.test_client()
@@ -234,6 +292,25 @@ class MonitorRoutePermissionsTests(unittest.TestCase):
             self.assertEqual(400,self.client.get('/api/admin-monitor/ad?offset=bad').status_code)
             read.assert_not_called()
             response=self.client.get('/api/admin-monitor/ad')
+            self.assertEqual(503,response.status_code)
+            self.assertNotIn('secret database',response.get_data(as_text=True))
+
+    def test_manual_refresh_requires_operator_and_rejects_foreign_origin(self):
+        command=Mock()
+        with patch.dict(self.namespace,can_operate_sentinel=lambda groups:False,manual_refresh_data=command):
+            self.assertEqual(403,self.client.post('/api/admin-monitor/ad-refresh').status_code)
+            self.assertEqual(403,self.client.get('/api/admin-monitor/ad-refresh/test').status_code)
+            command.assert_not_called()
+        with patch.dict(self.namespace,can_operate_sentinel=lambda groups:True,manual_refresh_data=command):
+            self.assertEqual(403,self.client.post('/api/admin-monitor/ad-refresh',headers={'Origin':'https://external.invalid'}).status_code)
+            command.assert_not_called()
+
+    def test_manual_refresh_reports_pending_and_sanitizes_failures(self):
+        command=Mock(return_value={'status':'pending','id':'synthetic'})
+        with patch.dict(self.namespace,can_operate_sentinel=lambda groups:True,manual_refresh_data=command):
+            self.assertEqual(202,self.client.post('/api/admin-monitor/ad-refresh').status_code)
+            command.side_effect=RuntimeError('secret database path')
+            response=self.client.post('/api/admin-monitor/ad-refresh')
             self.assertEqual(503,response.status_code)
             self.assertNotIn('secret database',response.get_data(as_text=True))
 

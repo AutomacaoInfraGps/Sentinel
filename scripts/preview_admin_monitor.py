@@ -21,16 +21,18 @@ if str(ROOT) not in sys.path:
 from flask import Flask, jsonify, redirect, render_template, request, url_for
 from werkzeug.routing import BuildError
 
-from services.alertad_monitoring import monitor_data
+from services.alertad_monitoring import monitor_data, manual_refresh_data
 from services.fortinet_monitoring import classify_snapshot
 from services.alertad_notifications import load_alertad_notifications
-from services.alertad_v1.src.alertad.contracts import CollectedEvent, DirectoryLockoutState, EventBatch, EventCheckpoint
+from services.alertad_v1.src.alertad.contracts import CollectedEvent, DirectoryLockoutState, DirectoryPasswordExpiry, EventBatch, EventCheckpoint
+from services.alertad_v1.src.alertad.password_expiry import PasswordExpiryMonitor
 from services.alertad_v1.src.alertad.directory import DirectoryTemporaryError
 from services.alertad_v1.src.alertad.lockouts import LockoutMonitor
 from services.alertad_v1.src.alertad.persistence import EventStore
 from services.alertad_v1.src.alertad.parsing import parse_windows_event
 from services.alertad_v1.src.alertad.rules import GroupMatcher
 from services.alertad_v1.src.alertad.worker import AlertWorker
+from scripts.alertad_capture import load_capture, import_records, date as capture_date
 
 
 class SyntheticSource:
@@ -51,6 +53,12 @@ class SyntheticDirectory:
     def __init__(self, scenario):
         self.scenario = scenario
 
+    def read_password_expiry(self, sid):
+        result=self.scenario.password_data[sid]
+        if isinstance(result,Exception):
+            raise result
+        return result
+
     def read_lockout(self, sid):
         # Cenário padrão: o AD simulado já expirou o bloqueio após uma hora.
         at = self.scenario.locks.get(sid)
@@ -62,16 +70,22 @@ class SyntheticDirectory:
 
 
 class Scenario:
-    def __init__(self, path):
+    def __init__(self, path, *, password_expiry=False, capture=None):
         self.now = datetime.now(timezone.utc)
         self.guard = Lock()
         self.locks = {}
         self.directory_modes = {}
+        self.password_enabled = password_expiry
+        self.password_data = {}
         self.seen_notifications = set()
         self.cleared_notifications = set()
         self.source = SyntheticSource()
         self.store = EventStore(path/'simulation.db', database_mode='dry_run')
         self.config = {'alertad': {'enabled': True, 'sqlite_path': str(self.store.database_path)}}
+        self.capture = capture
+        if capture is not None:
+            self._load_capture(path,capture)
+            return
         names = ('adm.infra', 'svc.integracao', 'generica.operacao', 'adm.backup', 'svc.relatorios', 'adm.contingencia', 'svc.critica', 'svc.nova')
         self.accounts = [{'SID': f'S-1-5-21-1000000000-2000000000-3000000000-{1101+i}',
                           'SamAccountName': name, 'UserPrincipalName': name+'@example.test', 'Enabled': True}
@@ -79,9 +93,15 @@ class Scenario:
         scope = path/'scope.json'
         scope.write_text(json.dumps({'assinatura':'AlertAD-Autenticacoes', 'dominioDns':'example.test',
                                     'dominioNetbios':'EXAMPLE', 'contas':self.accounts}), encoding='utf-8')
-        monitor = LockoutMonitor(self.store, SyntheticDirectory(self), scope)
+        directory = SyntheticDirectory(self)
+        for account, days in zip(self.accounts, (14, 7, 3, 2, 1, 0, -4, None)):
+            self.password_data[account['SID']] = DirectoryPasswordExpiry(
+                self.now + timedelta(days=days) if days is not None else None,
+                self.now - timedelta(days=90), never_expires=days is None)
+        monitor = LockoutMonitor(self.store, directory, scope)
         self.worker = AlertWorker(source=self.source, store=self.store, resolver=None,
-            matcher=GroupMatcher(), channels=(), dry_run=True, lockouts=monitor, clock=lambda:self.now)
+            matcher=GroupMatcher(), channels=(), dry_run=True, lockouts=monitor, clock=lambda:self.now,
+            password_expiry=PasswordExpiryMonitor(self.store, directory) if password_expiry else None)
         self.worker.ingest_available()
         for index, count in ((0,3),(1,2),(2,1),(6,3)):
             for _ in range(count):
@@ -90,6 +110,35 @@ class Scenario:
             self.emit(self.accounts[index]['SID'], 4624)
         self.emit(self.accounts[0]['SID'], 4740)
         self.emit(self.accounts[0]['SID'], 4625)
+        if password_expiry:
+            self.worker.run_maintenance()
+
+    def _load_capture(self,path,capture):
+        self.now=capture_date(capture['captured_at_utc'])
+        self.password_enabled=True
+        self.accounts=[dict(SID=a['sid'],SamAccountName=a['name'],
+                            UserPrincipalName=a['name']+'@example.test',Enabled=a['enabled'])
+                       for a in capture['accounts']]
+        scope=path/'scope.json'
+        scope.write_text(json.dumps(dict(assinatura='AlertAD-Autenticacoes',dominioDns='example.test',
+                                         dominioNetbios='EXAMPLE',contas=self.accounts)),encoding='utf-8')
+        for account in capture['accounts']:
+            if account['status']!='ok':
+                result=DirectoryTemporaryError('capture_directory_unavailable')
+            else:
+                result=DirectoryPasswordExpiry(
+                    capture_date(account['expires_at_utc']) if account.get('expires_at_utc') else None,
+                    capture_date(account['password_last_set_utc']) if account.get('password_last_set_utc') else None,
+                    account['never_expires'],account['must_change'])
+            self.password_data[account['sid']]=result
+        directory=SyntheticDirectory(self)
+        monitor=LockoutMonitor(self.store,directory,scope)
+        self.worker=AlertWorker(source=self.source,store=self.store,resolver=None,matcher=GroupMatcher(),
+            channels=(),dry_run=True,lockouts=monitor,clock=lambda:self.now,
+            password_expiry=PasswordExpiryMonitor(self.store,directory))
+        import_records(self.store,capture)
+        # Carrega somente a validade capturada; não reconcilia bloqueios ou coleta eventos.
+        self.worker.password_expiry.run(monitor.accounts,self.now,())
 
     def emit(self, sid, event_id):
         account = next(item for item in self.accounts if item['SID']==sid)
@@ -115,10 +164,10 @@ class Scenario:
         self.worker.ingest_available()
 
 
-def create_demo_app(path):
+def create_demo_app(path, *, password_expiry=False, capture=None):
     app = Flask(__name__, template_folder=str(ROOT/'templates'), static_folder=str(ROOT/'static'))
     app.secret_key = 'local-synthetic-demo-only'
-    scenario = Scenario(path)
+    scenario = Scenario(path, password_expiry=password_expiry,capture=capture)
     app.config['SCENARIO'] = scenario
 
     def demo_url(endpoint, **values):
@@ -173,20 +222,50 @@ def create_demo_app(path):
                       for key in devices if key != 'FGT-SEM-BASE'},
             admin_eventos=[{'timestamp':'Hoje','device_name':'FGT-SIMULADO','acao':'add',
                            'objeto':'admin.temp','usuario_op':'adm.rede','interface':'Simulação local'}],
-            cache_atualizado_em=scenario.now.isoformat(), admin_monitor_demo=True)
+            cache_atualizado_em=scenario.now.isoformat(), admin_monitor_demo=True,
+            admin_monitor_password_demo=scenario.password_enabled,
+            admin_monitor_capture=scenario.capture)
 
     @app.get('/api/admin-monitor/ad')
     @app.get('/api/admin-monitor/ad/<sid>')
     def api_admin_monitor_ad(sid=None):
         try:
             with scenario.guard:
-                return jsonify(monitor_data(scenario.config, authorized=True, environ={}, sid=sid,
-                    offset=int(request.args.get('offset',0)), limit=int(request.args.get('limit',20)), now=scenario.now))
+                data=monitor_data(scenario.config, authorized=True, environ={}, sid=sid,
+                    offset=int(request.args.get('offset',0)), limit=int(request.args.get('limit',20)), now=scenario.now)
+                if scenario.capture is not None:
+                    unavailable=scenario.capture.get('metadata',{}).get('unavailable_sections',[])
+                    data['authentications_available']='authentications' not in unavailable
+                    data['lockouts_available']='lockouts' not in unavailable
+                    data['alerts_available']='alerts' not in unavailable
+                    for account in data.get('accounts',[]):
+                        account['access_data_available']=data['authentications_available']
+                return jsonify(data)
         except (ValueError,LookupError):
             return jsonify(error='Consulta inválida'),400
 
+    @app.post('/api/admin-monitor/ad-refresh')
+    @app.get('/api/admin-monitor/ad-refresh/<request_id>')
+    def api_admin_monitor_refresh(request_id=None):
+        if scenario.capture is not None:
+            return jsonify(status='offline')
+        if not scenario.password_enabled:
+            return jsonify(status='disabled')
+        with scenario.guard:
+            data = manual_refresh_data(scenario.config, authorized=True, environ={},
+                                       request_id=request_id, now=scenario.now)
+            if request_id is None:
+                # Mesmo pedido e monitor usados em produção; diretório é sintético.
+                scenario.worker.password_expiry.run(scenario.worker.lockouts.accounts,
+                                                    scenario.now, ())
+                data = manual_refresh_data(scenario.config, authorized=True, environ={},
+                                           request_id=data['id'], now=scenario.now)
+            return jsonify(data)
+
     @app.post('/simulation')
     def simulate():
+        if scenario.capture is not None:
+            return jsonify(error='Captura offline: simulações desativadas.'),403
         data=request.get_json(silent=True) or {}
         if data.get('sid') not in {item['SID'] for item in scenario.accounts}:
             return jsonify(error='Conta de simulação inválida'),400
@@ -220,6 +299,12 @@ def create_demo_app(path):
             elif data.get('action')=='advance5':
                 scenario.now+=timedelta(minutes=5)
                 scenario.worker.run_maintenance()
+            elif data.get('action')=='advance_day' and scenario.password_enabled:
+                scenario.now+=timedelta(days=1)
+                scenario.worker.run_maintenance()
+            elif data.get('action')=='password_reset' and scenario.password_enabled:
+                scenario.password_data[data['sid']] = DirectoryPasswordExpiry(
+                    scenario.now + timedelta(days=90), scenario.now)
             else:
                 return jsonify(error='Ação de simulação inválida'),400
         return jsonify(success=True)
@@ -227,10 +312,10 @@ def create_demo_app(path):
     @app.get('/api/notifications')
     def api_notifications():
         with scenario.guard:
-            notifications=load_alertad_notifications(scenario.config,authorized=True,environ={})
-            notifications = [item for item in notifications if item['id'] not in scenario.cleared_notifications]
+            notifications=load_alertad_notifications(scenario.config,authorized=True,environ={},now=scenario.now)
+            notifications = [item for item in notifications if item.get('persistent') or item['id'] not in scenario.cleared_notifications]
             for item in notifications:
-                item['read'] = item['id'] in scenario.seen_notifications
+                item['read'] = not item.get('persistent') and item['id'] in scenario.seen_notifications
         return jsonify(success=True,notifications=notifications,
             unread_count=sum(not item['read'] for item in notifications),updated_at=scenario.now.isoformat())
 
@@ -260,6 +345,9 @@ def create_demo_app(path):
 if __name__=='__main__':
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--port',type=int,default=5088)
+    parser.add_argument('--password-expiry',action='store_true')
+    parser.add_argument('--capture',type=Path,help='JSON anonimizado coletado no Rigel; sem consultas externas')
     args=parser.parse_args()
+    capture=load_capture(args.capture) if args.capture else None
     with tempfile.TemporaryDirectory(prefix='sentinel-admin-demo-') as directory:
-        create_demo_app(Path(directory)).run(host='127.0.0.1',port=args.port,debug=False,threaded=True)
+        create_demo_app(Path(directory),password_expiry=args.password_expiry,capture=capture).run(host='127.0.0.1',port=args.port,debug=False,threaded=True)

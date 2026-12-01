@@ -2,32 +2,31 @@
     <div class="admin-stats-grid">
         <button type="button" class="ad-metric stat-card stat-total active" data-filter="total"
                 aria-pressed="true" aria-label="Mostrar todos os dispositivos">
-            <strong>{{ total_disp }}</strong>
+            <i class="bi bi-hdd-network metric-symbol" aria-hidden="true"></i><strong>{{ total_disp }}</strong>
             <span>Dispositivos</span>
         </button>
         <button type="button" class="ad-metric stat-card stat-ok green" data-filter="ok"
                 aria-pressed="false" aria-label="Mostrar somente dispositivos OK">
-            <strong>{{ total_ok }}</strong>
+            <i class="bi bi-check-circle metric-symbol" aria-hidden="true"></i><strong>{{ total_ok }}</strong>
             <span>OK</span>
         </button>
         <button type="button" class="ad-metric stat-card stat-alerta red" data-filter="alerta"
                 aria-pressed="false" aria-label="Mostrar somente dispositivos com alertas"
                 title="Administradores fora da baseline">
-            <strong>{{ total_alertas }}</strong>
+            <i class="bi bi-shield-exclamation metric-symbol" aria-hidden="true"></i><strong>{{ total_alertas }}</strong>
             <span>Com Alertas</span>
         </button>
         <button type="button" class="ad-metric stat-card stat-indisponivel amber" data-filter="indisponivel"
                 aria-pressed="false" aria-label="Mostrar consultas indisponíveis">
-            <strong>{{ total_indisponivel }}</strong>
+            <i class="bi bi-question-circle metric-symbol" aria-hidden="true"></i><strong>{{ total_indisponivel }}</strong>
             <span>Consulta indisponível</span>
         </button>
         <button type="button" class="ad-metric stat-card stat-offline gray" data-filter="offline"
                 aria-pressed="false" aria-label="Mostrar somente dispositivos offline">
-            <strong>{{ total_offline }}</strong>
+            <i class="bi bi-plug metric-symbol" aria-hidden="true"></i><strong>{{ total_offline }}</strong>
             <span>Offline</span>
         </button>
     </div>
-    <p class="text-muted small mt-2 mb-3">Um dispositivo pode aparecer em mais de um filtro.</p>
 
     <!-- Cards por dispositivo -->
     <div id="deviceList">
@@ -213,6 +212,8 @@
         <i class="bi bi-funnel"></i>
         <strong>Nenhum dispositivo corresponde ao filtro selecionado</strong>
     </div>
+
+    <p class="text-muted small mt-2 mb-3">Um dispositivo pode aparecer em mais de um filtro.</p>
 
     <!-- Histórico de eventos de admin (via logs FAZ) -->
     {% if admin_eventos is defined %}

@@ -8,6 +8,8 @@ param(
     [string]$EnvironmentFile,
     [string]$SentinelEnvironmentFile,
     [string]$AccountScope,
+    [switch]$MonitorPasswordExpiry,
+    [switch]$EnablePasswordExpiryDelivery,
 
     [string]$LogFile = "logs\alertad.jsonl",
     [switch]$DryRun,
@@ -40,6 +42,8 @@ if ($SentinelEnvironmentFile) {
     $workerArguments += @("--sentinel-environment", $SentinelEnvironmentFile)
 }
 if ($AccountScope) { $workerArguments += @('--account-scope', $AccountScope) }
+if ($MonitorPasswordExpiry) { $workerArguments += '--password-expiry' }
+if ($EnablePasswordExpiryDelivery) { $workerArguments += '--password-expiry-deliveries' }
 
 if ($DryRun) { $workerArguments += "--dry-run" }
 if ($Once) { $workerArguments += "--once" }

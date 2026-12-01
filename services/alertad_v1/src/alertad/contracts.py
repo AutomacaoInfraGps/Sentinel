@@ -173,6 +173,23 @@ class DirectoryLockoutReader(Protocol):
     def read_lockout(self, sid: str) -> DirectoryLockoutState: ...
 
 
+@dataclass(frozen=True)
+class DirectoryPasswordExpiry:
+    expires_at_utc: datetime | None
+    password_last_set_utc: datetime | None
+    never_expires: bool = False
+    must_change: bool = False
+
+    def __post_init__(self) -> None:
+        if type(self.never_expires) is not bool or type(self.must_change) is not bool:
+            raise ValueError('Indicadores de validade inválidos')
+        for value in (self.expires_at_utc, self.password_last_set_utc):
+            if value is not None and value.tzinfo is None:
+                raise ValueError('Validade de senha exige data com fuso')
+        if not (self.never_expires or self.must_change) and self.expires_at_utc is None:
+            raise ValueError('Validade de senha ausente')
+
+
 class OccurrenceCategory(StrEnum):
     INVALID_EVENT = "invalid_event"
     PERMANENT_DELIVERY_ERROR = "permanent_delivery_error"

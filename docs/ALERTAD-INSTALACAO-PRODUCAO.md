@@ -238,3 +238,24 @@ necessário restaurar SQLite, preservar o estado posterior ao backup e restaurar
 com todos os leitores/escritores parados, sem misturar WAL/SHM de outro estado.
 Voltar banco pode perder histórico ou repetir mensagens já enviadas; coordenar
 com o ADM Graph. Não recriar banco, limpar entregas ou reinicializar checkpoints.
+
+
+## Extensão de validade de senhas — ainda sem ativação de envios
+
+A implementação local de 26/11/2026 está descrita em
+services/alertad_v1/MONITORAMENTO_CONTAS.md. Não acrescentar opções à tarefa de
+produção nesta etapa. MonitorPasswordExpiry habilita somente consulta diária e
+projeção no sino; EnablePasswordExpiryDelivery é uma liberação adicional dos
+registros para envio e deve continuar ausente até o dono do Sentinel autorizar.
+Testes reais de Teams, e-mail e Graph pertencem exclusivamente a esse responsável.
+Não houve teste de canal, envio real ou mudança de tarefa/servidor pelo agente.
+
+O botão Atualizar também permite consulta manual extra de validade, independente
+da rotina diária e sem gerar novas entregas por causa do clique. Ele registra um
+pedido para o worker, sem consultar AD pela identidade do site. Antes da publicação,
+homologar o worker atualizado com MonitorPasswordExpiry e a permissão da identidade
+web para gravar esse pedido no SQLite e em seu diretório (WAL/SHM). Endpoints de
+leitura permanecem somente leitura; o novo POST escreve apenas o controle do pedido,
+sem criar/migrar banco. Se a rotina estiver desabilitada ou sem confirmação recente,
+o site informa a impossibilidade de solicitar a consulta. A opção
+EnablePasswordExpiryDelivery continua separada e desativada até liberação do dono.

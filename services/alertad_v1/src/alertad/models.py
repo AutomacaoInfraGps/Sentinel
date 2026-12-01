@@ -70,6 +70,9 @@ class AccountNotification:
 
 
 ACCOUNT_ALERT_TITLES = {
+    'password_expiring': 'Senha próxima do vencimento',
+    'password_expired': 'Senha expirada',
+    'password_expired_summary': 'Resumo semanal de senhas expiradas',
     'preventive': 'Aviso preventivo de autenticação',
     'critical': 'Falhas críticas de autenticação',
     'locked': 'Bloqueio registrado',

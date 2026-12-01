@@ -17,6 +17,7 @@ from .contracts import (
     DirectoryResolution,
     DirectoryResolutionStatus,
     DirectoryLockoutState,
+    DirectoryPasswordExpiry,
 )
 
 
@@ -212,6 +213,12 @@ try {
         $arguments.Credential = $credential
     }
 
+    if ($env:ALERTAD_ADWS_CHECK_PASSWORD_EXPIRY -eq '1') {
+        $arguments.Properties += @('pwdLastSet', 'PasswordNeverExpires', 'msDS-UserPasswordExpiryTimeComputed')
+        if (-not $arguments.ContainsKey('Server')) {
+            $arguments.Server = (Get-ADDomain -ErrorAction Stop).PDCEmulator
+        }
+    }
     if ($env:ALERTAD_ADWS_CHECK_LOCKOUT -eq '1') {
         $arguments.Properties += @('LockedOut', 'AccountLockoutTime')
         if (-not $arguments.ContainsKey('Server')) {
@@ -219,6 +226,23 @@ try {
         }
     }
     $user = Get-ADUser @arguments
+    if ($env:ALERTAD_ADWS_CHECK_PASSWORD_EXPIRY -eq '1') {
+        $rawExpiry = $user.'msDS-UserPasswordExpiryTimeComputed'
+        if ($null -eq $rawExpiry) { throw 'Missing password expiry' }
+        $never = [bool]$user.PasswordNeverExpires -or ([Int64]$rawExpiry -eq [Int64]::MaxValue)
+        $mustChange = -not $never -and ([Int64]$rawExpiry -eq 0)
+        $expires = $null
+        $lastSet = $null
+        if (-not $never -and -not $mustChange) {
+            $expires = [DateTime]::FromFileTimeUtc([Int64]$rawExpiry).ToString('o')
+        }
+        if ([Int64]$user.pwdLastSet -gt 0) {
+            $lastSet = [DateTime]::FromFileTimeUtc([Int64]$user.pwdLastSet).ToString('o')
+        }
+        Write-Result @{ status='resolved'; expires_at_utc=$expires;
+            password_last_set_utc=$lastSet; never_expires=$never; must_change=$mustChange }
+        exit 0
+    }
     if ($env:ALERTAD_ADWS_CHECK_LOCKOUT -eq '1') {
         if ($user.LockedOut -isnot [bool]) { throw 'Invalid lockout state' }
         $lockedAt = $null
@@ -341,9 +365,30 @@ class PowerShellADWSLookupClient:
         except (ValueError, TypeError, AttributeError) as exc:
             raise DirectoryPermanentError("adws_invalid_lockout_response") from exc
 
-    def _query_sid(self, sid: str, *, check_lockout: bool = False) -> dict:
+    def read_password_expiry(self, sid: str) -> DirectoryPasswordExpiry:
+        sid_to_bytes(sid)
+        payload = self._query_sid(sid, check_password_expiry=True)
+        try:
+            if payload.get('status') != 'resolved':
+                raise ValueError('Conta não resolvida')
+            def date(field):
+                value = payload.get(field)
+                if value is None:
+                    return None
+                parsed = datetime.fromisoformat(value.replace('Z', '+00:00'))
+                if parsed.tzinfo is None:
+                    raise ValueError('Data sem fuso')
+                return parsed.astimezone(timezone.utc)
+            return DirectoryPasswordExpiry(date('expires_at_utc'), date('password_last_set_utc'),
+                                           payload['never_expires'], payload['must_change'])
+        except (KeyError, ValueError, TypeError, AttributeError) as exc:
+            raise DirectoryPermanentError('adws_invalid_password_expiry_response') from exc
+
+    def _query_sid(self, sid: str, *, check_lockout: bool = False,
+                   check_password_expiry: bool = False) -> dict:
         environment = os.environ.copy()
         environment["ALERTAD_ADWS_CHECK_LOCKOUT"] = "1" if check_lockout else "0"
+        environment['ALERTAD_ADWS_CHECK_PASSWORD_EXPIRY'] = '1' if check_password_expiry else '0'
         environment["ALERTAD_ADWS_LOOKUP_SID"] = sid
         environment["ALERTAD_ADWS_INTERACTIVE"] = (
             "1" if self.interactive_credentials else "0"
