@@ -672,11 +672,7 @@ def _appgate_login_fields(driver):
 
 
 def _appgate_submit_login(driver, username, password, before_submit=None) -> bool:
-    from selenium.webdriver.common.by import By
     from selenium.webdriver.common.keys import Keys
-
-    def usable(elements):
-        return [element for element in elements if element.is_displayed() and element.is_enabled()]
 
     fields = _appgate_login_fields(driver)
     if not fields:
@@ -693,23 +689,15 @@ def _appgate_submit_login(driver, username, password, before_submit=None) -> boo
     username_matches = username_input.get_property('value') == username
     password_matches = password_input.get_property('value') == password
     if username_matches and not password_matches:
-        # Avoid keyboard-layout transformations; keep normal form input events.
-        driver.execute_script(
-            """
-            const field = arguments[0], value = arguments[1];
-            if (field.maxLength >= 0 && value.length > field.maxLength) return false;
-            const setter = Object.getOwnPropertyDescriptor(
-                HTMLInputElement.prototype, 'value'
-            ).set;
-            field.focus();
-            setter.call(field, value);
-            field.dispatchEvent(new Event('input', {bubbles: true}));
-            field.dispatchEvent(new Event('change', {bubbles: true}));
-            field.blur();
-            return true;
-            """,
-            password_input, password,
-        )
+        # Edge input events, not a DOM setter: preserve the page's login handlers.
+        password_input.click()
+        password_input.send_keys(Keys.CONTROL, 'a')
+        password_input.send_keys(Keys.BACKSPACE)
+        try:
+            driver.execute_cdp_cmd('Input.insertText', {'text': password})
+        except Exception:
+            raise RuntimeError('Entrada alternativa da senha AppGate indisponivel; login nao enviado.') from None
+        password_input.send_keys(Keys.TAB)
         username_matches = username_input.get_property('value') == username
         password_matches = password_input.get_property('value') == password
     if before_submit is not None:
@@ -744,17 +732,7 @@ def _appgate_submit_login(driver, username, password, before_submit=None) -> boo
             'Preenchimento do login AppGate nao conferiu; login nao enviado. '
             f'usuario_confere={username_matches}; senha_confere={password_matches}'
         )
-    buttons = usable(scope.find_elements(
-        By.XPATH,
-        ".//*[self::button or self::input][@type='submit' or "
-        "normalize-space(.)='Login' or @value='Login' or contains(@onclick, 'try_login')]",
-    ))
-    if len(buttons) == 1:
-        buttons[0].click()
-    elif not buttons:
-        password_input.send_keys(Keys.ENTER)
-    else:
-        raise RuntimeError('Botao de login AppGate ambiguo; login nao enviado.')
+    password_input.send_keys(Keys.ENTER)
     return True
 
 
