@@ -181,6 +181,10 @@ def main(argv=None):
         from services.operational_postgres import connect_collector
 
         result = summary(catalog.payload)
+        if args.current:
+            from services.operational_server_connectivity import automatic_enabled
+
+            result['sincronizacao_automatica_conectividade'] = automatic_enabled()
         progress.phase = 'conexao'
         with connect_collector(read_only=not args.apply) as connection:
             if args.apply:

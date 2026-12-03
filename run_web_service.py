@@ -112,6 +112,12 @@ def main():
             app.logger.warning('Nao foi possivel iniciar o espelhamento opcional dos radios UniFi.')
 
         try:
+            from services.operational_server_connectivity import start_server_connectivity_sync_worker
+            start_server_connectivity_sync_worker(app.logger)
+        except Exception:
+            app.logger.warning('Nao foi possivel iniciar o espelhamento opcional de conectividade dos servidores.')
+
+        try:
             import gerenciador_atualizacoes
             threading.Thread(target=gerenciador_atualizacoes.start_update_threads, daemon=True).start()
         except Exception as exc:
