@@ -16,7 +16,7 @@ def run():
     try:
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch()
-            page = browser.new_page(viewport={'width': 1440, 'height': 1000})
+            page = browser.new_page(viewport={'width': 1440, 'height': 1000}, timezone_id='Asia/Tokyo')
             errors = []
             page.on('pageerror', lambda error: errors.append(str(error)))
             url = f'http://127.0.0.1:{server.server_port}/replicacao'
@@ -42,7 +42,13 @@ def run():
                 assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
                 page.screenshot(path=str(output / f'mobile-{width}.png'), full_page=True)
             page.goto(url + '?naive=1', wait_until='networkidle')
-            assert 'sem fuso' in page.locator('#replication-time').inner_text()
+            assert page.locator('#replication-time').inner_text() == '03/12/2026 às 09:13:47'
+            assert page.locator('#replication-timezone').inner_text() == '(fuso não informado)'
+            assert page.locator('#replication-age').inner_text() == ''
+            assert page.locator('#replication-time').get_attribute('title') == '2026-12-03T09:13:47.792281'
+            page.screenshot(path=str(output / 'friendly-date.png'), full_page=True)
+            page.goto(url + '?invalid_date=1', wait_until='networkidle')
+            assert page.locator('#replication-time').inner_text() == 'Data não reconhecida'
             page.goto(url + '?xss=1', wait_until='networkidle')
             assert page.locator('#replication-rows img').count() == 0
             assert '<img' in page.locator('#replication-rows').inner_text()

@@ -13,7 +13,7 @@
     {% for category, message in get_flashed_messages(with_categories=true) %}
     <div class="alert alert-{{ category }}" role="status">{{ message }}</div>
     {% endfor %}
-    <div class="replication-meta"><span>Coleta: <time id="replication-time">{{ replication.timestamp or 'Não informada' }}</time></span><span id="replication-age"></span></div>
+    <div class="replication-meta"><span>Coleta: <time id="replication-time">{{ replication.timestamp or 'Não informada' }}</time> <small id="replication-timezone" class="text-muted"></small></span><span id="replication-age"></span></div>
     <div class="replication-totals" role="group" aria-label="Filtrar controladores">
         <button type="button" data-state="" aria-pressed="true"><span>Controladores identificados</span><strong>{{ replication.controllers }}</strong></button>
         <button type="button" data-state="ok" aria-pressed="false"><span><i class="bi bi-check-circle text-success" aria-hidden="true"></i> Sem falhas no resumo</span><strong>{{ replication.ok }}</strong></button>

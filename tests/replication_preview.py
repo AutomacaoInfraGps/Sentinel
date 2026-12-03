@@ -17,7 +17,9 @@ def replication_preview():
     if request.args.get('empty'):
         data = {}
     if request.args.get('naive'):
-        data['timestamp'] = '2026-12-03T08:00:00'
+        data['timestamp'] = '2026-12-03T09:13:47.792281'
+    if request.args.get('invalid_date'):
+        data['timestamp'] = '2026-02-30T09:13:47'
     if request.args.get('xss'):
         data['servidores'][0]['detalhes'] = '<img src=x onerror=alert(1)>'
     return render_template('replicacao_simples.html', replication=build_replication_view(data))
