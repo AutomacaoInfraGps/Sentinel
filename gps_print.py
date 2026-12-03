@@ -679,6 +679,26 @@ def _appgate_submit_login(driver, username, password) -> bool:
     # Check what the browser will submit without logging either field value.
     username_matches = username_input.get_property('value') == username
     password_matches = password_input.get_property('value') == password
+    if username_matches and not password_matches:
+        # Avoid keyboard-layout transformations; keep normal form input events.
+        driver.execute_script(
+            """
+            const field = arguments[0], value = arguments[1];
+            if (field.maxLength >= 0 && value.length > field.maxLength) return false;
+            const setter = Object.getOwnPropertyDescriptor(
+                HTMLInputElement.prototype, 'value'
+            ).set;
+            field.focus();
+            setter.call(field, value);
+            field.dispatchEvent(new Event('input', {bubbles: true}));
+            field.dispatchEvent(new Event('change', {bubbles: true}));
+            field.blur();
+            return true;
+            """,
+            password_input, password,
+        )
+        username_matches = username_input.get_property('value') == username
+        password_matches = password_input.get_property('value') == password
     if not username_matches or not password_matches:
         raise RuntimeError(
             'Preenchimento do login AppGate nao conferiu; login nao enviado. '

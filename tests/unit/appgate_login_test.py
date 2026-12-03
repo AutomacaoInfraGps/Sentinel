@@ -77,6 +77,29 @@ class AppGateLoginTest(unittest.TestCase):
         for private_value in ('wrong-user', 'observer-test', 'synthetic-secret'):
             self.assertNotIn(private_value, str(error.exception))
         submit.click.assert_not_called()
+        driver.execute_script.assert_not_called()
+
+    def test_password_keyboard_mismatch_uses_native_input_setter_then_rechecks(self):
+        driver, username, password, submit, form = self.login_form()
+        password.get_property.side_effect = ['keyboard-transformed', 'synthetic-secret']
+        self.assertTrue(self.helpers['_appgate_submit_login'](driver, 'observer-test', 'synthetic-secret'))
+        script, field, secret = driver.execute_script.call_args.args
+        self.assertIs(field, password)
+        self.assertEqual(secret, 'synthetic-secret')
+        self.assertIn('HTMLInputElement.prototype', script)
+        self.assertIn("new Event('input'", script)
+        self.assertIn("new Event('change'", script)
+        self.assertIn('field.maxLength', script)
+        self.assertEqual(password.get_property.call_count, 2)
+        submit.click.assert_called_once_with()
+
+    def test_failed_native_setter_does_not_submit(self):
+        driver, username, password, submit, form = self.login_form(mismatch=True)
+        with self.assertRaises(RuntimeError) as error:
+            self.helpers['_appgate_submit_login'](driver, 'observer-test', 'synthetic-secret')
+        self.assertIn('senha_confere=False', str(error.exception))
+        self.assertNotIn('synthetic-secret', str(error.exception))
+        submit.click.assert_not_called()
 
     def test_missing_username_does_not_submit_password_alone(self):
         driver, username, password, submit, form = self.login_form()
