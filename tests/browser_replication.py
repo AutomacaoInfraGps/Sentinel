@@ -22,6 +22,9 @@ def run():
             url = f'http://127.0.0.1:{server.server_port}/replicacao'
             page.goto(url, wait_until='networkidle')
             assert page.locator('#replication-rows tr').count() == 4
+            assert 'Erros operacionais informados na coleta: 1.' in page.locator('#replication-operational-alert').inner_text()
+            assert 'incompleto' not in page.locator('.replication-page').inner_text()
+            assert page.locator('#replication-operational-alert a').get_attribute('href') == '#replication-errors'
             assert page.locator('[data-state=""] strong').inner_text() == '3'
             page.locator('[data-state="problem"]').click()
             assert page.locator('#replication-rows tr').count() == 2
@@ -56,6 +59,7 @@ def run():
             assert page.locator('#replication-empty').is_visible()
             assert page.locator('[data-state="problem"] strong').inner_text() == '0'
             assert 'Sem resultado de coleta' in page.locator('.replication-errors').inner_text()
+            assert page.locator('#replication-operational-alert').count() == 0
             page.goto(url, wait_until='networkidle')
             page.evaluate('document.querySelector("#replication-refresh").addEventListener("submit", e => e.preventDefault())')
             page.locator('#replication-refresh button').click()

@@ -20,7 +20,7 @@
         <button type="button" data-state="problem" aria-pressed="false"><span><i class="bi bi-exclamation-triangle text-danger" aria-hidden="true"></i> Com falhas / alertas</span><strong>{{ replication.problem }}</strong></button>
         <button type="button" data-state="unknown" aria-pressed="false"><span>Resultado inconclusivo</span><strong>{{ replication.unknown }}</strong></button>
     </div>
-    {% if replication.errors %}<div class="alert alert-warning">{{ replication.errors|length }} erro(s) operacional(is) na coleta. O resumo pode estar incompleto.</div>{% endif %}
+    {% if replication.errors %}<div id="replication-operational-alert" class="alert alert-warning">Erros operacionais informados na coleta: {{ replication.errors|length }}. <a href="#replication-errors" class="alert-link">Ver detalhes</a></div>{% endif %}
     {% if replication.invalid %}<div class="alert alert-warning">{{ replication.invalid }} registro(s) com estrutura inválida.</div>{% endif %}
     <div class="replication-filters">
         <label for="replication-search">Buscar controlador<input type="search" id="replication-search" class="form-control" placeholder="Nome ou detalhe do erro"></label>
@@ -32,7 +32,7 @@
         <table class="table replication-table"><thead><tr><th>Controlador</th><th>Seção</th><th>Resultado</th><th>Maior delta</th><th>Falhas / total</th><th>Detalhes</th></tr></thead><tbody id="replication-rows"></tbody></table>
     </div>
     <p id="replication-empty" hidden>Nenhum registro encontrado.</p>
-    <section class="replication-errors"><h2>Erros operacionais <span class="badge bg-secondary">{{ replication.errors|length }}</span></h2>
+    <section id="replication-errors" class="replication-errors"><h2>Erros operacionais <span class="badge bg-secondary">{{ replication.errors|length }}</span></h2>
         {% if replication.errors %}<ul>{% for error in replication.errors %}<li>{{ error }}</li>{% endfor %}</ul>
         {% elif replication.rows %}<p>Nenhum erro operacional informado no resumo.</p>
         {% else %}<p>Sem resultado de coleta disponível.</p>{% endif %}
