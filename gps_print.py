@@ -669,14 +669,21 @@ def _appgate_submit_login(driver, username, password) -> bool:
             break
     if username_input is None:
         return False
-    username_input.clear()
-    username_input.send_keys(username)
-    password_input.clear()
-    password_input.send_keys(password)
+    # Keyboard edits trigger the same input events as an interactive login.
+    for element, value in ((username_input, username), (password_input, password)):
+        element.click()
+        element.send_keys(Keys.CONTROL, 'a')
+        element.send_keys(Keys.BACKSPACE)
+        element.send_keys(value)
+        element.send_keys(Keys.TAB)
     # Check what the browser will submit without logging either field value.
-    if (username_input.get_property('value') != username
-            or password_input.get_property('value') != password):
-        raise RuntimeError('Preenchimento do login AppGate nao conferiu; login nao enviado.')
+    username_matches = username_input.get_property('value') == username
+    password_matches = password_input.get_property('value') == password
+    if not username_matches or not password_matches:
+        raise RuntimeError(
+            'Preenchimento do login AppGate nao conferiu; login nao enviado. '
+            f'usuario_confere={username_matches}; senha_confere={password_matches}'
+        )
     buttons = usable(scope.find_elements(
         By.XPATH,
         ".//*[self::button or self::input][@type='submit' or "

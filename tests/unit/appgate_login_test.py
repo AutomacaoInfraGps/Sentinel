@@ -3,7 +3,7 @@ from pathlib import Path
 from types import SimpleNamespace
 import unittest
 import tempfile
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -49,10 +49,14 @@ class AppGateLoginTest(unittest.TestCase):
         return driver, username, password, submit, form
 
     def test_login_checks_both_fields_and_uses_native_click(self):
+        from selenium.webdriver.common.keys import Keys
         driver, username, password, submit, form = self.login_form()
         self.assertTrue(self.helpers['_appgate_submit_login'](driver, 'observer-test', 'synthetic-secret'))
-        username.send_keys.assert_called_once_with('observer-test')
-        password.send_keys.assert_called_once_with('synthetic-secret')
+        for field, value in ((username, 'observer-test'), (password, 'synthetic-secret')):
+            self.assertEqual(field.send_keys.call_args_list, [
+                call(Keys.CONTROL, 'a'), call(Keys.BACKSPACE), call(value), call(Keys.TAB),
+            ])
+            field.clear.assert_not_called()
         submit.click.assert_called_once_with()
         driver.execute_script.assert_not_called()
 
@@ -61,6 +65,17 @@ class AppGateLoginTest(unittest.TestCase):
         with self.assertRaises(RuntimeError) as error:
             self.helpers['_appgate_submit_login'](driver, 'observer-test', 'synthetic-secret')
         self.assertNotIn('synthetic-secret', str(error.exception))
+        self.assertIn('usuario_confere=True; senha_confere=False', str(error.exception))
+        submit.click.assert_not_called()
+
+    def test_username_mismatch_is_distinguished_without_exporting_values(self):
+        driver, username, password, submit, form = self.login_form()
+        username.get_property.return_value = 'wrong-user'
+        with self.assertRaises(RuntimeError) as error:
+            self.helpers['_appgate_submit_login'](driver, 'observer-test', 'synthetic-secret')
+        self.assertIn('usuario_confere=False; senha_confere=True', str(error.exception))
+        for private_value in ('wrong-user', 'observer-test', 'synthetic-secret'):
+            self.assertNotIn(private_value, str(error.exception))
         submit.click.assert_not_called()
 
     def test_missing_username_does_not_submit_password_alone(self):
