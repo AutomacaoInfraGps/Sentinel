@@ -139,10 +139,19 @@
             const items=accounts.filter(predicate).sort(compareNames);
             $('#ad-'+key+'-count').textContent=String(items.length);
             $('#ad-'+key+'-count').dataset && ($('#ad-'+key+'-count').dataset.countTo=String(items.length));
-            $('#ad-'+key+'-list').innerHTML=items.length ? items.slice(0,7).map((a,index)=>`<button type="button" class="ad-summary-account${motion?' ad-account-enter':''}" style="animation-delay:${index*600}ms" data-overview-account="${escape(a.account_sid)}"><i class="ad-legend-dot ${key==='expired'?'purple':'red'}" aria-hidden="true"></i>${escape(a.account_name)}</button>`).join('') : '<span class="ad-summary-empty">Nenhuma conta</span>';
-            if(items.length>7) $('#ad-'+key+'-list').innerHTML += `<span class="ad-summary-more">+${items.length-7} Contas...</span>`;
+            $('#ad-'+key+'-list').innerHTML=items.length ? items.slice(0,3).map((a,index)=>`<button type="button" class="ad-summary-account${motion?' ad-account-enter':''}" style="animation-delay:${index*600}ms" data-overview-account="${escape(a.account_sid)}"><i class="ad-legend-dot ${key==='expired'?'purple':'red'}" aria-hidden="true"></i>${escape(a.account_name)}</button>`).join('') : '<span class="ad-summary-empty">Nenhuma conta</span>';
+            if(items.length>3) $('#ad-'+key+'-list').innerHTML += `<span class="ad-summary-more">+${items.length-3} Contas...</span>`;
         }
         const summary = snapshot?.monthly_summary;
+        const rankingNode=$('#ad-account-ranking'), ranking=summary?.account_ranking;
+        if(rankingNode) {
+            if($('#ad-ranking-month')) $('#ad-ranking-month').textContent=ranking?.month?`· ${ranking.month.slice(5)}/${ranking.month.slice(0,4)}`:'';
+            const rows=ranking?.accounts||[], peak=Math.max(1,...rows.map(row=>row.total));
+            rankingNode.innerHTML=!ranking?'Ranking indisponível nesta captura.':!rows.length?'<span class="ad-summary-empty">Nenhum alerta neste mês</span>':rows.map(row=>{
+                const description=`${row.account_name}: ${row.total} alertas; ${row.access} de acesso, ${row.lockouts} de bloqueio, ${row.expired} de senha expirada`;
+                return `<button type="button" class="ad-ranking-row" data-overview-account="${escape(row.account_sid)}" aria-label="${escape(description)}" title="${escape(description)}"><span class="ad-ranking-label">${escape(row.account_name)}<strong>${row.total}</strong></span><span class="ad-ranking-track"><span class="ad-ranking-bar${motion?' ad-bar-enter':''}" style="width:${row.total/peak*100}%">${[['access','amber'],['lockouts','red'],['expired','purple']].filter(([key])=>row[key]>0).map(([key,tone])=>`<span class="${tone}" style="flex:${row[key]}">${row[key]}</span>`).join('')}</span></span></button>`;
+            }).join('');
+        }
         if(!summary?.months) { chart.textContent='Resumo mensal indisponível nesta captura.'; return; }
         const maximum = Math.max(1,...summary.months.map(m=>m.access+m.lockouts+m.expired));
         chart.innerHTML = summary.months.map(m => {
@@ -184,7 +193,7 @@
             snapshot = data; accounts = data.accounts || []; expanded = null; detailVersion++;
             renderAccounts(); renderOverview(!overviewAnimated); overviewAnimated=true; historyOffset = data.alerts.length; renderHistory(data.alerts);
             $('#ad-more').hidden = !data.has_more;
-            $('#ad-message').textContent = data.enabled ? '' : 'O AlertAD ainda não está habilitado nesta instalação. Configure a origem do banco para consultar as contas.';
+            $('#ad-message').textContent = data.enabled ? (data.health_message || '') : 'O AlertAD ainda não está habilitado nesta instalação. Configure a origem do banco para consultar as contas.';
             $('#ad-updated').textContent = data.updated_at_utc ? 'Atualizado em '+time(data.updated_at_utc)+' · Brasília' : 'Origem não configurada';
             $('#ad-mode').textContent = data.status?.database_mode==='dry_run' ? 'Homologação · sem envio de mensagens' : '';
             window.dispatchEvent(new Event('sentinel:notifications-refresh'));
@@ -215,8 +224,10 @@
             let result=await request('/api/admin-monitor/ad-refresh',{method:'POST',headers:{Accept:'application/json','X-CSRFToken':token}});
             if(result.status==='disabled') return 'AD: monitoramento não habilitado.';
             if(result.status==='offline') return 'AD: captura offline relida, sem nova consulta ao Rigel.';
+            if(result.status==='unavailable') throw new Error(result.message || 'AD: worker indisponível para consulta extra.');
             if(result.reused && result.status==='done') return 'AD: consulta recente reutilizada. Para consultar outra vez, aguarde 30 segundos desde o pedido anterior.';
-            for(let attempt=0;attempt<60 && ['pending','running'].includes(result.status);attempt++) {
+            const polls=Math.max(60,Math.min(450,Math.ceil(Number(result.poll_timeout_seconds||120)/2)));
+            for(let attempt=0;attempt<polls && ['pending','running'].includes(result.status);attempt++) {
                 await new Promise(resolve=>setTimeout(resolve,2000));
                 result=await request('/api/admin-monitor/ad-refresh/'+encodeURIComponent(result.id));
             }

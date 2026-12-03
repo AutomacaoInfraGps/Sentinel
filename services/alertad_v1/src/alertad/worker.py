@@ -3,7 +3,9 @@ from __future__ import annotations
 import hashlib
 import logging
 import os
+import sqlite3
 import threading
+import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -30,6 +32,17 @@ from .rules import GroupMatcher
 
 LOGGER = logging.getLogger(__name__)
 RETRY_DELAYS_SECONDS = (30, 30, 30, 300, 900)
+PROGRESS_LOG_INTERVAL_SECONDS = 60
+
+
+def _is_transient_database_error(exc: sqlite3.OperationalError) -> bool:
+    code = getattr(exc, "sqlite_errorcode", None)
+    if isinstance(code, int):
+        # Extended SQLite codes retain their primary code in the low byte.
+        return (code & 0xFF) in {sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED}
+    # Compatibility for exceptions without a native SQLite code. Do not use
+    # substring matching: permission, disk and schema errors must still escape.
+    return str(exc) in {"database is locked", "database table is locked"}
 
 
 class WorkerAlreadyRunningError(RuntimeError):
@@ -141,6 +154,7 @@ class WorkerMetrics:
     deliveries_sent: int = 0
     deliveries_failed: int = 0
     source_failures: int = 0
+    database_busy_retries: int = 0
     max_delivery_latency_seconds: float = 0.0
 
 
@@ -202,6 +216,7 @@ class AlertWorker:
         self.retention = retention or RetentionPolicy()
         self._next_maintenance_at: datetime | None = None
         self.metrics = WorkerMetrics()
+        self._next_progress_log_at = time.monotonic() + PROGRESS_LOG_INTERVAL_SECONDS
         self.lockouts = lockouts
         self.password_expiry = password_expiry
         if lockouts is not None:
@@ -253,6 +268,7 @@ class AlertWorker:
             for collected in batch.events:
                 if stop_event is not None and stop_event.is_set():
                     return processed
+                self._log_progress_if_due()
                 self.metrics.events_read += 1
                 advance = _checkpoint_advance(checkpoint, collected.checkpoint)
                 try:
@@ -535,6 +551,40 @@ class AlertWorker:
         )
         return removed + checks
 
+    def _log_metrics(self) -> None:
+        LOGGER.info(
+            "worker_metrics events_read=%s events_filtered=%s "
+            "events_persisted=%s events_duplicate=%s events_invalid=%s "
+            "directory_fallbacks=%s deliveries_sent=%s "
+            "deliveries_failed=%s source_failures=%s "
+            "max_delivery_latency_seconds=%.3f database_busy_retries=%s",
+            self.metrics.events_read,
+            self.metrics.events_filtered,
+            self.metrics.events_persisted,
+            self.metrics.events_duplicate,
+            self.metrics.events_invalid,
+            self.metrics.directory_fallbacks,
+            self.metrics.deliveries_sent,
+            self.metrics.deliveries_failed,
+            self.metrics.source_failures,
+            self.metrics.max_delivery_latency_seconds,
+            self.metrics.database_busy_retries,
+        )
+        self._next_progress_log_at = time.monotonic() + PROGRESS_LOG_INTERVAL_SECONDS
+
+    def _log_progress_if_due(self) -> None:
+        if time.monotonic() >= self._next_progress_log_at:
+            self._log_metrics()
+
+    def _record_database_busy(self, exc: sqlite3.OperationalError, *, phase: str) -> None:
+        self.metrics.database_busy_retries += 1
+        LOGGER.warning(
+            "database_busy phase=%s sqlite_errorcode=%s retry_in_seconds=%.3f "
+            "database_busy_retries=%s",
+            phase, getattr(exc, "sqlite_errorcode", None), self.poll_interval_seconds,
+            self.metrics.database_busy_retries,
+        )
+
     def run(self, stop_event: threading.Event) -> None:
         with WorkerInstanceLock(self.store.database_path):
             recovered_claims = self.store.recover_abandoned_claims()
@@ -550,6 +600,7 @@ class AlertWorker:
             delivery_thread.start()
             try:
                 while not stop_event.is_set():
+                    database_busy = False
                     try:
                         self.ingest_available(stop_event)
                     except EventLogReadError as exc:
@@ -559,25 +610,22 @@ class AlertWorker:
                             exc.reason_code,
                             exc.windows_error,
                         )
-                    if not stop_event.is_set():
-                        self.run_maintenance()
-                    LOGGER.info(
-                        "worker_metrics events_read=%s events_filtered=%s "
-                        "events_persisted=%s events_duplicate=%s events_invalid=%s "
-                        "directory_fallbacks=%s deliveries_sent=%s "
-                        "deliveries_failed=%s source_failures=%s "
-                        "max_delivery_latency_seconds=%.3f",
-                        self.metrics.events_read,
-                        self.metrics.events_filtered,
-                        self.metrics.events_persisted,
-                        self.metrics.events_duplicate,
-                        self.metrics.events_invalid,
-                        self.metrics.directory_fallbacks,
-                        self.metrics.deliveries_sent,
-                        self.metrics.deliveries_failed,
-                        self.metrics.source_failures,
-                        self.metrics.max_delivery_latency_seconds,
-                    )
+                    except sqlite3.OperationalError as exc:
+                        if not _is_transient_database_error(exc):
+                            raise
+                        # The store rolls back the failed transaction before
+                        # this handler. Next cycle reloads the committed cursor,
+                        # retrying the event without advancing an uncommitted one.
+                        self._record_database_busy(exc, phase="ingestion")
+                        database_busy = True
+                    if not stop_event.is_set() and not database_busy:
+                        try:
+                            self.run_maintenance()
+                        except sqlite3.OperationalError as exc:
+                            if not _is_transient_database_error(exc):
+                                raise
+                            self._record_database_busy(exc, phase="maintenance")
+                    self._log_metrics()
                     stop_event.wait(self.poll_interval_seconds)
             finally:
                 stop_event.set()

@@ -15,6 +15,10 @@ mudanca funcional, operacional ou estrutural.
 
 ## AlertAD
 
+- [AlertAD V2: funcionamento, operacao e entrega](../services/alertad_v2/README.md)
+- [V2: tarefa continua de HML e evidencias](ALERTAD-V2-TAREFA-HML.md)
+- [V2: revisao integrada](ALERTAD-V2-REVISAO-INTEGRADA.md)
+
 - [Último pacote de HML e validação consolidada](ALERTAD-ATUALIZACAO-HML.md)
 - [Publicação de produção por PR e Git](ALERTAD-INSTALACAO-PRODUCAO.md)
 

@@ -333,3 +333,49 @@ na janela autorizada para aplicar a exceção na geração de novos alertas; atu
 somente a interface não altera o worker já em execução. Web e worker devem usar
 a mesma versão. Desenvolvimento local validado com testes sintéticos; homologação
 visual e implantação permanecem pendentes, sem envio real de Graph.
+
+## Bloqueios transitórios do SQLite no worker contínuo
+
+Durante a ingestão ou a manutenção, `SQLITE_BUSY` e `SQLITE_LOCKED` interrompem
+somente o ciclo atual. O worker registra `database_busy` com a etapa e incrementa
+`database_busy_retries`; aguarda o intervalo de consulta configurado e tenta no
+próximo ciclo. Se a ingestão encontrar contenção, a manutenção desse ciclo é adiada.
+O timeout SQLite permanece em cinco segundos; o lote lógico não é alterado.
+
+A transação que falhou é revertida pelo store. O próximo ciclo relê o checkpoint
+confirmado no banco, preservando os eventos anteriores e repetindo o evento cuja
+gravação não foi confirmada. O contador de lidos pode incluir essas retentativas;
+não representa eventos únicos persistidos. As retentativas do banco são distintas
+das retentativas de envio e não iniciam entregas extras por si mesmas.
+
+Erros de permissão, disco, esquema e outros erros SQLite continuam propagados.
+O modo `--once` mantém a falha visível ao chamador; a inicialização anterior ao
+loop não é coberta por essa recuperação. Não há troca automática para WAL,
+migração, descarte de checkpoints ou tratamento novo do erro Windows 1734.
+
+Consultas somente leitura também podem disputar acesso com o commit no modo de
+journal tradicional. Evitar consultas longas sobre o banco ativo; preferir uma
+cópia consistente para análises pesadas. A recuperação de contenção não identifica
+o processo bloqueador nem garante que um backlog será recuperado antes da retenção
+do Event Log. Validar a versão atualizada na HML antes de promover a produção.
+
+## Métricas durante ciclos longos de ingestão
+
+Enquanto processa eventos, o worker verifica um intervalo monotônico de 60 segundos
+e publica `worker_metrics` sem esperar o término do backlog. A publicação ocorre
+entre eventos, fora da transação, e reutiliza os contadores em memória, sem nova
+consulta SQLite. As métricas ao fim de cada ciclo continuam presentes.
+
+Esse acompanhamento não é uma thread de heartbeat: uma chamada de API ou gravação
+que ainda não retornou pode adiar a próxima publicação. Os contadores não demonstram,
+por si só, cobertura completa ou redução do atraso de ocorrência dos eventos.
+
+## Consulta de múltiplas origens
+
+O sinal `multiplas_origens` mantém o critério de pelo menos três origens distintas
+na janela. A consulta interrompe a busca ao encontrar três valores não nulos,
+preservando a preferência de IP sobre estação e os limites temporais anteriores.
+Isso evita contar todas as origens quando o critério já foi satisfeito. Com menos
+de três origens distintas, a janela ainda precisa ser examinada para confirmar o
+resultado. Não há limite novo para eventos armazenados ou contagem de falhas;
+regras de alerta, estado, índices e checkpoints permanecem iguais.

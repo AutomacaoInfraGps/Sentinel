@@ -32,6 +32,22 @@ MAX_DELIVERY_QUERY_LIMIT = 500
 DATABASE_MODES = frozenset({"production", "dry_run"})
 
 
+def _has_multiple_authentication_origins(
+    connection: sqlite3.Connection, account_sid: str, start: str, end: str,
+) -> bool:
+    # The signal needs only "three or more", not the full number of origins.
+    # COUNT(DISTINCT ...) ignores NULL, so exclude it before applying LIMIT.
+    count = connection.execute('''SELECT COUNT(*) FROM (
+        SELECT DISTINCT COALESCE(ip_address, workstation)
+        FROM authentication_events
+        WHERE account_sid=? AND outcome='failure'
+          AND occurred_at_utc>? AND occurred_at_utc<=?
+          AND COALESCE(ip_address, workstation) IS NOT NULL
+        LIMIT 3
+    )''', (account_sid, start, end)).fetchone()[0]
+    return count >= 3
+
+
 class CheckpointConflictError(RuntimeError):
     """O progresso persistido mudou desde a leitura feita pelo coletor."""
 
@@ -1452,11 +1468,7 @@ class EventStore:
                     (account_sid, evaluation_start, evaluated_timestamp)).fetchall()
                 # Sem identificador comum entre protocolos, somar IDs inflaria a contagem.
                 failure_count = max((row['total'] for row in counts), default=0)
-                origins = connection.execute('''SELECT COUNT(DISTINCT COALESCE(ip_address, workstation))
-                    FROM authentication_events WHERE account_sid=? AND outcome='failure'
-                      AND occurred_at_utc>? AND occurred_at_utc<=?''',
-                    (account_sid, start, timestamp)).fetchone()[0]
-                if origins >= 3:
+                if _has_multiple_authentication_origins(connection, account_sid, start, timestamp):
                     signals.append('multiplas_origens')
                 if after_lockout:
                     signals.append('tentativa_com_conta_bloqueada')

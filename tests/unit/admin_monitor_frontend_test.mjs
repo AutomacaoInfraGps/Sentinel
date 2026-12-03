@@ -33,6 +33,15 @@ export async function runOverviewRegression() {
     assert.ok(elements.get('#ad-monthly-chart').innerHTML.includes('data-count-to="1"'));
     assert.ok(elements.get('#ad-expired-list').innerHTML.includes('ad-legend-dot purple'));
     assert.ok(elements.get('#ad-blocked-list').innerHTML.includes('ad-legend-dot red'));
+    assert.ok(elements.get('#ad-account-ranking').innerHTML.includes('Ranking indispon'));
+    context.snapshot.monthly_summary.account_ranking={month:'2026-11',accounts:[
+        {account_name:'<blocked>',account_sid:'one',total:5,access:3,lockouts:2,expired:0}
+    ]};
+    vm.runInNewContext('renderOverview();', context);
+    assert.ok(elements.get('#ad-account-ranking').innerHTML.includes('&lt;blocked&gt;'));
+    assert.ok(elements.get('#ad-account-ranking').innerHTML.includes('data-overview-account="one"'));
+    assert.ok(elements.get('#ad-account-ranking').innerHTML.includes('5 alertas; 3 de acesso, 2 de bloqueio'));
+    assert.ok(elements.get('#ad-ranking-month').textContent.includes('11/2026'));
     const counter = {dataset:{countTo:'10'},textContent:'10'};
     const frames = [];
     context.root = {querySelectorAll: () => [counter]};

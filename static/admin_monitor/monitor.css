@@ -130,7 +130,7 @@ html[data-sentinel-theme="dark"] #admin-monitor{--am-grid:#465c6b}
 
 /* Resumo executivo do AD, sem dependencias externas de graficos. */
 .ad-overview { margin-bottom: 18px; }
-.ad-overview-grid { display:grid; grid-template-columns:1.2fr 1fr; gap:20px; padding:18px; }
+.ad-overview-grid { display:grid; grid-template-columns:1.1fr 1.1fr .9fr; gap:20px; padding:18px; }
 #admin-monitor .ad-overview h4 { font-family:inherit; font-size:14px; font-weight:650; line-height:1.4; margin:0 0 14px; }
 .ad-monthly-chart { display:flex; gap:12px; align-items:flex-end; min-height:216px; }
 .ad-month { flex:1; text-align:center; font-size:.8rem; min-width:0; }
@@ -145,7 +145,16 @@ html[data-sentinel-theme="dark"] #admin-monitor{--am-grid:#465c6b}
 .ad-chart-legend span,.ad-critical-lists h4 { display:flex; align-items:center; gap:7px; }
 .ad-legend-dot { display:inline-block; width:9px; height:9px; border-radius:50%; flex:0 0 9px; }
 .ad-legend-dot.amber { background:#d49a19; } .ad-legend-dot.red { background:#d43d49; } .ad-legend-dot.purple { background:#8851c5; }
-.ad-critical-lists { display:grid; grid-template-columns:1fr 1fr; gap:20px; }
+.ad-critical-lists { display:grid; grid-template-columns:1fr; gap:20px; }
+.ad-account-ranking { display:grid; gap:12px; min-height:216px; align-content:start; }
+.ad-ranking-row { display:block; width:100%; padding:0; border:0; background:transparent; color:inherit; font:inherit; text-align:left; cursor:pointer; }
+.ad-ranking-row:focus-visible { outline:2px solid var(--am-link); outline-offset:4px; }
+.ad-ranking-label { display:flex; justify-content:space-between; gap:12px; font-size:.82rem; margin-bottom:5px; overflow-wrap:anywhere; }
+.ad-ranking-track { display:block; background:rgba(128,128,128,.12); border-radius:4px; }
+.ad-ranking-bar { display:flex; min-height:22px; border-radius:4px; overflow:hidden; transform-origin:left; }
+.ad-ranking-bar span { display:flex; justify-content:center; align-items:center; min-width:22px; color:white; font-size:.75rem; font-weight:700; }
+.ad-ranking-bar .amber { background:#d49a19; color:#302200; } .ad-ranking-bar .red { background:#d43d49; } .ad-ranking-bar .purple { background:#8851c5; }
+@media(min-width:761px) and (max-width:1150px) { .ad-overview-grid { grid-template-columns:1fr 1fr; } .ad-critical-lists { grid-column:1/-1; grid-template-columns:1fr 1fr; } }
 .ad-critical-lists h4 span { font-size:.8rem; opacity:.7; font-variant-numeric:tabular-nums; }
 .ad-summary-account { display:flex; align-items:center; gap:8px; border:0; background:transparent; color:inherit; font:inherit; font-size:.86rem; padding:4px 0; text-align:left; cursor:pointer; }
 .ad-summary-account:hover { text-decoration:underline; }
@@ -160,10 +169,12 @@ html[data-sentinel-theme="dark"] #admin-monitor{--am-grid:#465c6b}
 .ad-critical-lists h4 { padding-right:18px; flex-wrap:wrap; gap:6px; }
 .ad-list-icon { position:absolute; top:9px; right:10px; color:#2585bb; font-size:1rem; }
 .ad-bar-enter { transform-origin:bottom; animation:ad-bar-rise 1.8s cubic-bezier(.2,.7,.2,1) both; }
+.ad-ranking-bar.ad-bar-enter { animation:ad-ranking-fill 2.2s cubic-bezier(.2,.7,.2,1) both; }
+@keyframes ad-ranking-fill { from { clip-path:inset(0 100% 0 0); } to { clip-path:inset(0 0 0 0); } }
 .ad-account-enter { animation:ad-account-appear .55s ease-out both; }
 @keyframes ad-bar-rise { from { transform:scaleY(0); opacity:.3; } to { transform:scaleY(1); opacity:1; } }
 @keyframes ad-account-appear { from { opacity:0; } to { opacity:1; } }
-@media(prefers-reduced-motion:reduce) { .ad-bar-enter,.ad-account-enter { animation:none; } }
+@media(prefers-reduced-motion:reduce) { .ad-bar-enter,.ad-account-enter,.ad-ranking-bar.ad-bar-enter { animation:none; } }
 @media(max-width:480px) { .ad-critical-lists { grid-template-columns:1fr; } .ad-chart-legend { gap:10px; font-size:.72rem; } }
 
 #admin-monitor tr[data-sid] { scroll-margin-top:64px; }

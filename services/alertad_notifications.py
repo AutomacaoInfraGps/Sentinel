@@ -173,6 +173,19 @@ def load_alertad_notifications(
         return []
 
     try:
+        from services import alertad_v2_bridge as v2
+        root=v2.settings(environment_config,environ=environ)
+        if root is not None:
+            notices=v2.notifications(root,now=now)
+            try:
+                legacy=AlertADNotificationSettings.from_external_config(environment_config,environ=environ)
+                if legacy.enabled:
+                    notices += [_notification(alert) for alert in reader_factory(legacy.database_path).list_recent(limit=legacy.recent_limit)
+                                if alert.action not in {'authentication','password_expiry'}]
+            except Exception as exc:
+                if logger is not None:
+                    logger.warning('AlertAD group feed unavailable; reason=%s',type(exc).__name__)
+            return notices[:100]
         settings = AlertADNotificationSettings.from_external_config(
             environment_config,
             environ=environ,

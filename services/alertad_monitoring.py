@@ -11,6 +11,10 @@ def manual_refresh_data(config, *, authorized, request_id=None, environ=None, no
     """Escreve somente o pedido; AD e entregas continuam sob a identidade do worker."""
     if not authorized:
         raise PermissionError('Acesso não autorizado')
+    from services import alertad_v2_bridge as v2
+    root=v2.settings(config,environ=environ)
+    if root is not None:
+        return v2.refresh(root,request_id=request_id,now=now)
     settings = AlertADNotificationSettings.from_external_config(config, environ=environ)
     if not settings.enabled:
         return {'status': 'disabled'}
@@ -23,6 +27,10 @@ def monitor_data(config, *, authorized, sid=None, offset=0, limit=20,
                  reader_factory=SentinelAlertReader, environ=None, now=None):
     if not authorized:
         raise PermissionError('Acesso não autorizado')
+    from services import alertad_v2_bridge as v2
+    root=v2.settings(config,environ=environ)
+    if root is not None:
+        return v2.monitor(root,now=now,sid=sid,offset=offset,limit=limit)
     if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
         raise ValueError('Página inválida')
     if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 100:

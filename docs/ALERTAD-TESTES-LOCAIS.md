@@ -28,6 +28,27 @@ Abrange persistência, deduplicação, eventos fora de ordem, bloqueios, validad
 senhas, fila de entregas simuladas, consulta manual, exceção da conta de integração,
 leitor nativo e correlação experimental. Os clientes de AD e Graph são simulados.
 
+Para conferir especificamente a recuperação de bloqueios SQLite:
+
+```powershell
+Push-Location services/alertad_v1
+try {
+    python -B -c "import sys,unittest; sys.path[:0]=['src','.']; result=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromName('tests.test_worker_database_busy')); sys.exit(not result.wasSuccessful())"
+} finally {
+    Pop-Location
+}
+```
+
+O grupo usa bancos temporários e conexões concorrentes para bloquear gravações e
+commits. Verifica retomada após liberação, preservação de eventos e checkpoints,
+ausência de alertas duplicados, parada solicitada durante bloqueio prolongado e
+propagação de erros diferentes de contenção. Não consultar o banco real para esse teste.
+
+O grupo `tests.test_worker_progress`, incluído na suíte do núcleo, usa relógio
+simulado para verificar publicação periódica durante ingestão longa, limitação da
+frequência, passagem pelo fluxo de autenticação e ausência de consultas extras ao
+checkpoint. Não requer aguardar um minuto nem executar o worker corporativo.
+
 ## Integração web e ferramentas de investigação
 
 Na raiz, executar os grupos isolados:
@@ -44,6 +65,12 @@ Os coletores são exercitados com SQLite e eventos fictícios; os testes PowerSh
 usam comandos Windows simulados ou validam sintaxe sem consultar logs corporativos.
 Arquivos de captura, relatórios e bancos produzidos durante os testes são temporários.
 Não adicionar esses resultados ao Git.
+
+O grupo `alertad_auth_index_test.py` verifica, com SQLite temporário, que o índice
+opcional da HML preserva dados, checkpoints, versão do esquema e resultados das
+contagens. Confere uso do índice nas consultas e recusa de modo produtivo,
+reaplicação e versão de esquema incompatível. Não executar o aplicador contra
+um banco real como parte dos testes locais.
 
 ## Regressões JavaScript sem servidor
 
@@ -75,6 +102,18 @@ node --input-type=module -e "const m=await import('./tests/unit/admin_monitor_fr
 Encerrar somente o primeiro terminal com Ctrl+C ao concluir. O percurso usa o
 JavaScript real com DOM sintético e API/SQLite locais; não equivale a teste de
 navegador real, identidade Windows do servidor ou integração Graph.
+
+## Núcleo isolado AlertAD V2
+
+Na pasta `services/alertad_v2`, sem configurações corporativas:
+
+```powershell
+python -B -c "import sys,unittest; sys.path[:0]=['src','.']; r=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.discover('tests',top_level_dir='.')); sys.exit(not r.wasSuccessful())"
+```
+
+Os testes usam fontes/APIs falsas, subprocessos e bancos temporários. Não abrem
+Event Log real, AD ou Graph. O procedimento nativo, distinto desses testes, está
+em `ALERTAD-V2-VALIDACAO-LEITOR.md` e deve ser executado pelo responsável no Rigel.
 
 ## Critério de revisão
 
