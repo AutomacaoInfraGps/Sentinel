@@ -84,6 +84,41 @@ class AppGateDiagnosticTest(unittest.TestCase):
             self.assertNotIn('private-password', files[0].read_text())
         self.assertEqual(order[-2:], ['collect', 'quit'])
 
+    def test_manual_mode_never_calls_automatic_submit_and_records_mismatch(self):
+        from selenium import webdriver
+        driver = Mock()
+        driver.capabilities = {'browserVersion': '158.0.0.0'}
+        driver.execute_script.return_value = {
+            'stage': 'dashboard', 'events': [
+                {'event': 'login_request', 'user_matches': True, 'password_matches': False},
+            ],
+        }
+        original_submit = Mock()
+        fake = SimpleNamespace(PUBLIC_BASE=Path('unused'),
+                               _appgate_submit_login=original_submit,
+                               _appgate_dashboard_ready=Mock(return_value=True))
+        def capture():
+            active = webdriver.Edge()
+            try:
+                self.assertTrue(fake._appgate_submit_login(active, 'test-user', 'private-password'))
+            finally:
+                active.quit()
+        fake.gerar_print_appgate = capture
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(TRACE, 'ROOT', Path(directory)), \
+                patch.object(sys, 'argv', ['diagnostic', '--manual-login']), \
+                patch.object(sys, 'path', sys.path.copy()), \
+                patch.dict(sys.modules, {'gps_print': fake}), \
+                patch.object(webdriver, 'Edge', Mock(return_value=driver)), \
+                patch('sys.stdout', new_callable=io.StringIO):
+            self.assertEqual(TRACE.main(), 0)
+            report = json.loads(next((Path(directory) / 'logs').glob('*.json')).read_text())
+            self.assertEqual(report['input_mode'], 'manual')
+            self.assertFalse(report['snapshots'][0]['events'][0]['password_matches'])
+        original_submit.assert_not_called()
+        driver.execute_cdp_cmd.assert_not_called()
+        driver.find_element.assert_not_called()
+
 
 if __name__ == '__main__':
     unittest.main()

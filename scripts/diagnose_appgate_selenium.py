@@ -15,7 +15,12 @@ INSTALL_TRACE = r'''
 if (window.__sentinelAppgateTrace) return;
 const expectedUser = arguments[0], expectedPassword = arguments[1];
 const events = [];
-const add = event => { if (events.length < 100) events.push(event); };
+try { sessionStorage.removeItem('sentinel_appgate_trace'); } catch (_) {}
+const add = event => {
+    if (events.length < 100) events.push(event);
+    // Only sanitized flags survive navigation; never retain request/response bodies.
+    try { sessionStorage.setItem('sentinel_appgate_trace', JSON.stringify(events)); } catch (_) {}
+};
 window.__sentinelAppgateTrace = () => events.slice();
 window.addEventListener('error', () => add({event: 'browser_error'}));
 window.addEventListener('unhandledrejection', () => add({event: 'promise_error'}));
@@ -51,7 +56,8 @@ XMLHttpRequest.prototype.send = function(body) {
                 const text = this.responseText || '';
                 event.auth_failure = /authentication failure/i.test(text);
                 // Extract numeric return codes only, never retain the response text.
-                const code = text.match(/\b(?:ret|code|result|status)["']?\s*[:=]\s*(-?\d+)\b/i);
+                const code = text.match(/\b(?:ret|code|result|status)["']?\s*[:=]\s*(-?\d+)\b/i)
+                    || text.match(/^\s*(-?\d+)\s*$/);
                 if (code) event.return_code = Number(code[1]);
             } catch (_) {}
             add(event);
@@ -67,10 +73,12 @@ let stage = 'other';
 if (path.startsWith('/prompt/centrally-managed-check')) stage = 'manager_prompt';
 else if (path.includes('/ng/system/dashboard/')) stage = 'dashboard';
 else if (document.querySelector('#secretkey')) stage = 'login';
+let stored = [];
+try { stored = JSON.parse(sessionStorage.getItem('sentinel_appgate_trace') || '[]'); } catch (_) {}
 return {
     stage,
     auth_failure: /authentication failure/i.test(document.body ? document.body.innerText : ''),
-    events: window.__sentinelAppgateTrace ? window.__sentinelAppgateTrace() : []
+    events: window.__sentinelAppgateTrace ? window.__sentinelAppgateTrace() : stored
 };
 '''
 
@@ -108,13 +116,16 @@ def sanitize_trace(value):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--visible', action='store_true', help='Show Edge without manual login pauses.')
+    parser.add_argument('--manual-login', action='store_true',
+                        help='Show Edge and observe one manually typed login; do not autofill or submit.')
     args = parser.parse_args()
     sys.path.insert(0, str(ROOT))
     import gps_print
     from selenium import webdriver
 
     report = {'started_at_utc': datetime.now(timezone.utc).isoformat(),
-              'result': 'not_started', 'snapshots': []}
+              'result': 'not_started', 'input_mode': 'manual' if args.manual_login else 'automatic',
+              'snapshots': []}
     original_edge = webdriver.Edge
     original_submit = gps_print._appgate_submit_login
     original_ready = gps_print._appgate_dashboard_ready
@@ -127,6 +138,7 @@ def main():
             if key not in seen and len(report['snapshots']) < 100:
                 seen.add(key)
                 report['snapshots'].append(snapshot)
+            return snapshot
         except Exception:
             report['trace_read_failed'] = True
 
@@ -146,6 +158,20 @@ def main():
         driver.execute_script(INSTALL_TRACE, username, password)
         collect(driver)
         try:
+            if args.manual_login:
+                from selenium.common.exceptions import StaleElementReferenceException
+                from selenium.webdriver.support.ui import WebDriverWait
+                print('No Edge: digite usuario e senha manualmente e envie UMA vez.', flush=True)
+                print('Nao digite a senha neste terminal. Os avisos seguintes serao tratados pelo coletor.', flush=True)
+                def manual_ready(browser):
+                    snapshot = collect(browser) or {}
+                    if snapshot.get('auth_failure') and any(
+                        event['event'] == 'login_response' for event in snapshot.get('events', [])
+                    ):
+                        raise RuntimeError('Tentativa manual recusada; nao repetir nesta execucao.')
+                    return original_ready(browser)
+                WebDriverWait(driver, 180, ignored_exceptions=(StaleElementReferenceException,)).until(manual_ready)
+                return True
             return original_submit(driver, username, password, before_submit)
         finally:
             collect(driver)
@@ -156,7 +182,7 @@ def main():
 
     original_add_argument = webdriver.EdgeOptions.add_argument
     def add_argument(options, argument):
-        if not (args.visible and argument.startswith('--headless')):
+        if not ((args.visible or args.manual_login) and argument.startswith('--headless')):
             original_add_argument(options, argument)
 
     directory = ROOT / 'logs'
