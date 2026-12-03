@@ -640,6 +640,41 @@ def gerar_print_gps_amigo(timeout: int = 30) -> None:
         _gerar_print_via_headless_cli()
 
 
+def _appgate_post_login_prompt(driver) -> bool:
+    from selenium.webdriver.common.by import By
+
+    if '/prompt/centrally-managed-check' in (driver.current_url or '').lower():
+        xpath = (
+            "//*[self::button or self::a or self::input]"
+            "[normalize-space(.)='Login Read-Only' or @value='Login Read-Only']"
+        )
+    else:
+        # Only dismiss the FortiOS welcome dialog, never a generic confirmation.
+        xpath = (
+            "//*[self::div or self::section]"
+            "[.//*[not(*) and starts-with(normalize-space(.), 'FortiOS ')]]"
+            "//*[self::button or self::a][normalize-space(.)='OK']"
+        )
+    for element in driver.find_elements(By.XPATH, xpath):
+        if element.is_displayed():
+            if element.is_enabled():
+                element.click()
+            return True
+    return False
+
+
+def _appgate_dashboard_ready(driver) -> bool:
+    from selenium.webdriver.common.by import By
+
+    if _appgate_post_login_prompt(driver):
+        return False
+    if '/ng/system/dashboard/' not in (driver.current_url or '').lower():
+        return False
+    if any(element.is_displayed() for element in driver.find_elements(By.CSS_SELECTOR, "input[type='password']")):
+        return False
+    return 'dashboard' in driver.find_element(By.TAG_NAME, 'body').text.lower()
+
+
 def gerar_print_appgate(timeout: int = 45) -> Path:
     """Gera um print autenticado do dashboard do AppGate."""
     ensure_directories()
@@ -656,6 +691,7 @@ def gerar_print_appgate(timeout: int = 45) -> Path:
         raise RuntimeError("appgate.password nao configurado no environment.json")
 
     from selenium import webdriver
+    from selenium.common.exceptions import TimeoutException
     from selenium.webdriver.common.by import By
     from selenium.webdriver.common.keys import Keys
     from selenium.webdriver.support.ui import WebDriverWait
@@ -675,11 +711,6 @@ def gerar_print_appgate(timeout: int = 45) -> Path:
     drv = webdriver.Edge(options=opts)
 
     try:
-        def _dashboard_loaded() -> bool:
-            current_url = (drv.current_url or "").lower()
-            body_text = drv.find_element(By.TAG_NAME, "body").text.lower()
-            return "/ng/system/dashboard/" in current_url and "dashboard" in body_text
-
         drv.get(url)
         WebDriverWait(drv, timeout).until(EC.presence_of_element_located((By.TAG_NAME, "body")))
         time.sleep(3)
@@ -723,14 +754,10 @@ def gerar_print_appgate(timeout: int = 45) -> Path:
             if not submitted:
                 password_input.send_keys(Keys.ENTER)
 
-        for _ in range(10):
-            drv.get(url)
-            WebDriverWait(drv, timeout).until(EC.presence_of_element_located((By.TAG_NAME, "body")))
-            time.sleep(5)
-            if _dashboard_loaded():
-                break
-        else:
-            raise RuntimeError("Nao foi possivel abrir o dashboard do AppGate apos o login")
+        try:
+            WebDriverWait(drv, timeout).until(_appgate_dashboard_ready)
+        except TimeoutException as erro:
+            raise RuntimeError("Nao foi possivel abrir o dashboard do AppGate apos o login") from erro
 
         time.sleep(3)
         drv.save_screenshot(str(APPGATE_IMG))
