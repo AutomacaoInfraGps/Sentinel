@@ -646,7 +646,8 @@ def _appgate_login_fields(driver):
     def usable(elements):
         return [element for element in elements if element.is_displayed() and element.is_enabled()]
 
-    passwords = usable(driver.find_elements(By.CSS_SELECTOR, "input#secretkey[type='password']"))
+    # The show-password control can change the type to text; identity stays the same.
+    passwords = usable(driver.find_elements(By.CSS_SELECTOR, 'input#secretkey'))
     if not passwords:
         return False
     if len(passwords) != 1:

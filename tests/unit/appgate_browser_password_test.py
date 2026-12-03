@@ -58,7 +58,29 @@ class BrowserEnrollmentTest(unittest.TestCase):
         with patch('sys.stdout', new_callable=io.StringIO), self.assertRaises(MODULE.EnrollmentError):
             self.run_case(driver, store, fields, Mock())
         store.put.assert_not_called()
-        driver.execute_script.assert_not_called()
+        driver.execute_script.assert_called_once()
+        self.assertNotIn('try_login()', driver.execute_script.call_args.args[0])
+
+    def test_diagnostic_describes_field_type_without_values_or_arbitrary_strings(self):
+        driver = Mock()
+        driver.execute_script.return_value = {
+            'username': {'present': True, 'visible': True, 'disabled': False, 'type': 'text'},
+            'secretkey': {'present': True, 'visible': True, 'disabled': False,
+                          'type': 'text', 'value': 'private-password'},
+        }
+        result = MODULE.field_diagnostic(driver)
+        self.assertIn('secretkey: presente=True', result)
+        self.assertIn('tipo=text', result)
+        self.assertNotIn('private-password', result)
+        self.assertNotIn('.value', driver.execute_script.call_args.args[0])
+
+    def test_visible_revealed_password_is_read_and_validated_without_modification(self):
+        driver, store, user, password, fields = self.setup_case()
+        with patch('sys.stdout', new_callable=io.StringIO):
+            self.run_case(driver, store, fields, Mock())
+        password.send_keys.assert_not_called()
+        password.clear.assert_not_called()
+        store.put.assert_called_once_with(MODULE.REFERENCE, 'new-test-secret')
 
     def test_username_mismatch_never_submits(self):
         driver, store, user, password, fields = self.setup_case()

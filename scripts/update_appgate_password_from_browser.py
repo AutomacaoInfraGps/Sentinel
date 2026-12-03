@@ -15,6 +15,40 @@ class EnrollmentError(RuntimeError):
     pass
 
 
+def field_diagnostic(driver):
+    try:
+        data = driver.execute_script('''
+            const result = {};
+            for (const id of ['username', 'secretkey']) {
+                const element = document.getElementById(id);
+                result[id] = {
+                    present: Boolean(element),
+                    visible: Boolean(element && element.getClientRects().length),
+                    disabled: Boolean(element && element.disabled),
+                    type: element ? element.type : null
+                };
+            }
+            return result;
+        ''')
+        if not isinstance(data, dict):
+            return 'Estado dos campos indisponivel.'
+        parts = []
+        for name in ('username', 'secretkey'):
+            state = data.get(name) or {}
+            if not isinstance(state, dict):
+                continue
+            kind = state.get('type')
+            kind = kind if kind in {'text', 'password', 'hidden'} else 'outro'
+            parts.append(
+                f'{name}: presente={state.get("present") is True}, '
+                f'visivel={state.get("visible") is True}, '
+                f'desabilitado={state.get("disabled") is True}, tipo={kind}'
+            )
+        return '; '.join(parts)
+    except Exception:
+        return 'Estado dos campos indisponivel.'
+
+
 def enroll(driver, store, url, username, fields, wait_login, pause=input):
     previous = store.get(REFERENCE)
     driver.get(url)
@@ -27,7 +61,7 @@ def enroll(driver, store, url, username, fields, wait_login, pause=input):
         raise EnrollmentError('Pagina mudou de origem. DPAPI nao alterado.')
     current_fields = fields(driver, wait=False)
     if not current_fields:
-        raise EnrollmentError('Formulario nao encontrado. Nao envie o login manualmente neste teste. DPAPI nao alterado.')
+        raise EnrollmentError('Formulario nao disponivel. DPAPI nao alterado. ' + field_diagnostic(driver))
     _, user_field, password_field = current_fields
     if user_field.get_property('value') != username:
         raise EnrollmentError('Usuario do navegador diferente do AppGate configurado. DPAPI nao alterado.')

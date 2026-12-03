@@ -81,7 +81,7 @@ class AppGateLoginTest(unittest.TestCase):
         driver, username, password, submit, form = self.login_form()
         self.helpers['_appgate_login_fields'](driver)
         self.assertEqual(driver.find_elements.call_args.args, (
-            'css selector', "input#secretkey[type='password']"))
+            'css selector', 'input#secretkey'))
         self.assertEqual(form.find_elements.call_args.args, (
             'css selector', "input#username[name='username']"))
 
