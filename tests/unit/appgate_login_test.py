@@ -38,6 +38,7 @@ class AppGateLoginTest(unittest.TestCase):
 
     def login_form(self, mismatch=False):
         driver = Mock()
+        driver.execute_script.return_value = 'submitted'
         username, password, submit, hidden = [self.button() for _ in range(4)]
         hidden.is_displayed.return_value = False
         driver.find_elements.return_value = [hidden, password]
@@ -49,7 +50,7 @@ class AppGateLoginTest(unittest.TestCase):
         password.get_property.return_value = 'different' if mismatch else 'synthetic-secret'
         return driver, username, password, submit, form
 
-    def test_login_checks_both_fields_and_submits_with_enter(self):
+    def test_login_checks_both_fields_and_calls_real_page_handler_once(self):
         from selenium.webdriver.common.keys import Keys
         driver, username, password, submit, form = self.login_form()
         self.assertTrue(self.helpers['_appgate_submit_login'](driver, 'observer-test', 'synthetic-secret'))
@@ -57,12 +58,15 @@ class AppGateLoginTest(unittest.TestCase):
             expected = [
                 call(Keys.CONTROL, 'a'), call(Keys.BACKSPACE), call(value), call(Keys.TAB),
             ]
-            if field is password:
-                expected.append(call(Keys.ENTER))
             self.assertEqual(field.send_keys.call_args_list, expected)
             field.clear.assert_not_called()
         submit.click.assert_not_called()
-        driver.execute_script.assert_not_called()
+        driver.execute_script.assert_called_once()
+        script, user_field, password_field = driver.execute_script.call_args.args
+        self.assertIs(user_field, username)
+        self.assertIs(password_field, password)
+        self.assertIn('try_login();', script)
+        self.assertIn('elm_secretkey !== arguments[1]', script)
         driver.execute_cdp_cmd.assert_not_called()
 
     def test_mismatched_browser_value_prevents_submission_without_secret_in_error(self):
@@ -72,6 +76,31 @@ class AppGateLoginTest(unittest.TestCase):
         self.assertNotIn('synthetic-secret', str(error.exception))
         self.assertIn('usuario_confere=True; senha_confere=False', str(error.exception))
         submit.click.assert_not_called()
+
+    def test_exact_fortigate_ids_exclude_token_password_field(self):
+        driver, username, password, submit, form = self.login_form()
+        self.helpers['_appgate_login_fields'](driver)
+        self.assertEqual(driver.find_elements.call_args.args, (
+            'css selector', "input#secretkey[type='password']"))
+        self.assertEqual(form.find_elements.call_args.args, (
+            'css selector', "input#username[name='username']"))
+
+    def test_busy_or_uninitialized_page_never_retries_submission(self):
+        for state in ('request_in_progress', 'form_not_ready'):
+            with self.subTest(state=state):
+                driver, username, password, submit, form = self.login_form()
+                driver.execute_script.return_value = state
+                with self.assertRaisesRegex(RuntimeError, 'login nao reenviado'):
+                    self.helpers['_appgate_submit_login'](driver, 'observer-test', 'synthetic-secret')
+                driver.execute_script.assert_called_once()
+
+    def test_handler_failure_is_redacted_and_not_retried(self):
+        driver, username, password, submit, form = self.login_form()
+        driver.execute_script.side_effect = RuntimeError('synthetic-secret')
+        with self.assertRaises(RuntimeError) as error:
+            self.helpers['_appgate_submit_login'](driver, 'observer-test', 'synthetic-secret')
+        self.assertNotIn('synthetic-secret', str(error.exception))
+        driver.execute_script.assert_called_once()
 
     def test_username_mismatch_is_distinguished_without_exporting_values(self):
         driver, username, password, submit, form = self.login_form()
@@ -90,9 +119,9 @@ class AppGateLoginTest(unittest.TestCase):
         password.get_property.side_effect = ['keyboard-transformed', 'synthetic-secret']
         self.assertTrue(self.helpers['_appgate_submit_login'](driver, 'observer-test', 'synthetic-secret'))
         driver.execute_cdp_cmd.assert_called_once_with('Input.insertText', {'text': 'synthetic-secret'})
-        driver.execute_script.assert_not_called()
+        driver.execute_script.assert_called_once()
         self.assertEqual(password.get_property.call_count, 2)
-        password.send_keys.assert_called_with(Keys.ENTER)
+        self.assertNotIn(call(Keys.ENTER), password.send_keys.call_args_list)
         submit.click.assert_not_called()
 
     def test_failed_edge_input_does_not_submit(self):
@@ -136,7 +165,8 @@ class AppGateLoginTest(unittest.TestCase):
         self.assertTrue(self.helpers['_appgate_submit_login'](
             driver, 'observer-test', 'synthetic-secret', before_submit=pause))
         from selenium.webdriver.common.keys import Keys
-        password.send_keys.assert_called_with(Keys.ENTER)
+        driver.execute_script.assert_called_once()
+        self.assertNotIn(call(Keys.ENTER), password.send_keys.call_args_list)
         submit.click.assert_not_called()
 
     def test_interactive_mode_requires_terminal_before_any_collection(self):
@@ -160,7 +190,8 @@ class AppGateLoginTest(unittest.TestCase):
         self.assertTrue(self.helpers['_appgate_submit_login'](
             driver, 'observer-test', 'synthetic-secret', before_submit=pause))
         from selenium.webdriver.common.keys import Keys
-        new_password.send_keys.assert_called_once_with(Keys.ENTER)
+        new_password.send_keys.assert_not_called()
+        driver.execute_script.assert_called_once()
         new_submit.click.assert_not_called()
         submit.click.assert_not_called()
         new_user.send_keys.assert_not_called()

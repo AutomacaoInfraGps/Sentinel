@@ -646,7 +646,7 @@ def _appgate_login_fields(driver):
     def usable(elements):
         return [element for element in elements if element.is_displayed() and element.is_enabled()]
 
-    passwords = usable(driver.find_elements(By.CSS_SELECTOR, "input[type='password']"))
+    passwords = usable(driver.find_elements(By.CSS_SELECTOR, "input#secretkey[type='password']"))
     if not passwords:
         return False
     if len(passwords) != 1:
@@ -656,9 +656,7 @@ def _appgate_login_fields(driver):
     scope = forms[0] if forms else driver
     username_input = None
     for selector in (
-        "input[name='username'], input[id='username'], input[autocomplete='username']",
-        "input[name='user'], input[name='login_name'], input[id='login_name']",
-        "input[type='text'], input[type='email'], input:not([type])",
+        "input#username[name='username']",
     ):
         candidates = usable(scope.find_elements(By.CSS_SELECTOR, selector))
         if len(candidates) > 1:
@@ -732,7 +730,26 @@ def _appgate_submit_login(driver, username, password, before_submit=None) -> boo
             'Preenchimento do login AppGate nao conferiu; login nao enviado. '
             f'usuario_confere={username_matches}; senha_confere={password_matches}'
         )
-    password_input.send_keys(Keys.ENTER)
+    try:
+        submitted = driver.execute_script(
+            """
+            if (typeof try_login !== 'function' || typeof elm_username === 'undefined' ||
+                typeof elm_secretkey === 'undefined' ||
+                elm_username !== arguments[0] || elm_secretkey !== arguments[1]) {
+                return 'form_not_ready';
+            }
+            if (typeof buf_request_in_progress !== 'undefined' && buf_request_in_progress) {
+                return 'request_in_progress';
+            }
+            try_login();
+            return 'submitted';
+            """,
+            username_input, password_input,
+        )
+    except Exception:
+        raise RuntimeError('Falha ao acionar o login AppGate; nao repetir sem conferir a pagina.') from None
+    if submitted != 'submitted':
+        raise RuntimeError('Formulario AppGate nao pronto ou requisicao em andamento; login nao reenviado.')
     return True
 
 
