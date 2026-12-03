@@ -789,6 +789,37 @@ def _appgate_dashboard_ready(driver) -> bool:
     return 'dashboard' in driver.find_element(By.TAG_NAME, 'body').text.lower()
 
 
+def _appgate_select_status(driver) -> bool:
+    from selenium.webdriver.common.by import By
+
+    if _appgate_post_login_prompt(driver):
+        return False
+    # Prefer the dashboard navigation link; support a text node inside menu items.
+    for xpath in (
+        "//a[contains(@href, '/ng/system/dashboard/')][normalize-space(.)='Status']",
+        "//*[not(*) and normalize-space(.)='Status']",
+    ):
+        matches = [element for element in driver.find_elements(By.XPATH, xpath)
+                   if element.is_displayed() and element.is_enabled()]
+        if len(matches) == 1:
+            matches[0].click()
+            return True
+        if len(matches) > 1:
+            return False
+    return False
+
+
+def _appgate_status_content_ready(driver) -> bool:
+    from selenium.webdriver.common.by import By
+
+    if _appgate_post_login_prompt(driver):
+        return False
+    if '/ng/system/dashboard/' not in (driver.current_url or '').lower():
+        return False
+    text = driver.find_element(By.TAG_NAME, 'body').text.lower()
+    return all(label in text for label in ('system information', 'hostname', 'firmware', 'uptime'))
+
+
 def _appgate_failure_diagnostic(driver) -> str:
     from datetime import datetime
     from urllib.parse import urlsplit
@@ -880,6 +911,13 @@ def gerar_print_appgate(timeout: int = 45, *, diagnostico_interativo: bool = Fal
         except TimeoutException as erro:
             diagnostic = _appgate_failure_diagnostic(drv)
             raise RuntimeError("Nao foi possivel abrir o dashboard do AppGate apos o login. " + diagnostic) from erro
+
+        try:
+            WebDriverWait(drv, timeout).until(_appgate_select_status)
+            WebDriverWait(drv, timeout).until(_appgate_status_content_ready)
+        except TimeoutException as erro:
+            diagnostic = _appgate_failure_diagnostic(drv)
+            raise RuntimeError('Nao foi possivel carregar os widgets de Status do AppGate. ' + diagnostic) from erro
 
         time.sleep(3)
         drv.save_screenshot(str(APPGATE_IMG))

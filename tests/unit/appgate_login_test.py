@@ -16,7 +16,8 @@ class AppGateLoginTest(unittest.TestCase):
         nodes = [node for node in cls.tree.body if isinstance(node, ast.FunctionDef)
                  and node.name in {'_appgate_post_login_prompt', '_appgate_dashboard_ready',
                                    '_appgate_failure_diagnostic', '_appgate_submit_login',
-                                   '_appgate_login_fields'}]
+                                   '_appgate_login_fields', '_appgate_select_status',
+                                   '_appgate_status_content_ready'}]
         cls.helpers = {}
         exec(compile(ast.Module(body=nodes, type_ignores=[]), '<appgate>', 'exec'), cls.helpers)
 
@@ -270,6 +271,45 @@ class AppGateLoginTest(unittest.TestCase):
                 and isinstance(node.func.value, ast.Name) and node.func.value.id == 'drv']
         self.assertEqual(len(gets), 1)
         self.assertIn('_appgate_dashboard_ready', ast.unparse(function))
+
+    def test_status_menu_clicks_visible_item_once_without_navigation_reload(self):
+        driver = self.driver()
+        status = self.button()
+        driver.find_elements.side_effect = lambda by, selector: (
+            [status] if 'Status' in selector else [])
+        self.assertTrue(self.helpers['_appgate_select_status'](driver))
+        status.click.assert_called_once_with()
+        driver.get.assert_not_called()
+
+    def test_status_menu_handles_leaf_item_inside_sidebar(self):
+        driver = self.driver()
+        status = self.button()
+        driver.find_elements.side_effect = lambda by, selector: (
+            [status] if "not(*) and normalize-space(.)='Status'" in selector else [])
+        self.assertTrue(self.helpers['_appgate_select_status'](driver))
+        status.click.assert_called_once_with()
+
+    def test_status_menu_does_not_click_ambiguous_or_disabled_items(self):
+        for items in ([self.button(), self.button()], [self.button(enabled=False)]):
+            driver = self.driver()
+            driver.find_elements.side_effect = lambda by, selector: items if 'Status' in selector else []
+            self.assertFalse(self.helpers['_appgate_select_status'](driver))
+            for item in items:
+                item.click.assert_not_called()
+
+    def test_empty_dashboard_is_not_valid_status_content(self):
+        driver = self.driver()
+        driver.find_element.return_value.text = 'Dashboard Status Security Network'
+        self.assertFalse(self.helpers['_appgate_status_content_ready'](driver))
+        driver.find_element.return_value.text = 'Dashboard System Information Hostname Firmware Uptime CPU'
+        self.assertTrue(self.helpers['_appgate_status_content_ready'](driver))
+
+    def test_capture_selects_status_and_waits_for_content_before_screenshot(self):
+        function = next(node for node in self.tree.body if isinstance(node, ast.FunctionDef)
+                        and node.name == 'gerar_print_appgate')
+        code = ast.unparse(function)
+        self.assertLess(code.index('until(_appgate_select_status)'), code.index('until(_appgate_status_content_ready)'))
+        self.assertLess(code.index('until(_appgate_status_content_ready)'), code.index('drv.save_screenshot'))
 
     def test_failure_capture_masks_fields_and_does_not_publish_report(self):
         with tempfile.TemporaryDirectory() as directory:
