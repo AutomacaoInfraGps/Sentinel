@@ -15,7 +15,7 @@ class AppGateLoginTest(unittest.TestCase):
         cls.tree = ast.parse((ROOT / 'gps_print.py').read_text(encoding='utf-8-sig'))
         nodes = [node for node in cls.tree.body if isinstance(node, ast.FunctionDef)
                  and node.name in {'_appgate_post_login_prompt', '_appgate_dashboard_ready',
-                                   '_appgate_failure_diagnostic'}]
+                                   '_appgate_failure_diagnostic', '_appgate_submit_login'}]
         cls.helpers = {}
         exec(compile(ast.Module(body=nodes, type_ignores=[]), '<appgate>', 'exec'), cls.helpers)
 
@@ -34,6 +34,54 @@ class AppGateLoginTest(unittest.TestCase):
         button.is_displayed.return_value = visible
         button.is_enabled.return_value = enabled
         return button
+
+    def login_form(self, mismatch=False):
+        driver = Mock()
+        username, password, submit, hidden = [self.button() for _ in range(4)]
+        hidden.is_displayed.return_value = False
+        driver.find_elements.return_value = [hidden, password]
+        form = Mock()
+        password.find_elements.return_value = [form]
+        form.find_elements.side_effect = lambda by, selector: (
+            [submit] if by == 'xpath' else [username])
+        username.get_property.return_value = 'observer-test'
+        password.get_property.return_value = 'different' if mismatch else 'synthetic-secret'
+        return driver, username, password, submit, form
+
+    def test_login_checks_both_fields_and_uses_native_click(self):
+        driver, username, password, submit, form = self.login_form()
+        self.assertTrue(self.helpers['_appgate_submit_login'](driver, 'observer-test', 'synthetic-secret'))
+        username.send_keys.assert_called_once_with('observer-test')
+        password.send_keys.assert_called_once_with('synthetic-secret')
+        submit.click.assert_called_once_with()
+        driver.execute_script.assert_not_called()
+
+    def test_mismatched_browser_value_prevents_submission_without_secret_in_error(self):
+        driver, username, password, submit, form = self.login_form(mismatch=True)
+        with self.assertRaises(RuntimeError) as error:
+            self.helpers['_appgate_submit_login'](driver, 'observer-test', 'synthetic-secret')
+        self.assertNotIn('synthetic-secret', str(error.exception))
+        submit.click.assert_not_called()
+
+    def test_missing_username_does_not_submit_password_alone(self):
+        driver, username, password, submit, form = self.login_form()
+        form.find_elements.side_effect = None
+        form.find_elements.return_value = []
+        self.assertFalse(self.helpers['_appgate_submit_login'](driver, 'observer-test', 'synthetic-secret'))
+        password.send_keys.assert_not_called()
+
+    def test_ambiguous_fields_do_not_submit(self):
+        driver, username, password, submit, form = self.login_form()
+        form.find_elements.side_effect = None
+        form.find_elements.return_value = [username, self.button()]
+        with self.assertRaises(RuntimeError):
+            self.helpers['_appgate_submit_login'](driver, 'observer-test', 'synthetic-secret')
+        submit.click.assert_not_called()
+
+    def test_no_ready_password_waits_without_submitting(self):
+        driver = Mock()
+        driver.find_elements.return_value = []
+        self.assertFalse(self.helpers['_appgate_submit_login'](driver, 'observer-test', 'synthetic-secret'))
 
     def test_managed_prompt_selects_read_only_and_does_not_capture(self):
         button = self.button()

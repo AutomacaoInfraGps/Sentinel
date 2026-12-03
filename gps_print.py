@@ -640,6 +640,57 @@ def gerar_print_gps_amigo(timeout: int = 30) -> None:
         _gerar_print_via_headless_cli()
 
 
+def _appgate_submit_login(driver, username, password) -> bool:
+    from selenium.webdriver.common.by import By
+    from selenium.webdriver.common.keys import Keys
+
+    def usable(elements):
+        return [element for element in elements if element.is_displayed() and element.is_enabled()]
+
+    passwords = usable(driver.find_elements(By.CSS_SELECTOR, "input[type='password']"))
+    if not passwords:
+        return False
+    if len(passwords) != 1:
+        raise RuntimeError('Formulario AppGate ambiguo; login nao enviado.')
+    password_input = passwords[0]
+    forms = password_input.find_elements(By.XPATH, 'ancestor::form[1]')
+    scope = forms[0] if forms else driver
+    username_input = None
+    for selector in (
+        "input[name='username'], input[id='username'], input[autocomplete='username']",
+        "input[name='user'], input[name='login_name'], input[id='login_name']",
+        "input[type='text'], input[type='email'], input:not([type])",
+    ):
+        candidates = usable(scope.find_elements(By.CSS_SELECTOR, selector))
+        if len(candidates) > 1:
+            raise RuntimeError('Campo de usuario AppGate ambiguo; login nao enviado.')
+        if candidates:
+            username_input = candidates[0]
+            break
+    if username_input is None:
+        return False
+    username_input.clear()
+    username_input.send_keys(username)
+    password_input.clear()
+    password_input.send_keys(password)
+    # Check what the browser will submit without logging either field value.
+    if (username_input.get_property('value') != username
+            or password_input.get_property('value') != password):
+        raise RuntimeError('Preenchimento do login AppGate nao conferiu; login nao enviado.')
+    buttons = usable(scope.find_elements(
+        By.XPATH,
+        ".//*[self::button or self::input][@type='submit' or "
+        "normalize-space(.)='Login' or @value='Login' or contains(@onclick, 'try_login')]",
+    ))
+    if len(buttons) == 1:
+        buttons[0].click()
+    elif not buttons:
+        password_input.send_keys(Keys.ENTER)
+    else:
+        raise RuntimeError('Botao de login AppGate ambiguo; login nao enviado.')
+    return True
+
+
 def _appgate_post_login_prompt(driver) -> bool:
     from selenium.webdriver.common.by import By
 
@@ -743,46 +794,11 @@ def gerar_print_appgate(timeout: int = 45) -> Path:
         WebDriverWait(drv, timeout).until(EC.presence_of_element_located((By.TAG_NAME, "body")))
         time.sleep(3)
 
-        password_input = _find_input(drv, [
-            "//input[@type='password']",
-            "//input[contains(translate(@name,'PASSWORDSENHA','passwordsenha'),'password') or contains(translate(@id,'PASSWORDSENHA','passwordsenha'),'password') or contains(translate(@placeholder,'PASSWORDSENHA','passwordsenha'),'password') or contains(translate(@placeholder,'PASSWORDSENHA','passwordsenha'),'senha')]",
-        ])
-
-        if password_input:
-            username_input = _find_input(drv, [
-                "//input[@type='text' or @type='email'][1]",
-                "//input[contains(translate(@name,'USERNAMEUSUARIOLOGIN','usernameusuariologin'),'user') or contains(translate(@name,'USERNAMEUSUARIOLOGIN','usernameusuariologin'),'usuario') or contains(translate(@name,'USERNAMEUSUARIOLOGIN','usernameusuariologin'),'login')]",
-                "//input[contains(translate(@id,'USERNAMEUSUARIOLOGIN','usernameusuariologin'),'user') or contains(translate(@id,'USERNAMEUSUARIOLOGIN','usernameusuariologin'),'usuario') or contains(translate(@id,'USERNAMEUSUARIOLOGIN','usernameusuariologin'),'login')]",
-                "//input[contains(translate(@placeholder,'USERNAMEUSUARIOLOGIN','usernameusuariologin'),'user') or contains(translate(@placeholder,'USERNAMEUSUARIOLOGIN','usernameusuariologin'),'usuario') or contains(translate(@placeholder,'USERNAMEUSUARIOLOGIN','usernameusuariologin'),'login')]",
-            ])
-
-            if username_input:
-                username_input.clear()
-                username_input.send_keys(username)
-
-            password_input.clear()
-            password_input.send_keys(password)
-
-            submitted = False
-            for xpath in [
-                "//button[@type='submit']",
-                "//input[@type='submit']",
-                "//button[@type='button' and contains(normalize-space(.), 'Login')]",
-                "//button[contains(@onclick, 'try_login')]",
-                "//button[contains(translate(normalize-space(.),'ENTRARLOGINACCESSSIGN IN','entrarloginaccesssign in'),'login')]",
-            ]:
-                try:
-                    button = drv.find_element(By.XPATH, xpath)
-                    drv.execute_script("arguments[0].click();", button)
-                    submitted = True
-                    break
-                except Exception:
-                    continue
-
-            if not submitted:
-                password_input.send_keys(Keys.ENTER)
-
         try:
+            if drv.find_elements(By.CSS_SELECTOR, "input[type='password']"):
+                WebDriverWait(drv, timeout).until(
+                    lambda driver: _appgate_submit_login(driver, username, password)
+                )
             WebDriverWait(drv, timeout).until(_appgate_dashboard_ready)
         except TimeoutException as erro:
             diagnostic = _appgate_failure_diagnostic(drv)
