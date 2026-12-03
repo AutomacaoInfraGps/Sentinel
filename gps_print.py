@@ -675,6 +675,34 @@ def _appgate_dashboard_ready(driver) -> bool:
     return 'dashboard' in driver.find_element(By.TAG_NAME, 'body').text.lower()
 
 
+def _appgate_failure_diagnostic(driver) -> str:
+    from datetime import datetime
+    from urllib.parse import urlsplit
+    from selenium.webdriver.common.by import By
+
+    stage = 'pagina_nao_identificada'
+    try:
+        path = urlsplit(driver.current_url or '').path.lower()
+        if path.startswith('/prompt/centrally-managed-check'):
+            stage = 'aviso_fortimanager'
+        elif any(element.is_displayed() for element in driver.find_elements(By.CSS_SELECTOR, "input[type='password']")):
+            stage = 'tela_login'
+        elif '/ng/system/dashboard/' in path:
+            stage = 'dashboard_nao_confirmado'
+        # Do not persist DOM, URLs, query strings or field values in diagnostics.
+        driver.execute_script(
+            "document.querySelectorAll('input, textarea').forEach(el => { el.style.visibility = 'hidden'; });"
+        )
+        directory = Path(__file__).resolve().parent / 'logs'
+        directory.mkdir(parents=True, exist_ok=True)
+        image = directory / ('appgate-falha-' + datetime.now().strftime('%Y%m%d-%H%M%S-%f') + '.png')
+        if driver.save_screenshot(str(image)):
+            return f'Etapa: {stage}. Captura local: {image}'
+    except Exception:
+        pass
+    return f'Etapa: {stage}. Captura de diagnostico indisponivel.'
+
+
 def gerar_print_appgate(timeout: int = 45) -> Path:
     """Gera um print autenticado do dashboard do AppGate."""
     ensure_directories()
@@ -757,7 +785,8 @@ def gerar_print_appgate(timeout: int = 45) -> Path:
         try:
             WebDriverWait(drv, timeout).until(_appgate_dashboard_ready)
         except TimeoutException as erro:
-            raise RuntimeError("Nao foi possivel abrir o dashboard do AppGate apos o login") from erro
+            diagnostic = _appgate_failure_diagnostic(drv)
+            raise RuntimeError("Nao foi possivel abrir o dashboard do AppGate apos o login. " + diagnostic) from erro
 
         time.sleep(3)
         drv.save_screenshot(str(APPGATE_IMG))

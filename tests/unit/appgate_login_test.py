@@ -2,6 +2,7 @@ import ast
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
+import tempfile
 from unittest.mock import Mock
 
 
@@ -13,7 +14,8 @@ class AppGateLoginTest(unittest.TestCase):
     def setUpClass(cls):
         cls.tree = ast.parse((ROOT / 'gps_print.py').read_text(encoding='utf-8-sig'))
         nodes = [node for node in cls.tree.body if isinstance(node, ast.FunctionDef)
-                 and node.name in {'_appgate_post_login_prompt', '_appgate_dashboard_ready'}]
+                 and node.name in {'_appgate_post_login_prompt', '_appgate_dashboard_ready',
+                                   '_appgate_failure_diagnostic'}]
         cls.helpers = {}
         exec(compile(ast.Module(body=nodes, type_ignores=[]), '<appgate>', 'exec'), cls.helpers)
 
@@ -78,6 +80,36 @@ class AppGateLoginTest(unittest.TestCase):
                 and isinstance(node.func.value, ast.Name) and node.func.value.id == 'drv']
         self.assertEqual(len(gets), 1)
         self.assertIn('_appgate_dashboard_ready', ast.unparse(function))
+
+    def test_failure_capture_masks_fields_and_does_not_publish_report(self):
+        with tempfile.TemporaryDirectory() as directory:
+            self.helpers.update(Path=Path, __file__=str(Path(directory) / 'gps_print.py'))
+            driver = self.driver('/prompt/centrally-managed-check?secret=never-export')
+            result = self.helpers['_appgate_failure_diagnostic'](driver)
+            self.assertIn('Etapa: aviso_fortimanager', result)
+            self.assertNotIn('never-export', result)
+            self.assertNotIn('firewall.example', result)
+            driver.execute_script.assert_called_once()
+            self.assertIn('visibility', driver.execute_script.call_args.args[0])
+            self.assertEqual(Path(driver.save_screenshot.call_args.args[0]).parent, (Path(directory) / 'logs').resolve())
+
+    def test_no_screenshot_when_field_masking_fails(self):
+        driver = self.driver('/login', password=self.button())
+        driver.execute_script.side_effect = RuntimeError('private details')
+        result = self.helpers['_appgate_failure_diagnostic'](driver)
+        self.assertIn('Etapa: tela_login', result)
+        self.assertIn('indisponivel', result)
+        self.assertNotIn('private details', result)
+        driver.save_screenshot.assert_not_called()
+
+    def test_failed_screenshot_does_not_claim_a_saved_image(self):
+        with tempfile.TemporaryDirectory() as directory:
+            self.helpers.update(Path=Path, __file__=str(Path(directory) / 'gps_print.py'))
+            driver = self.driver()
+            driver.save_screenshot.return_value = False
+            result = self.helpers['_appgate_failure_diagnostic'](driver)
+            self.assertIn('dashboard_nao_confirmado', result)
+            self.assertIn('indisponivel', result)
 
 
 if __name__ == '__main__':
