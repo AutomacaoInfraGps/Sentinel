@@ -7,6 +7,9 @@
 .inventory-totals { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); padding: 20px 0; border-bottom: 1px solid var(--inventory-border); gap: 18px; }
 .inventory-totals span { display: block; font-size: 12px; min-height: 32px; }
 .inventory-totals strong { font-size: 26px; font-weight: 600; }
+.inventory-totals button { appearance: none; border: 1px solid transparent; border-bottom: 3px solid transparent; border-radius: 4px; background: transparent; color: inherit; text-align: left; padding: 8px 10px; min-width: 0; cursor: pointer; }
+.inventory-totals button:hover { background: rgba(15, 152, 175, .08); border-color: var(--inventory-border); }
+.inventory-totals button[aria-pressed="true"] { background: rgba(15, 152, 175, .1); border-bottom-color: #16a3b0; }
 .inventory-filters { display: grid; grid-template-columns: minmax(180px, 2fr) minmax(150px, 1fr) minmax(150px, 1fr); gap: 12px; padding: 20px 0 12px; }
 .inventory-filters label { font-size: 12px; font-weight: 600; }
 .inventory-filters input, .inventory-filters select { margin-top: 6px; min-height: 40px; border-radius: 4px; }
@@ -17,7 +20,7 @@
 .inventory-table { font-size: 12px; margin: 0; width: 100%; --bs-table-bg: transparent; --bs-table-color: inherit; }
 .inventory-table th { white-space: nowrap; font-size: 11px; font-weight: 600; padding: 14px 10px; }
 .inventory-table td { vertical-align: middle; padding: 12px 10px; border-color: var(--inventory-border); overflow-wrap: anywhere; }
-.inventory-table th:first-child, .inventory-table td:first-child { padding-left: 0; min-width: 130px; }
+.inventory-table th:first-child, .inventory-table td:first-child { padding-left: 16px; min-width: 150px; }
 .inventory-table td:nth-child(2) { min-width: 110px; }
 .inventory-table td:nth-child(5) { min-width: 120px; font-variant-numeric: tabular-nums; }
 .inventory-table tr.is-selected { background: rgba(15, 152, 175, .12); }
@@ -38,6 +41,10 @@
 .details-actions { justify-content: flex-start; flex-wrap: wrap; margin: 18px 0 12px; }
 .details-actions .btn { border-radius: 4px; min-height: 34px; }
 .details-actions .btn-link { padding: 5px; font-size: 12px; }
+#hardware-load { min-width: 168px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+.inventory-spinner { display: inline-block; width: 16px; height: 16px; flex: 0 0 16px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: inventory-spin .8s linear infinite; }
+@keyframes inventory-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .inventory-spinner { animation: none; } }
 .inventory-detail-status, .hardware-received { font-size: 12px; opacity: .8; overflow-wrap: anywhere; }
 .hardware-facts { margin: 14px 0 20px; }
 .hardware-facts > div { display: grid; grid-template-columns: 105px minmax(0, 1fr); border-bottom: 1px solid var(--inventory-border); padding: 10px 0; gap: 10px; font-size: 12px; }

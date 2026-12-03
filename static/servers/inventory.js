@@ -13,6 +13,8 @@
     const address = row => `/api/regional/${encodeURIComponent(row.regional)}/servidor/${encodeURIComponent(row.id)}`;
     const labels = {online: 'Online', offline: 'Offline', maintenance: 'Manuten\u00e7\u00e3o', inativo: 'Inativo', unknown: 'Indefinido', warning: 'Aten\u00e7\u00e3o'};
     const known = ['online', 'offline', 'maintenance', 'inativo'];
+    const matchesState = (row, state) => !state || (state === 'other' ? !known.includes(row.status)
+        : state === 'paused' ? ['maintenance', 'inativo'].includes(row.status) : row.status === state);
     const value = input => input === null || input === undefined || input === '' ? 'N\u00e3o informado' : String(input);
     function date(input) {
         if (!input) return 'Sem verifica\u00e7\u00e3o';
@@ -40,10 +42,13 @@
         const query = el('searchInput').value.trim().normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
         const regional = el('inventory-regional').value;
         const state = el('inventory-status').value;
+        root.querySelectorAll('[data-status-filter]').forEach(button => {
+            button.setAttribute('aria-pressed', String(button.dataset.statusFilter === state));
+        });
         const filtered = rows.filter(row => {
             const text = [row.nome, row.ip, row.regional, row.regional_nome, row.sistema_operacional, row.funcao, row.modelo].join(' ').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
             return (!query || text.includes(query)) && (!regional || row.regional === regional)
-                && (!state || (state === 'other' ? !known.includes(row.status) : row.status === state));
+                && matchesState(row, state);
         });
         el('servers-total').textContent = rows.length;
         el('servers-online').textContent = rows.filter(row => row.status === 'online').length;
@@ -96,7 +101,10 @@
         el('server-test').disabled = testing || !row.ip || !row.id;
         const loading = pending.has(selected);
         el('hardware-load').disabled = loading || !row.id;
-        el('hardware-load').replaceChildren(node('i', undefined, loading ? 'bi bi-hourglass-split' : 'bi bi-cpu'), document.createTextNode(loading ? ' Consultando...' : ' Consultar hardware'));
+        el('hardware-load').setAttribute('aria-busy', String(loading));
+        const indicator = node(loading ? 'span' : 'i', undefined, loading ? 'inventory-spinner' : 'bi bi-cpu');
+        indicator.setAttribute('aria-hidden', 'true');
+        el('hardware-load').replaceChildren(indicator, document.createTextNode(loading ? 'Consultando...' : 'Consultar hardware'));
         const saved = hardware.get(selected);
         const hw = saved?.data || {};
         el('details-status').textContent = loading ? 'Consulta de hardware em andamento.' : saved?.error ? (saved.data ? 'Falha na consulta de hardware. Dados anteriores preservados.' : 'Falha na consulta de hardware. Tente novamente.') : saved ? 'Hardware recebido.' : 'Hardware ainda n\u00e3o consultado.';
@@ -184,6 +192,12 @@
     el('searchInput').addEventListener('input', renderRows);
     el('inventory-regional').addEventListener('change', renderRows);
     el('inventory-status').addEventListener('change', renderRows);
+    root.querySelectorAll('[data-status-filter]').forEach(button => {
+        button.addEventListener('click', () => {
+            el('inventory-status').value = button.dataset.statusFilter;
+            renderRows();
+        });
+    });
     regionalOptions(); renderRows();
     setInterval(() => { if (!document.hidden) reload(); }, 30000);
 })();

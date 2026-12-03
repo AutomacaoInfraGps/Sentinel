@@ -9,17 +9,17 @@
         <div><h1><i class="bi bi-hdd-rack" aria-hidden="true"></i> Servidores</h1><p>Infraestrutura / Inventário de servidores</p></div>
         <button id="inventory-reload" class="btn btn-outline-info" type="button" title="Atualizar leitura do inventário" aria-label="Atualizar leitura do inventário"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i></button>
     </header>
-    <div class="inventory-totals" aria-label="Resumo dos servidores">
-        <div><span>Total</span><strong id="servers-total">0</strong></div>
-        <div><span><i class="bi bi-check-circle text-success" aria-hidden="true"></i> Online</span><strong id="servers-online">0</strong></div>
-        <div><span><i class="bi bi-x-circle text-danger" aria-hidden="true"></i> Offline</span><strong id="servers-offline">0</strong></div>
-        <div><span>Manutenção / Inativos</span><strong id="servers-paused">0</strong></div>
-        <div><span>Outros estados</span><strong id="servers-other">0</strong></div>
+    <div class="inventory-totals" role="group" aria-label="Filtrar servidores por estado">
+        <button type="button" data-status-filter="" aria-pressed="true"><span>Total</span><strong id="servers-total">0</strong></button>
+        <button type="button" data-status-filter="online" aria-pressed="false"><span><i class="bi bi-check-circle text-success" aria-hidden="true"></i> Online</span><strong id="servers-online">0</strong></button>
+        <button type="button" data-status-filter="offline" aria-pressed="false"><span><i class="bi bi-x-circle text-danger" aria-hidden="true"></i> Offline</span><strong id="servers-offline">0</strong></button>
+        <button type="button" data-status-filter="paused" aria-pressed="false"><span>Manutenção / Inativos</span><strong id="servers-paused">0</strong></button>
+        <button type="button" data-status-filter="other" aria-pressed="false"><span>Outros estados</span><strong id="servers-other">0</strong></button>
     </div>
     <div class="inventory-filters">
         <label class="inventory-search" for="searchInput">Buscar servidor<input id="searchInput" class="form-control" type="search" placeholder="Nome, IP, sistema ou função" autocomplete="off"></label>
         <label for="inventory-regional">Regional<select id="inventory-regional" class="form-select"><option value="">Todas as regionais</option></select></label>
-        <label for="inventory-status">Estado<select id="inventory-status" class="form-select"><option value="">Todos os estados</option><option value="online">Online</option><option value="offline">Offline</option><option value="maintenance">Manutenção</option><option value="inativo">Inativos</option><option value="other">Outros estados</option></select></label>
+        <label for="inventory-status">Estado<select id="inventory-status" class="form-select"><option value="">Todos os estados</option><option value="online">Online</option><option value="offline">Offline</option><option value="paused">Manutenção / Inativos</option><option value="maintenance">Manutenção</option><option value="inativo">Inativos</option><option value="other">Outros estados</option></select></label>
     </div>
     <div class="inventory-meta"><span id="inventory-count" aria-live="polite">0 servidores</span><span id="inventory-updated"></span></div>
     <div id="inventory-error" class="alert alert-warning" role="alert" hidden></div>
