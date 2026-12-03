@@ -811,10 +811,14 @@ def _appgate_select_status(driver) -> bool:
 
 def _appgate_status_content_ready(driver) -> bool:
     from selenium.webdriver.common.by import By
+    from urllib.parse import urlsplit
 
     if _appgate_post_login_prompt(driver):
         return False
-    if '/ng/system/dashboard/' not in (driver.current_url or '').lower():
+    # Status can navigate to a different dashboard route for this account.
+    if not urlsplit(driver.current_url or '').path.lower().startswith('/ng/'):
+        return False
+    if any(element.is_displayed() for element in driver.find_elements(By.CSS_SELECTOR, 'input#secretkey')):
         return False
     text = driver.find_element(By.TAG_NAME, 'body').text.lower()
     return all(label in text for label in ('system information', 'hostname', 'firmware', 'uptime'))

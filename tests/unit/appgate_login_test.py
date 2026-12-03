@@ -304,6 +304,20 @@ class AppGateLoginTest(unittest.TestCase):
         driver.find_element.return_value.text = 'Dashboard System Information Hostname Firmware Uptime CPU'
         self.assertTrue(self.helpers['_appgate_status_content_ready'](driver))
 
+    def test_loaded_status_does_not_require_old_dashboard_route(self):
+        for route in ('/ng/system/dashboard', '/ng/dashboard/status'):
+            driver = self.driver(route)
+            driver.find_element.return_value.text = 'System Information Hostname Firmware Uptime CPU'
+            self.assertTrue(self.helpers['_appgate_status_content_ready'](driver))
+
+    def test_status_rejects_login_form_and_non_application_routes(self):
+        driver = self.driver(password=self.button())
+        driver.find_element.return_value.text = 'System Information Hostname Firmware Uptime'
+        self.assertFalse(self.helpers['_appgate_status_content_ready'](driver))
+        driver = self.driver('/login')
+        driver.find_element.return_value.text = 'System Information Hostname Firmware Uptime'
+        self.assertFalse(self.helpers['_appgate_status_content_ready'](driver))
+
     def test_capture_selects_status_and_waits_for_content_before_screenshot(self):
         function = next(node for node in self.tree.body if isinstance(node, ast.FunctionDef)
                         and node.name == 'gerar_print_appgate')
