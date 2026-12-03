@@ -109,10 +109,16 @@ def write_catalog(connection, catalog, *, progress=None):
         cursor.execute('SELECT pg_try_advisory_xact_lock(%s,%s)', LOCK)
         if cursor.fetchone() != (True,):
             raise ImportErrorSafe('Outra carga ou sincronizacao de conectividade em andamento.')
-        for table in ('regionais', 'servidores', SOURCE_TABLE):
+        progress.phase = 'bloqueio_cadastros'
+        for table in ('regionais', 'servidores'):
             cursor.execute('LOCK TABLE operacional.' + table + ' IN SHARE MODE')
+        progress.phase = 'bloqueio_fonte_inicial'
+        # The initial source is immutable to the collector; SELECT permits ACCESS SHARE, not SHARE.
+        cursor.execute('LOCK TABLE operacional.' + SOURCE_TABLE + ' IN ACCESS SHARE MODE')
+        progress.phase = 'bloqueio_sincronizacao'
         for table in (DATA_TABLE, MARKER_TABLE):
             cursor.execute('LOCK TABLE operacional.' + table + ' IN ROW EXCLUSIVE MODE')
+        progress.phase = 'validacao_destino'
         state = _state(cursor)
         destination = destination_status(cursor, catalog.payload)
         report = _report(state, catalog, destination)

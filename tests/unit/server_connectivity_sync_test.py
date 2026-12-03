@@ -35,6 +35,8 @@ class SyncCursor(Cursor):
         self.servers = [(row[1], row[2], row[3], True, True) for row in value.rows[sync.DATA_TABLE]]
 
     def execute(self, sql, params=None):
+        if sql == 'LOCK TABLE operacional.' + sync.SOURCE_TABLE + ' IN SHARE MODE':
+            raise PermissionError('Collector cannot take SHARE on the initial source')
         if sql.startswith('SELECT ') and ' FROM operacional.' + sync.SOURCE_TABLE + ' WHERE' in sql:
             self.answer = [self.initial] if self.initial else []
         elif sql.startswith('SELECT ') and ' FROM operacional.' + sync.MARKER_TABLE + ' WHERE' in sql:
@@ -76,6 +78,17 @@ class ConnectivitySyncTests(unittest.TestCase):
         writes = [sql for sql, _ in cursor.statements if sql.startswith(('INSERT ', 'UPDATE '))]
         self.assertEqual(len(writes), 1)
         self.assertTrue(writes[0].startswith('INSERT INTO operacional.' + sync.MARKER_TABLE))
+
+    def test_initial_source_lock_respects_select_insert_only_permissions(self):
+        cursor = SyncCursor()
+        with self.assertRaises(PermissionError):
+            cursor.execute('LOCK TABLE operacional.' + sync.SOURCE_TABLE + ' IN SHARE MODE')
+        conn, _ = connection(cursor)
+        self.assertEqual(sync.write_catalog(conn, catalog()), 'sincronizado')
+        statements = [sql for sql, _ in cursor.statements]
+        self.assertIn('LOCK TABLE operacional.' + sync.SOURCE_TABLE + ' IN ACCESS SHARE MODE', statements)
+        for table in ('regionais', 'servidores'):
+            self.assertIn('LOCK TABLE operacional.' + table + ' IN SHARE MODE', statements)
 
     def test_first_sync_requires_original_capture_and_exact_database_base(self):
         conn, cursor = connection(SyncCursor())
