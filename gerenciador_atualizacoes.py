@@ -23,16 +23,19 @@ OUTPUT_DIR.mkdir(exist_ok=True)
 # Arquivo de status
 STATUS_FILE = OUTPUT_DIR / "status_atualizacao.json"
 
-# Configuração para Windows - força UTF-8
-if sys.platform == "win32":
-    import codecs
-    
-    # Tenta configurar UTF-8 para saída
-    try:
-        sys.stdout = codecs.getwriter("utf-8")(sys.stdout.detach())
-        sys.stderr = codecs.getwriter("utf-8")(sys.stderr.detach())
-    except Exception as e:
-        print(f"Erro em {__file__}: {e}")
+def _configure_stdio():
+    # Preserve streams already referenced by Flask and logging handlers.
+    if sys.platform != "win32":
+        return
+    for name in ("stdout", "stderr"):
+        stream = getattr(sys, name, None)
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError, OSError):
+            pass
+
+
+_configure_stdio()
 
 def log_message(message):
     """Registra mensagem com timestamp"""
