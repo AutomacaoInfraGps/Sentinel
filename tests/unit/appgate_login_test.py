@@ -15,7 +15,8 @@ class AppGateLoginTest(unittest.TestCase):
         cls.tree = ast.parse((ROOT / 'gps_print.py').read_text(encoding='utf-8-sig'))
         nodes = [node for node in cls.tree.body if isinstance(node, ast.FunctionDef)
                  and node.name in {'_appgate_post_login_prompt', '_appgate_dashboard_ready',
-                                   '_appgate_failure_diagnostic', '_appgate_submit_login'}]
+                                   '_appgate_failure_diagnostic', '_appgate_submit_login',
+                                   '_appgate_login_fields'}]
         cls.helpers = {}
         exec(compile(ast.Module(body=nodes, type_ignores=[]), '<appgate>', 'exec'), cls.helpers)
 
@@ -133,6 +134,30 @@ class AppGateLoginTest(unittest.TestCase):
         stream.isatty.return_value = False
         with patch('sys.stdin', stream), self.assertRaisesRegex(RuntimeError, 'terminal interativo'):
             namespace['gerar_print_appgate'](diagnostico_interativo=True)
+
+    def test_interactive_pause_relocates_replaced_form_without_refilling(self):
+        from selenium.common.exceptions import StaleElementReferenceException
+        driver, username, password, submit, form = self.login_form()
+        new_driver, new_user, new_password, new_submit, new_form = self.login_form()
+        def pause(*_):
+            username.get_property.side_effect = StaleElementReferenceException()
+            password.get_property.side_effect = StaleElementReferenceException()
+            driver.find_elements.side_effect = new_driver.find_elements
+        self.assertTrue(self.helpers['_appgate_submit_login'](
+            driver, 'observer-test', 'synthetic-secret', before_submit=pause))
+        new_submit.click.assert_called_once_with()
+        submit.click.assert_not_called()
+        new_user.send_keys.assert_not_called()
+        new_password.send_keys.assert_not_called()
+
+    def test_navigation_during_pause_never_resubmits_login(self):
+        driver, username, password, submit, form = self.login_form()
+        def pause(*_):
+            driver.find_elements.return_value = []
+            driver.current_url = 'https://firewall.example.test/prompt/centrally-managed-check?viewOnly'
+        self.assertTrue(self.helpers['_appgate_submit_login'](
+            driver, 'observer-test', 'synthetic-secret', before_submit=pause))
+        submit.click.assert_not_called()
 
     def test_missing_username_does_not_submit_password_alone(self):
         driver, username, password, submit, form = self.login_form()

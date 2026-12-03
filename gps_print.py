@@ -640,9 +640,8 @@ def gerar_print_gps_amigo(timeout: int = 30) -> None:
         _gerar_print_via_headless_cli()
 
 
-def _appgate_submit_login(driver, username, password, before_submit=None) -> bool:
+def _appgate_login_fields(driver):
     from selenium.webdriver.common.by import By
-    from selenium.webdriver.common.keys import Keys
 
     def usable(elements):
         return [element for element in elements if element.is_displayed() and element.is_enabled()]
@@ -669,6 +668,20 @@ def _appgate_submit_login(driver, username, password, before_submit=None) -> boo
             break
     if username_input is None:
         return False
+    return scope, username_input, password_input
+
+
+def _appgate_submit_login(driver, username, password, before_submit=None) -> bool:
+    from selenium.webdriver.common.by import By
+    from selenium.webdriver.common.keys import Keys
+
+    def usable(elements):
+        return [element for element in elements if element.is_displayed() and element.is_enabled()]
+
+    fields = _appgate_login_fields(driver)
+    if not fields:
+        return False
+    scope, username_input, password_input = fields
     # Keyboard edits trigger the same input events as an interactive login.
     for element, value in ((username_input, username), (password_input, password)):
         element.click()
@@ -701,6 +714,29 @@ def _appgate_submit_login(driver, username, password, before_submit=None) -> boo
         password_matches = password_input.get_property('value') == password
     if before_submit is not None:
         before_submit(username_matches, password_matches)
+        from selenium.common.exceptions import StaleElementReferenceException, TimeoutException
+        from selenium.webdriver.support.ui import WebDriverWait
+        from urllib.parse import urlsplit
+
+        def relocated_fields(browser):
+            current_fields = _appgate_login_fields(browser)
+            if current_fields:
+                return current_fields
+            path = urlsplit(browser.current_url or '').path.lower()
+            if path.startswith(('/prompt/centrally-managed-check', '/ng/system/dashboard/')):
+                return True
+            return False
+
+        try:
+            fields = WebDriverWait(
+                driver, 5, ignored_exceptions=(StaleElementReferenceException,),
+            ).until(relocated_fields)
+        except TimeoutException as error:
+            raise RuntimeError('Pagina mudou durante a pausa; login nao reenviado.') from error
+        if fields is True:
+            # Navigation already happened; let the dashboard waiter verify it.
+            return True
+        scope, username_input, password_input = fields
         username_matches = username_input.get_property('value') == username
         password_matches = password_input.get_property('value') == password
     if not username_matches or not password_matches:
