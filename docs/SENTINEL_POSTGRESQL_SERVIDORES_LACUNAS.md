@@ -262,3 +262,46 @@ status/horario com cards de servidores. Para teste de queda, usar somente alvo
 de homologacao com interrupcao autorizada; nao desligar servidor de producao
 nem bloquear rede apenas para validar este patch. Testes unitarios simulam
 online -> offline sem qualquer chamada manual de coleta entre ciclos.
+
+## Inventario dedicado em Infra > Servidores (03/12/2026)
+
+`/servidores` deixa de renderizar o antigo resumo de regionais (`index.html`)
+e usa `servidores_infra.html`. A pagina principal de regionais e os detalhes
+regionais permanecem separados e inalterados nesta etapa.
+
+- Cadastro define existencia/identidade dos servidores; `server_connectivity`
+  fornece o mesmo estado de conectividade usado no mapa. Monitor automatico,
+  agendamento, retries e timeouts de ping nao mudam.
+- Inventario tem busca, filtros por regional/estado, totais, horario de
+  verificacao, selecao de servidor e link para sua regional. GET
+  `/api/servidores/inventario` atualiza a leitura a cada 30 s enquanto a aba
+  esta visivel, sem ping ou coleta de hardware.
+- Backend filtra regionais autorizadas antes da projecao e envia somente uma
+  lista explicita de campos. Senhas, usuarios, referencias de credenciais,
+  objetos brutos e hardware nao entram no JSON da pagina/feed.
+- CPU, memoria, discos, fabricante, modelo, SO, uptime e Bitdefender usam a API
+  regional de hardware existente somente quando solicitado para um servidor.
+  O painel mostra dados ausentes como nao informados; resposta parcial nao e
+  inventada nem tratada como prova de ausencia de hardware/protecao.
+- Hardware recebido fica somente em memoria na aba, por regional/ID/IP.
+  Mudanca de alvo nao reutiliza dados de outro endereco. Refresh do inventario
+  nao repete hardware; nova consulta explicita pode renovar. Em falha, resposta
+  anterior e preservada e identificada como anterior. Horario de recebimento
+  no navegador nao e declarado como horario de medicao do equipamento.
+- Conteudo remoto e inserido via textContent, sem HTML livre. Acoes de teste e
+  hardware mantem os endpoints/checagens de escopo e CSRF ja existentes.
+- Nenhuma alteracao de schema, carga, sincronizador PostgreSQL ou credencial.
+
+Validacao local: 147 testes unitarios/regressao passaram. Browser fixture com
+dados sinteticos validou filtros, consulta sob demanda, ausencia de consulta
+de hardware na navegacao/refresh, falha preservando resposta anterior, texto
+HTML nao executavel, valores zero e viewports desktop/tablet/mobile nos temas
+claro/escuro. Nao houve consultas reais a servidores nesta validacao.
+
+Fixture: `python -m tests.server_inventory_preview`, somente loopback na porta
+5017. Nao substituir o servico real pela fixture; ela nao tem autenticacao real
+e nao deve ser exposta na rede. Teste UI: `python -m tests.browser_server_inventory`.
+Homologacao real pendente: publicar/pull, reiniciar sem jobs ativos, abrir
+Infra > Servidores e consultar hardware de um servidor autorizado. Confirmar
+tempo/dados reais e consistencia de status com mapa/regional antes de coletar
+hardware adicional. Nao executar coleta em massa para validar a pagina.

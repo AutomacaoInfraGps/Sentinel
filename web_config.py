@@ -3890,95 +3890,26 @@ def index():
 @app.route('/servidores')
 @login_required
 def servidores():
-    """Página principal - Dashboard hierárquico"""
-    try:
-        # Carrega regionais diretamente
-        regionais = [
-            codigo for codigo in gerenciador_regionais.listar_regionais()
-            if _current_user_can_access_regional(codigo)
-        ]
-        
-        # Estatísticas básicas
-        total_servidores = 0
-        regionais_resumo = []
-        
-        # Inicializa contadores para estatísticas gerais
-        servidores_online_total = 0
-        servidores_offline_total = 0
-        servidores_maintenance_total = 0
-        servidores_operacionais = _fresh_operational_records("servidores")
-        servidores_operacionais_por_regional = {}
-        for servidor in servidores_operacionais:
-            codigo = str(servidor.get("regional") or "")
-            servidores_operacionais_por_regional.setdefault(codigo, []).append(servidor)
-        
-        for codigo_regional in regionais:
-            regional_info = gerenciador_regionais.obter_regional(codigo_regional)
-            if regional_info:
-                servidores = (
-                    servidores_operacionais_por_regional.get(codigo_regional)
-                    or regional_info.get('servidores', [])
-                )
-                servidores = [server_connectivity.project(item) for item in servidores]
-                total_servidores += len(servidores)
+    """Inventario dedicado, sem coleta remota durante a navegacao."""
+    return render_template('servidores_infra.html', inventory=_inventario_servidores())
 
-                # Usa o último status persistido no JSON para evitar verificar todas as regionais
-                # de forma síncrona a cada login ou navegação para a home.
-                servidores_online = len([s for s in servidores if (s.get('status') or '').lower() == 'online'])
-                servidores_offline = len([s for s in servidores if (s.get('status') or '').lower() == 'offline'])
-                servidores_warning = len([s for s in servidores if (s.get('status') or '').lower() == 'warning'])
-                servidores_maintenance = len([s for s in servidores if (s.get('status') or '').lower() == 'maintenance'])
 
-                # Trata status ausente/desconhecido como warning para não mascarar falta de coleta.
-                status_conhecidos = servidores_online + servidores_offline + servidores_warning + servidores_maintenance
-                servidores_warning += max(len(servidores) - status_conhecidos, 0)
+def _inventario_servidores():
+    from services.server_inventory import build_inventory
 
-                # Atualiza contadores totais
-                servidores_online_total += servidores_online
-                servidores_offline_total += servidores_offline
-                servidores_maintenance_total += servidores_maintenance
-                
-                # Calcula percentual
-                percentual_online = 0 if len(servidores) == 0 else (servidores_online / len(servidores)) * 100
-                
-                regionais_resumo.append({
-                    'codigo': codigo_regional,
-                    'nome': regional_info.get('nome', codigo_regional),
-                    'descricao': regional_info.get('descricao', ''),
-                    'total_servidores': len(servidores),
-                    'servidores_online': servidores_online,
-                    'servidores_offline': servidores_offline,
-                    'servidores_maintenance': servidores_maintenance,
-                    'percentual_online': percentual_online
-                })
-        
-        stats = {
-            'total_regionais': len(regionais),
-            'total_servidores': total_servidores,
-            'servidores_online': servidores_online_total,
-            'servidores_offline': servidores_offline_total,
-            'servidores_maintenance': servidores_maintenance_total,
-            'servidores_warning': max(total_servidores - servidores_online_total - servidores_offline_total - servidores_maintenance_total, 0),
-            'config_completa': (PROJECT_ROOT / "environment.json").exists(),
-            'estrutura_hierarquica': True
-        }
-        
-        return render_template('index.html', stats=stats, regionais=regionais_resumo)
-        
-    except Exception as e:
-        flash(f'Erro ao carregar dashboard: {str(e)}', 'error')
-        # Fallback para estrutura vazia
-        stats = {
-            'total_regionais': 0,
-            'total_servidores': 0,
-            'servidores_online': 0,
-            'servidores_offline': 0,
-            'servidores_maintenance': 0,
-            'servidores_warning': 0,
-            'config_completa': False,
-            'estrutura_hierarquica': True
-        }
-        return render_template('index.html', stats=stats, regionais=[])
+    catalog = gerenciador_regionais.recarregar_regionais()
+    codes = list(catalog.get('regionais', {}))
+    groups = _current_user_groups()
+    allowed = {code for code in codes if can_access_regional(groups, code, codes)}
+    return build_inventory(catalog, allowed, server_connectivity.project)
+
+
+@app.route('/api/servidores/inventario')
+@login_required
+def api_inventario_servidores():
+    response = jsonify({'success': True, 'servidores': _inventario_servidores()})
+    response.headers['Cache-Control'] = 'no-store'
+    return response
 
 
 @app.route('/mapa')
