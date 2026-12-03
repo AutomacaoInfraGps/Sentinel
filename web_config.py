@@ -10155,10 +10155,10 @@ def replicacao_ad():
     local_data = load_data("replicacao")
     public_data = _load_public_replicacao_json()
     replicacao_data = _choose_replicacao_data(local_data, public_data)
-    replicacao_data = _normalize_replicacao_data(replicacao_data)
-    
-    # Renderiza o template com os dados
-    return render_template('replicacao_simples.html', replicacao_data=replicacao_data)
+    from services.replication_view import build_replication_view
+
+    return render_template('replicacao_simples.html',
+                           replication=build_replication_view(replicacao_data))
 
 def executar_repadmin():
     """Executa o script PowerShell para capturar dados do repadmin"""
