@@ -9199,31 +9199,14 @@ def _fresh_vpn_operational_records():
 
 
 def _obter_vpns_operacionais():
-    # O resumo SSH informa o estado real dos seletores. O inventario do
-    # FortiManager tambem lista tuneis inativos, portanto a mera presenca de um
-    # nome nessa resposta nao comprova que a VPN esteja online.
-    direct = gerenciador_fortigate.obter_vpn_ipsec()
-    if isinstance(direct, dict) and direct.get("success"):
-        direct["source"] = "fortigate_ssh"
-        return direct
-
-    direct_error = (
-        direct.get("message")
-        if isinstance(direct, dict)
-        else "Resposta invalida do FortiGate"
-    ) or "Falha desconhecida no FortiGate"
-    current_app.logger.warning(
-        "Consulta operacional de VPN pelo FortiGate indisponivel; tentando FortiManager: %s",
-        direct_error,
-    )
+    # VPN collection is manager-only; never retry through direct FortiGate SSH.
     manager = gerenciador_fortigate.obter_vpn_ipsec_fortimanager()
-    if isinstance(manager, dict) and manager.get("success"):
-        manager["warning"] = direct_error
+    if isinstance(manager, dict):
         return manager
-    return manager if isinstance(manager, dict) else {
+    return {
         "success": False,
-        "message": direct_error,
-        "source": "unavailable",
+        "message": "Resposta invalida do FortiManager",
+        "source": "fortimanager",
     }
 
 
@@ -9261,7 +9244,7 @@ def _collect_and_publish_vpns():
     source = result.get("source") or "unknown"
     source_label = {
         "fortigate_ssh": "FortiGate (estado operacional)",
-        "fortimanager_proxy": "FortiManager (fallback)",
+        "fortimanager_proxy": "FortiManager",
     }.get(source, source)
     message = (
         f"VPNs atualizadas: {len(records)} consultadas, {total_linked} vinculadas, "
@@ -12952,128 +12935,20 @@ def api_obter_firewalls_licencas(codigo_regional):
 @app.route('/wan/status')
 @login_required
 def wan_status_page():
-    """Página para visualizar status das interfaces WAN"""
-    return render_template('wan_status.html')
+    """Retired direct-access screen; preserve old bookmarks without equipment queries."""
+    return redirect(url_for('listar_links'))
 
 
 @app.route('/api/fortigate/wan/status')
 @login_required
 def api_fortigate_wan_status():
-    """API para obter status das interfaces WAN do Fortigate com SD-WAN e SLA"""
-    try:
-        # Autentica no Fortigate
-        if not gerenciador_fortigate.autenticar():
-            return jsonify({
-                "success": False,
-                "message": "Falha na autenticação com o Fortigate"
-            }), 500
-
-        # Obter membros do SD-WAN com SLA
-        sdwan_result = gerenciador_fortigate.obter_membros_sdwan_com_sla()
-        sdwan_members = {m["interface"]: m for m in sdwan_result.get("membros", [])} if sdwan_result.get("success") else {}
-
-        # Obter todas as interfaces
-        interfaces_result = gerenciador_fortigate.obter_interfaces()
-        if not interfaces_result["success"]:
-            return jsonify({
-                "success": False,
-                "message": "Erro ao obter interfaces do Fortigate",
-                "error": interfaces_result.get("message")
-            }), 500
-
-        # Filtrar apenas interfaces WAN
-        wan_interfaces = []
-        for interface in interfaces_result["interfaces"]:
-            name = interface.get("name", "").lower()
-            if name in ["wan1", "wan2"]:
-                wan_interfaces.append(interface)
-
-        # Processar informações das interfaces WAN
-        wan_status = []
-        for wan in wan_interfaces:
-            name = wan.get("name", "").upper()
-            name_lower = wan.get("name", "").lower()
-            ip_full = wan.get("ip", "")
-            ip = _extract_interface_ip(ip_full) if ip_full else "N/A"
-            mascara = ip_full.split()[1] if len(ip_full.split()) > 1 else "N/A"
-
-            # Status físico
-            link_value = wan.get("link", None)
-            status_value = str(wan.get("status", "")).lower()
-            link_up = link_value if link_value is not None else (status_value == "up")
-            status_fisico = "UP" if link_up else "DOWN"
-
-            # Informações básicas
-            wan_info = {
-                "interface": name,
-                "ip": ip,
-                "mascara": mascara,
-                "status_fisico": status_fisico,
-                "speed": wan.get("speed", "auto"),
-                "duplex": wan.get("duplex", "N/A"),
-                "link_up": link_up
-            }
-
-            # Obtém dados do SD-WAN se disponíveis
-            if name in sdwan_members:
-                sdwan_data = sdwan_members[name]
-                wan_info["sdwan_member_id"] = sdwan_data.get("member_id", "N/A")
-                wan_info["sdwan_priority"] = sdwan_data.get("priority", 0)
-                wan_info["sla_status"] = sdwan_data.get("sla_status", "unknown")
-                wan_info["sla_data"] = sdwan_data.get("sla_data", {})
-            else:
-                wan_info["sdwan_member_id"] = "N/A"
-                wan_info["sdwan_priority"] = 0
-                wan_info["sla_status"] = "unknown"
-                wan_info["sla_data"] = {}
-
-            # ✅ Status baseado APENAS em SLA (sem teste de IP da operadora)
-            # Operadora bloqueia todos os pings, então usamos SOMENTE o status SLA
-            sla_status = wan_info.get("sla_status", "unknown")
-            
-            if sla_status == "active":
-                # Interface com SLA ativo = ONLINE
-                wan_info["status_geral"] = "online"
-                wan_info["saude"] = {
-                    "status": "healthy",
-                    "message": "Link ativo via SLA do SD-WAN"
-                }
-            elif sla_status == "inactive":
-                # Interface com SLA inativo = OFFLINE
-                wan_info["status_geral"] = "down"
-                wan_info["saude"] = {
-                    "status": "down",
-                    "message": "Link inativo via SLA do SD-WAN"
-                }
-            else:
-                # Status desconhecido
-                wan_info["status_geral"] = "unknown"
-                wan_info["saude"] = {
-                    "status": "unknown",
-                    "message": "Status SLA não disponível"
-                }
-            wan_status.append(wan_info)
-
-        # Ordenar por interface (WAN1, WAN2)
-        wan_status.sort(key=lambda x: x["interface"])
-
-        return jsonify({
-            "success": True,
-            "wan_interfaces": wan_status,
-            "total": len(wan_status),
-            "online": sum(1 for w in wan_status if w["status_geral"] == "online"),
-            "offline": sum(1 for w in wan_status if w["status_geral"] == "down"),
-            "degraded": sum(1 for w in wan_status if w["status_geral"] == "degraded"),
-            "sdwan_total_members": len(sdwan_members),
-            "timestamp": datetime.now().isoformat()
-        })
-
-    except Exception as e:
-        current_app.logger.exception("Erro ao obter status WAN")
-        return jsonify({
-            "success": False,
-            "message": f"Erro interno: {str(e)}"
-        }), 500
+    """Disable the legacy direct collector, including polling from previously open tabs."""
+    return jsonify({
+        "success": False,
+        "status": "direct_fortigate_disabled",
+        "message": "Consulta direta ao FortiGate desativada. Utilize Links de Internet via FortiManager.",
+        "replacement_url": url_for('listar_links'),
+    }), 410
 
 
 @app.route('/api/regional/<codigo_regional>/servidores/testar-todos', methods=['POST'])

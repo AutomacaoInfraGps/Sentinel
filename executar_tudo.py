@@ -3771,7 +3771,7 @@ gps_section = render_bloco_gps()
 # --- INÍCIO DA LÓGICA DE VPN ---
 try:
     # 1. Busca os dados usando seu gerenciador existente
-    dados_vpn = gerenciador_fortigate.obter_vpn_ipsec()
+    dados_vpn = gerenciador_fortigate.obter_vpn_ipsec_fortimanager()
     lista_vpns = dados_vpn.get("vpns", []) if dados_vpn and dados_vpn.get("success") else []
     lista_vpns = [
         vpn for vpn in lista_vpns
