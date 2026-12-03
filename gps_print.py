@@ -640,7 +640,7 @@ def gerar_print_gps_amigo(timeout: int = 30) -> None:
         _gerar_print_via_headless_cli()
 
 
-def _appgate_submit_login(driver, username, password) -> bool:
+def _appgate_submit_login(driver, username, password, before_submit=None) -> bool:
     from selenium.webdriver.common.by import By
     from selenium.webdriver.common.keys import Keys
 
@@ -697,6 +697,10 @@ def _appgate_submit_login(driver, username, password) -> bool:
             """,
             password_input, password,
         )
+        username_matches = username_input.get_property('value') == username
+        password_matches = password_input.get_property('value') == password
+    if before_submit is not None:
+        before_submit(username_matches, password_matches)
         username_matches = username_input.get_property('value') == username
         password_matches = password_input.get_property('value') == password
     if not username_matches or not password_matches:
@@ -781,8 +785,18 @@ def _appgate_failure_diagnostic(driver) -> str:
     return f'Etapa: {stage}. Captura de diagnostico indisponivel.'
 
 
-def gerar_print_appgate(timeout: int = 45) -> Path:
+def _appgate_pause_before_login(username_matches, password_matches):
+    print(f'Antes do envio: usuario_confere={username_matches}; senha_confere={password_matches}', flush=True)
+    print('No Edge, apague e redigite a senha manualmente. Nao clique em Login.', flush=True)
+    input('Depois volte a este terminal e pressione Enter para conferir e enviar: ')
+
+
+def gerar_print_appgate(timeout: int = 45, *, diagnostico_interativo: bool = False) -> Path:
     """Gera um print autenticado do dashboard do AppGate."""
+    import sys
+
+    if diagnostico_interativo and not sys.stdin.isatty():
+        raise RuntimeError('Diagnostico AppGate exige terminal interativo.')
     ensure_directories()
     OUTPUT_DIR_PUBLIC.mkdir(parents=True, exist_ok=True)
     APPGATE_HTML.parent.mkdir(parents=True, exist_ok=True)
@@ -804,7 +818,8 @@ def gerar_print_appgate(timeout: int = 45) -> Path:
     from selenium.webdriver.support import expected_conditions as EC
 
     opts = webdriver.EdgeOptions()
-    opts.add_argument("--headless=new")
+    if not diagnostico_interativo:
+        opts.add_argument("--headless=new")
     opts.add_argument("--disable-gpu")
     opts.add_argument("--no-first-run")
     opts.add_argument("--no-default-browser-check")
@@ -824,7 +839,10 @@ def gerar_print_appgate(timeout: int = 45) -> Path:
         try:
             if drv.find_elements(By.CSS_SELECTOR, "input[type='password']"):
                 WebDriverWait(drv, timeout).until(
-                    lambda driver: _appgate_submit_login(driver, username, password)
+                    lambda driver: _appgate_submit_login(
+                        driver, username, password,
+                        before_submit=_appgate_pause_before_login if diagnostico_interativo else None,
+                    )
                 )
             WebDriverWait(drv, timeout).until(_appgate_dashboard_ready)
         except TimeoutException as erro:

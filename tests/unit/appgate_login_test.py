@@ -3,7 +3,7 @@ from pathlib import Path
 from types import SimpleNamespace
 import unittest
 import tempfile
-from unittest.mock import Mock, call
+from unittest.mock import Mock, call, patch
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -100,6 +100,39 @@ class AppGateLoginTest(unittest.TestCase):
         self.assertIn('senha_confere=False', str(error.exception))
         self.assertNotIn('synthetic-secret', str(error.exception))
         submit.click.assert_not_called()
+
+    def test_interactive_hook_pauses_before_submission_and_rechecks_manual_edit(self):
+        driver, username, password, submit, form = self.login_form()
+        def pause(user_matches, password_matches):
+            self.assertTrue(user_matches)
+            self.assertTrue(password_matches)
+            submit.click.assert_not_called()
+            password.get_property.return_value = 'manual-value-does-not-match'
+        with self.assertRaises(RuntimeError):
+            self.helpers['_appgate_submit_login'](
+                driver, 'observer-test', 'synthetic-secret', before_submit=pause)
+        submit.click.assert_not_called()
+
+    def test_interactive_hook_accepts_corrected_value_without_another_autofill(self):
+        driver, username, password, submit, form = self.login_form(mismatch=True)
+        def pause(user_matches, password_matches):
+            self.assertTrue(user_matches)
+            self.assertFalse(password_matches)
+            submit.click.assert_not_called()
+            password.get_property.return_value = 'synthetic-secret'
+        self.assertTrue(self.helpers['_appgate_submit_login'](
+            driver, 'observer-test', 'synthetic-secret', before_submit=pause))
+        submit.click.assert_called_once_with()
+
+    def test_interactive_mode_requires_terminal_before_any_collection(self):
+        function = next(node for node in self.tree.body if isinstance(node, ast.FunctionDef)
+                        and node.name == 'gerar_print_appgate')
+        namespace = {'Path': Path}
+        exec(compile(ast.Module(body=[function], type_ignores=[]), '<collector>', 'exec'), namespace)
+        stream = Mock()
+        stream.isatty.return_value = False
+        with patch('sys.stdin', stream), self.assertRaisesRegex(RuntimeError, 'terminal interativo'):
+            namespace['gerar_print_appgate'](diagnostico_interativo=True)
 
     def test_missing_username_does_not_submit_password_alone(self):
         driver, username, password, submit, form = self.login_form()
