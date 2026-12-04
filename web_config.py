@@ -4518,8 +4518,8 @@ def _mapa_status_servidor_tempo_real(servidor, evidencia=None):
         return _mapa_status(servidor.get("status")), None, str(exc)
 
 
-def _mapa_servidor_tempo_real(servidor):
-    item = server_connectivity.project(servidor)
+def _mapa_servidor_tempo_real(servidor, codigo_regional=None):
+    item = server_connectivity.project(servidor, regional=codigo_regional)
     item.update({
         "nome": servidor.get("nome") or servidor.get("id") or "Servidor",
         "ip": servidor.get("ip") or "",
@@ -4534,7 +4534,7 @@ def _mapa_sincronizar_servidores_payload(payload):
     for regional in payload.get('regionais') or []:
         regionais[regional.get('codigo')] = regional
         atuais = regional.get('servidores') or []
-        novos = [_mapa_servidor_tempo_real(item) for item in atuais]
+        novos = [_mapa_servidor_tempo_real(item, regional.get('codigo')) for item in atuais]
         if novos != atuais:
             regional['servidores'] = novos
             mudou = True
@@ -4764,7 +4764,7 @@ def _montar_dados_mapa_monitoramento():
         regionais[codigo] = _mapa_criar_regional(codigo, info)
 
         for servidor in info.get("servidores", []) or []:
-            regionais[codigo]["servidores"].append(_mapa_servidor_tempo_real(servidor))
+            regionais[codigo]["servidores"].append(_mapa_servidor_tempo_real(servidor, codigo))
 
         regionais[codigo]["links"] = _mapa_links_regionais(info)
 
@@ -5224,7 +5224,7 @@ def _fresh_operational_records(
         return []
     records = [dict(item) for item in (group_data.get("records") or [])]
     if group == 'servidores':
-        records = [server_connectivity.project(item) for item in records]
+        records = [server_connectivity.project(item, regional=regional or item.get('regional')) for item in records]
     if has_request_context() and current_user.is_authenticated:
         records = filter_records(
             records,
@@ -5267,7 +5267,7 @@ def _reconcile_notification_servers(operational_servers):
             for field in ("status", "tempo_resposta", "erro", "ultima_verificacao"):
                 if field in canonical:
                     item[field] = canonical[field]
-        reconciled.append(server_connectivity.project(item))
+        reconciled.append(server_connectivity.project(item, regional=regional_code))
     return reconciled
 
 
@@ -5636,7 +5636,7 @@ def listar_regionais():
             regional_info = regionais_map.get(codigo_regional)
             if regional_info:
                 servidores = [
-                    _servidor_para_exibicao(servidor)
+                    _servidor_para_exibicao(servidor, codigo_regional)
                     for servidor in regional_info.get('servidores', [])
                 ]
                 links = [
@@ -5917,8 +5917,8 @@ def _obter_vpns_detalhe_regional(
     return [dict(vpn) for vpn in (agrupadas.get(codigo_regional, {}).get("tunels") or [])]
 
 
-def _servidor_para_exibicao(servidor):
-    seguro = server_connectivity.project(servidor or {})
+def _servidor_para_exibicao(servidor, codigo_regional=None):
+    seguro = server_connectivity.project(servidor or {}, regional=codigo_regional)
     seguro.pop("senha", None)
     seguro.pop("password", None)
     seguro.pop("credential_ref", None)
@@ -6003,7 +6003,7 @@ def detalhar_regional(codigo_regional):
         # O JSON define quais servidores existem. O cache apenas atualiza o
         # estado dos servidores cadastrados, sem recriar itens ja excluidos.
         for servidor in regional_info.get('servidores', []):
-            servidor_completo = _servidor_para_exibicao(servidor)
+            servidor_completo = _servidor_para_exibicao(servidor, codigo_regional)
             operacional = (
                 operacionais_por_id.get(str(servidor.get("id")))
                 or operacionais_por_ip.get(str(servidor.get("ip") or "").strip())
@@ -6013,7 +6013,7 @@ def detalhar_regional(codigo_regional):
                     if campo in operacional:
                         servidor_completo[campo] = operacional[campo]
 
-            servidor_completo = server_connectivity.project(servidor_completo)
+            servidor_completo = server_connectivity.project(servidor_completo, regional=codigo_regional)
 
             # garante campos pra não quebrar o template
             servidor_completo.setdefault("status", "unknown")
@@ -11825,7 +11825,7 @@ def editar_servidor_regional(codigo_regional, id_servidor):
             flash('Servidor não encontrado', 'error')
             return redirect(url_for('detalhar_regional', codigo_regional=codigo_regional))
 
-        servidor_exibicao = _servidor_para_exibicao(servidor)
+        servidor_exibicao = _servidor_para_exibicao(servidor, codigo_regional)
 
         return render_template(
             'servidor_regional_form.html',
@@ -11933,7 +11933,7 @@ def api_testar_servidor_regional(codigo_regional, id_servidor):
             return jsonify({"success": False, "message": "Servidor sem IP cadastrado"}), 400
 
         server_connectivity.collect(ip)
-        servidor = server_connectivity.project(servidor)
+        servidor = server_connectivity.project(servidor, regional=codigo_regional)
         novo_status = servidor.get('status') or 'unknown'
         timestamp = servidor.get('ultima_verificacao')
 
@@ -12997,7 +12997,7 @@ def api_testar_todos_servidores(codigo_regional):
                 continue
 
             pendente.result()
-            observado = server_connectivity.project(servidor)
+            observado = server_connectivity.project(servidor, regional=codigo_regional)
             for campo in server_connectivity.FIELDS:
                 if campo in observado:
                     resultado[campo] = observado[campo]

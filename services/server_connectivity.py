@@ -12,6 +12,7 @@ from time import monotonic
 
 from core.secret_store import _InterprocessFileLock
 from services.server_connectivity_signal import request_sync
+from services import server_connectivity_reader
 
 
 ROOT = Path(__file__).resolve().parents[1] / 'output' / 'server_connectivity'
@@ -177,10 +178,45 @@ def poll_catalog(catalog_path):
         return status
 
 
-def project(server):
+def _prefer_newer_observation(local, database):
+    if database is None:
+        return local
+    if local is None:
+        return database
+    try:
+        database_attempt = datetime.fromisoformat(database['tentativa_em'])
+        local_attempt = datetime.fromisoformat(local['tentativa_em'])
+        if database_attempt < local_attempt:
+            return local
+        if database_attempt == local_attempt:
+            evidence_fields = ('status', 'tempo_resposta', 'coleta_status_confirmada',
+                               'coleta_status_origem', 'erro_coleta_codigo')
+            if any(database.get(field) != local.get(field) for field in evidence_fields):
+                return local
+            for field in ('ultima_verificacao', 'coletado_em'):
+                before, after = local.get(field), database.get(field)
+                if bool(before) != bool(after) or (before and datetime.fromisoformat(before) != datetime.fromisoformat(after)):
+                    return local
+            return database
+        local_confirmed = local.get('ultima_verificacao')
+        database_confirmed = database.get('ultima_verificacao')
+        if local_confirmed:
+            if not database_confirmed or datetime.fromisoformat(database_confirmed) < datetime.fromisoformat(local_confirmed):
+                return local
+            if (datetime.fromisoformat(database_confirmed) == datetime.fromisoformat(local_confirmed)
+                    and (database.get('status'), database.get('tempo_resposta')) !=
+                    (local.get('status'), local.get('tempo_resposta'))):
+                return local
+        return database
+    except (TypeError, ValueError, KeyError):
+        return local
+
+
+def project(server, *, regional=None):
     """Overlay observations, preserving identity, maintenance and legacy fallback."""
     item = dict(server)
-    observation = read_observation(item.get('ip'))
+    observation = _prefer_newer_observation(
+        read_observation(item.get('ip')), server_connectivity_reader.lookup(item, regional))
     if not observation:
         return item
     previous = item.get('ultima_verificacao')

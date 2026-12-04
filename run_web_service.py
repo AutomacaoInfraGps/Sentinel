@@ -118,6 +118,12 @@ def main():
             app.logger.warning('Nao foi possivel iniciar o espelhamento opcional de conectividade dos servidores.')
 
         try:
+            from services.server_connectivity_reader import start_reader
+            start_reader(app.logger)
+        except Exception:
+            app.logger.warning('Nao foi possivel iniciar a leitura opcional de conectividade dos servidores.')
+
+        try:
             import gerenciador_atualizacoes
             threading.Thread(target=gerenciador_atualizacoes.start_update_threads, daemon=True).start()
         except Exception as exc:

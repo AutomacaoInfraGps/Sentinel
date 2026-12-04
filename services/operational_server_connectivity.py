@@ -16,6 +16,7 @@ from scripts.database.import_firewall_cache import ImportErrorSafe
 from scripts.database.sync_server_connectivity import write_catalog
 from services.operational_postgres import PROJECT_ROOT, _safe_warning, connect_collector, shadow_enabled
 from services.server_connectivity_signal import WAKE_EVENT, read_request_token
+from services.server_connectivity_reader import request_refresh
 
 CONFIG_PATH = PROJECT_ROOT / 'instance/operational-postgres-server-connectivity-shadow.json'
 PUBLICATION_PATH = PROJECT_ROOT / 'output/server_connectivity_postgres_sync_status.json'
@@ -95,6 +96,7 @@ def poll_server_connectivity(logger):
                 if not automatic_enabled():
                     raise ImportErrorSafe('Espelhamento de conectividade desabilitado antes de confirmar transacao.')
             save_status(catalog, mode, request_token=request_token)
+            request_refresh()
         return True
     except Exception as exc:
         _safe_warning(logger, 'falha_sincronizacao_conectividade_servidores', exc)

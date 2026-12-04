@@ -17,7 +17,7 @@ def build_inventory(catalog, allowed, project):
             if not isinstance(server, dict):
                 continue
             # Strip unknown fields before and after overlay: never expose credentials.
-            safe = project({field: server[field] for field in FIELDS if field in server})
+            safe = project({**{field: server[field] for field in FIELDS if field in server}, 'regional': code})
             row = {field: safe[field] for field in FIELDS if field in safe}
             row['regional'] = code
             row['regional_nome'] = regional.get('nome') or code

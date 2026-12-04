@@ -100,10 +100,13 @@ def main(argv=None):
         with connect_collector(read_only=True) as connection:
             progress.phase = 'conferencia_somente_leitura'
             report = inspect(connection, catalog)
+        from services.server_connectivity_reader import enabled as reader_enabled
         print(json.dumps({
             'modo': 'auditoria_cache_e_postgresql_somente_leitura',
             'auditado_em_utc': datetime.now(timezone.utc).isoformat(), **report,
-            'origem_atual_das_telas_alterada': False, 'leitura_postgresql_habilitada_nas_telas': False,
+            'origem_atual_das_telas_alterada': False,
+            'leitura_postgresql_habilitada_nas_telas': reader_enabled(),
+            'fonte_efetiva_por_tela_auditada': False,
             'coletor_executado': False, 'hardware_consultado': False,
             'postgresql_acessado': True, 'arquivos_modificados': False,
             'identidades_ips_e_credenciais_exportados': False,
