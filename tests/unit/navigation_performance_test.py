@@ -9,7 +9,7 @@ from unittest.mock import Mock, patch
 
 from flask import Flask
 import services
-from services.request_timing import configure_request_timing, notification_timing
+from services.request_timing import configure_request_timing, notification_timing, timed_stage
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -25,6 +25,29 @@ def load_functions(names, namespace):
 
 
 class NotificationNavigationPerformanceTest(unittest.TestCase):
+    def test_map_catalog_loop_reloads_once_and_projects_same_servers_and_links(self):
+        catalog = {f'REG_{i}': {'servidores': [{'id': str(i)}], 'links': [{'nome': 'WAN'}]}
+                   for i in range(51)}
+        manager = SimpleNamespace(recarregar_regionais=Mock(return_value={'regionais': catalog}))
+        tree = ast.parse((ROOT / 'web_config.py').read_text(encoding='utf-8-sig'))
+        node = next(node for node in tree.body if isinstance(node, ast.FunctionDef)
+                    and node.name == '_montar_dados_mapa_monitoramento')
+        node.decorator_list = []
+        # Isola o primeiro lote, sem executar as demais fontes do mapa.
+        loop_index = next(i for i, item in enumerate(node.body) if isinstance(item, ast.For))
+        node.body = node.body[:loop_index + 1] + [ast.Return(value=ast.Name(id='regionais', ctx=ast.Load()))]
+        ast.fix_missing_locations(node)
+        namespace = {
+            'gerenciador_regionais': manager, '_MAPA_DEVICE_GROUPS': (),
+            '_mapa_criar_regional': lambda code, info: {'servidores': []},
+            '_mapa_servidor_tempo_real': lambda item, code: dict(item),
+            '_mapa_links_regionais': lambda info: info['links'],
+        }
+        exec(compile(ast.Module(body=[node], type_ignores=[]), 'web_config.py', 'exec'), namespace)
+        result = namespace['_montar_dados_mapa_monitoramento']()
+        self.assertEqual(result, catalog)
+        manager.recarregar_regionais.assert_called_once_with()
+
     def test_76_servers_reload_catalog_once_without_changing_projection(self):
         servers = [{'id': str(i), 'ip': f'10.0.0.{i}', 'regional': f'REG_{i % 31}',
                     'status': 'offline', 'ultima_verificacao': '2026-12-04T11:00:00+00:00'}
@@ -107,6 +130,35 @@ class RequestTimingTest(unittest.TestCase):
     def test_no_request_context_is_safe(self):
         with notification_timing():
             pass
+
+    def test_named_stages_accumulate_without_leaking_between_requests(self):
+        @timed_stage('service_auth')
+        def authenticate():
+            return 'authorized'
+
+        @self.app.get('/stages')
+        def stages():
+            self.assertEqual(authenticate(), 'authorized')
+            authenticate()
+            return 'ok'
+
+        with patch('services.request_timing.monotonic', side_effect=[0, .1, .3, .4, .7, 1.2]):
+            with self.assertLogs(self.app.logger, level='WARNING') as logs:
+                response = self.app.test_client().get('/stages')
+        self.assertIn('service_auth;dur=500.0', response.headers['Server-Timing'])
+        self.assertIn('service_auth_ms=500.0', logs.output[0])
+        response = self.app.test_client().get('/page/test')
+        self.assertNotIn('service_auth', response.headers['Server-Timing'])
+
+    def test_stage_preserves_return_value_and_exceptions_without_context(self):
+        @timed_stage('test')
+        def identity(value):
+            if value is None:
+                raise ValueError('expected')
+            return value
+        self.assertEqual(identity('ok'), 'ok')
+        with self.assertRaises(ValueError):
+            identity(None)
 
 
 if __name__ == '__main__':

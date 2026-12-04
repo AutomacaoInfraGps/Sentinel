@@ -1,9 +1,28 @@
 """Tempos agregados de resposta, sem URL, parametros ou identidade do usuario."""
 
 from contextlib import contextmanager
+from functools import wraps
 from time import monotonic
 
 from flask import g, has_request_context, request
+
+
+def timed_stage(name):
+    """Mede etapas nomeadas pelo codigo; nao usa dados da requisicao."""
+    def decorate(function):
+        @wraps(function)
+        def measured(*args, **kwargs):
+            started = monotonic()
+            try:
+                return function(*args, **kwargs)
+            finally:
+                if has_request_context():
+                    stages = getattr(g, 'response_stage_ms', None)
+                    if stages is None:
+                        stages = g.response_stage_ms = {}
+                    stages[name] = stages.get(name, 0) + (monotonic() - started) * 1000
+        return measured
+    return decorate
 
 
 @contextmanager
@@ -31,10 +50,14 @@ def configure_request_timing(app):
         metrics = [f'app;dur={duration:.1f}']
         if notifications is not None:
             metrics.append(f'notifications;dur={notifications:.1f}')
+        stages = getattr(g, 'response_stage_ms', {})
+        for name, elapsed in sorted(stages.items()):
+            metrics.append(f'{name};dur={elapsed:.1f}')
         response.headers.add('Server-Timing', ', '.join(metrics))
         if duration >= 1000:
             app.logger.warning(
-                '[performance] endpoint=%s app_ms=%.1f notifications_ms=%.1f',
+                '[performance] endpoint=%s app_ms=%.1f notifications_ms=%.1f stages=%s',
                 request.endpoint or 'unknown', duration, notifications or 0,
+                ' '.join(f'{name}_ms={elapsed:.1f}' for name, elapsed in sorted(stages.items())) or 'none',
             )
         return response

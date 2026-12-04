@@ -65,7 +65,7 @@ from regional_access import (
     update_group_mapping,
 )
 from security_hardening import configure_security
-from services.request_timing import configure_request_timing, notification_timing
+from services.request_timing import configure_request_timing, notification_timing, timed_stage
 from fluxo_neural import (
     build_neural_export_rows,
     build_neural_flow_payload,
@@ -233,6 +233,7 @@ def method_not_allowed(error):
     ), 405
 
 @login_manager.user_loader
+@timed_stage('user_session')
 def load_user(user_id):
     """Carrega usuário para Flask-Login"""
     user = get_user(user_id)
@@ -258,6 +259,7 @@ gerenciador_fortigate = GerenciadorFortigate()
 gerenciador_contatos_email = GerenciadorContatosEmail()
 
 
+@timed_stage('scope_catalog')
 def _available_regional_codes():
     return gerenciador_regionais.listar_regionais()
 
@@ -307,6 +309,7 @@ def _forbidden_response(message="Você não possui permissão para esta operaç�
 
 
 @app.before_request
+@timed_stage('regional_access')
 def enforce_regional_scope():
     """Impede acesso direto a rotas regionais fora do escopo do usuário."""
     if not current_user.is_authenticated or not request.view_args:
@@ -430,6 +433,7 @@ _OPERATOR_ONLY_ENDPOINTS = {
 
 
 @app.before_request
+@timed_stage('operation_access')
 def enforce_operation_permissions():
     if not current_user.is_authenticated or not request.endpoint:
         return None
@@ -4134,6 +4138,7 @@ def _mapa_links_regionais(info):
     return links
 
 
+@timed_stage('map_links')
 def _mapa_sincronizar_links_payload(payload):
     """Reconcile only links; do not freshen unrelated cached measurements."""
     cadastro = gerenciador_regionais.recarregar_regionais().get("regionais") or {}
@@ -4151,6 +4156,7 @@ def _mapa_sincronizar_links_payload(payload):
     return payload
 
 
+@timed_stage('map_cache')
 def _mapa_carregar_cache(*, sincronizar=True):
     try:
         if not _MAPA_CACHE_FILE.exists():
@@ -4533,6 +4539,7 @@ def _mapa_servidor_tempo_real(servidor, codigo_regional=None):
     return item
 
 
+@timed_stage('map_servers')
 def _mapa_sincronizar_servidores_payload(payload):
     regionais = {}
     mudou = False
@@ -4729,6 +4736,7 @@ def _mapa_aplicar_manutencoes_regionais(regionais, manutencoes):
     )
 
 
+@timed_stage('map_maintenance')
 def _mapa_sincronizar_manutencoes_payload(payload, cache_seconds=60):
     """Atualiza a camada de manutencao sem reconstruir o inventario do mapa."""
     if not isinstance(payload, dict):
@@ -4760,12 +4768,13 @@ def _mapa_sincronizar_manutencoes_payload(payload, cache_seconds=60):
     return payload
 
 
+@timed_stage('map_build')
 def _montar_dados_mapa_monitoramento():
-    gerenciador_regionais.recarregar_regionais()
+    cadastro = gerenciador_regionais.recarregar_regionais().get('regionais') or {}
     regionais = {}
     unmapped = {grupo: [] for grupo in _MAPA_DEVICE_GROUPS}
-    for codigo in gerenciador_regionais.listar_regionais():
-        info = gerenciador_regionais.obter_regional(codigo) or {}
+    for codigo, info in cadastro.items():
+        info = info or {}
         regionais[codigo] = _mapa_criar_regional(codigo, info)
 
         for servidor in info.get("servidores", []) or []:

@@ -181,6 +181,8 @@ class ConnectivityTests(unittest.TestCase):
         tree = ast.parse((root / 'web_config.py').read_text(encoding='utf-8-sig'))
         names = {'_mapa_sincronizar_servidores_payload', '_mapa_servidor_tempo_real'}
         nodes = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name in names]
+        for node in nodes:
+            node.decorator_list = []
         namespace = {'server_connectivity': service, '_mapa_recalcular_regionais': lambda regions: {'updated': True}}
         exec(compile(ast.Module(body=nodes, type_ignores=[]), 'isolated-map', 'exec'), namespace)
         service.collect('192.0.2.1')
