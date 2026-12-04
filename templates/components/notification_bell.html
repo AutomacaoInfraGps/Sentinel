@@ -1,9 +1,14 @@
+{% set initial = initial_notifications() if initial_notifications is defined else none %}
+{% set alerts = initial.notifications if initial else [] %}
+{% set unread = initial.unread_count if initial else 0 %}
+{% set updating = initial and (not initial.snapshot_fresh or initial.refreshing) %}
 <div class="notification-widget" id="notificationWidget" data-list-url="{{ url_for('api_notifications') }}" data-seen-url="{{ url_for('api_notifications_seen') }}" data-clear-url="{{ url_for('api_notifications_clear') }}">
+    <script type="application/json" id="notificationInitialState">{{ initial | tojson }}</script>
     <section class="notification-panel" id="notificationPanel" aria-labelledby="notificationTitle" hidden>
         <header class="notification-header">
             <div>
                 <strong id="notificationTitle">Notificações</strong>
-                <span id="notificationSummary">Carregando alertas...</span>
+                <span id="notificationSummary">{% if updating %}Atualizando o estado operacional...{% elif initial %}{{ alerts | length }} alerta{{ 's' if alerts | length != 1 else '' }} ativo{{ 's' if alerts | length != 1 else '' }}{% else %}Carregando alertas...{% endif %}</span>
             </div>
             <div class="notification-header-actions">
                 <button type="button" class="notification-header-button" id="notificationClear" aria-label="Limpar notificações" title="Limpar notificações">
@@ -14,15 +19,27 @@
                 </button>
             </div>
         </header>
-        <div class="notification-list" id="notificationList" role="feed" aria-live="polite"></div>
-        <div class="notification-empty" id="notificationEmpty" hidden>
+        <div class="notification-list" id="notificationList" role="feed" aria-live="polite"{% if not alerts %} hidden{% endif %}>
+            {% for notification in alerts %}
+            <a class="notification-item {{ notification.severity or 'important' }}{{ '' if notification.read else ' is-unread' }}" href="{{ notification.url or '#' }}">
+                <span class="notification-item-icon"><i class="bi {{ notification.icon or 'bi-exclamation-triangle' }}" aria-hidden="true"></i></span>
+                <span class="notification-item-copy">
+                    <strong>{{ notification.title }}</strong>
+                    <p>{{ notification.message }}</p>
+                    <small>{{ notification.regional or 'Sem regional' }}</small>
+                </span>
+                <span class="notification-unread-dot"{% if notification.read %} hidden{% endif %}></span>
+            </a>
+            {% endfor %}
+        </div>
+        <div class="notification-empty" id="notificationEmpty"{% if not initial or alerts %} hidden{% endif %}>
             <i class="bi bi-check-circle" aria-hidden="true"></i>
-            <strong id="notificationEmptyTitle">Tudo tranquilo por aqui</strong>
-            <span id="notificationEmptyText">Nenhum alerta crítico ou importante no snapshot atual.</span>
+            <strong id="notificationEmptyTitle">{{ 'Dados operacionais desatualizados' if updating else 'Tudo tranquilo por aqui' }}</strong>
+            <span id="notificationEmptyText">{{ 'Uma atualização foi iniciada. Os alertas aparecerão após a nova coleta.' if updating else 'Nenhum alerta crítico ou importante no snapshot atual.' }}</span>
         </div>
     </section>
     <button type="button" class="notification-launcher" id="notificationLauncher" aria-controls="notificationPanel" aria-expanded="false" aria-label="Abrir notificações" title="Notificações">
         <i class="bi bi-bell-fill" aria-hidden="true"></i>
-        <span class="notification-count" id="notificationCount" hidden></span>
+        <span class="notification-count" id="notificationCount"{% if not unread %} hidden{% endif %}>{{ '99+' if unread > 99 else unread }}</span>
     </button>
 </div>

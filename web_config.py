@@ -5271,10 +5271,8 @@ def _reconcile_notification_servers(operational_servers):
     return reconciled
 
 
-@app.route('/api/notifications')
-@login_required
-def api_notifications():
-    """Alertas do snapshot operacional, mantendo a coleta do mapa atualizada."""
+def _notification_payload():
+    """Projeta os alertas ja coletados, com escopo e leitura do usuario atual."""
     state = load_operational_state()
     groups = state.get("groups") or {}
     notification_groups = {"links", "vpns", "aps", "switches", "firewalls", "servidores", "admins"}
@@ -5287,16 +5285,18 @@ def api_notifications():
             continue
         else:
             stale_groups.append(group)
+    user_groups = _current_user_groups()
+    available_regionals = _available_regional_codes()
     for group in notification_groups:
         records_by_group[group] = filter_records(
             records_by_group.get(group) or [],
-            _current_user_groups(),
-            available_regionals=_available_regional_codes(),
+            user_groups,
+            available_regionals=available_regionals,
         )
     records_by_group["servidores"] = _reconcile_notification_servers(
         records_by_group.get("servidores") or []
     )
-    can_operate = can_operate_sentinel(_current_user_groups())
+    can_operate = can_operate_sentinel(user_groups)
     if can_operate:
         central_admins = _notification_central_admin_baseline_records()
         central_names = {
@@ -5339,7 +5339,7 @@ def api_notifications():
     _cached_map, cache_age = _mapa_carregar_cache()
     refresh_in_progress = _mapa_refresh_esta_em_andamento()
     notifications, unread_count = decorate_with_read_state(current_user.get_id(), notifications)
-    return jsonify({
+    return {
         "success": True,
         "notifications": notifications,
         "unread_count": unread_count,
@@ -5348,7 +5348,27 @@ def api_notifications():
         "stale_groups": sorted(stale_groups),
         "refreshing": refresh_in_progress,
         "cache_age_seconds": int(cache_age) if cache_age is not None else None,
-    })
+    }
+
+
+@app.context_processor
+def inject_initial_notifications():
+    def initial_notifications():
+        if not current_user.is_authenticated:
+            return None
+        try:
+            return _notification_payload()
+        except Exception:
+            current_app.logger.exception("Falha ao preparar alertas iniciais; consulta assincrona preservada")
+            return None
+
+    return {"initial_notifications": initial_notifications}
+
+
+@app.route('/api/notifications')
+@login_required
+def api_notifications():
+    return jsonify(_notification_payload())
 
 
 @app.route('/api/notifications/seen', methods=['POST'])

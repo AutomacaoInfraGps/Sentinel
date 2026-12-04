@@ -184,5 +184,23 @@
     });
     window.addEventListener('online', load);
 
-    load();
+    let initialized = false;
+    try {
+        const initial = JSON.parse(document.getElementById('notificationInitialState')?.textContent || 'null');
+        if (initial?.success === true && Array.isArray(initial.notifications)) {
+            notifications = initial.notifications;
+            snapshotFresh = initial.snapshot_fresh !== false;
+            refreshInProgress = initial.refreshing === true;
+            setCount(initial.unread_count);
+            render();
+            initialized = true;
+        }
+    } catch (error) {
+        // Older pages or an unavailable initial snapshot still use the API.
+    }
+    if (initialized) {
+        scheduleLoad(refreshInProgress ? ACTIVE_REFRESH_MS : NORMAL_REFRESH_MS);
+    } else {
+        load();
+    }
 })();

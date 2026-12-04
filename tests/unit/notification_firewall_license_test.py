@@ -145,17 +145,21 @@ class FirewallLicenseNotificationTest(unittest.TestCase):
             '_mapa_carregar_cache': lambda: ({}, 0),
             '_mapa_refresh_esta_em_andamento': lambda: False,
             'decorate_with_read_state': lambda user, records: (records, len(records)),
-            'current_user': SimpleNamespace(get_id=lambda: 'user'), 'ENV_CONFIG': {},
+            'current_user': SimpleNamespace(get_id=lambda: 'user', is_authenticated=True), 'ENV_CONFIG': {},
             'current_app': app, 'jsonify': lambda value: value,
         }
         tree = ast.parse((ROOT / 'web_config.py').read_text(encoding='utf-8-sig'))
-        node = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == 'api_notifications')
-        node.decorator_list = []
-        exec(compile(ast.Module(body=[node], type_ignores=[]), 'web_config.py', 'exec'), namespace)
+        nodes = [node for node in tree.body if isinstance(node, ast.FunctionDef)
+                 and node.name in {'api_notifications', '_notification_payload', 'inject_initial_notifications'}]
+        for node in nodes:
+            node.decorator_list = []
+        exec(compile(ast.Module(body=nodes, type_ignores=[]), 'web_config.py', 'exec'), namespace)
         result = namespace['api_notifications']()
         self.assertEqual(len(result['notifications']), 1)
         self.assertEqual(result['notifications'][0]['regional'], 'REG_NUTRICAR')
         self.assertNotIn('FGT_POA', str(result))
+        initial = namespace['inject_initial_notifications']()['initial_notifications']()
+        self.assertEqual(initial, result)
 
 
 if __name__ == '__main__':
