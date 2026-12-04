@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import unittest
 
 from flask import Flask
+from services.request_timing import notification_timing
 
 from notification_center import (
     build_notifications, decorate_with_read_state, dismiss_notifications,
@@ -142,11 +143,12 @@ class FirewallLicenseNotificationTest(unittest.TestCase):
             'sort_notifications': sort_notifications,
             'load_alertad_notifications': lambda *args, **kwargs: [],
             'load_access_review_notifications': lambda *args, **kwargs: [],
-            '_mapa_carregar_cache': lambda: ({}, 0),
+            '_mapa_carregar_cache': lambda **kwargs: ({}, 0),
             '_mapa_refresh_esta_em_andamento': lambda: False,
             'decorate_with_read_state': lambda user, records: (records, len(records)),
             'current_user': SimpleNamespace(get_id=lambda: 'user', is_authenticated=True), 'ENV_CONFIG': {},
             'current_app': app, 'jsonify': lambda value: value,
+            'notification_timing': notification_timing,
         }
         tree = ast.parse((ROOT / 'web_config.py').read_text(encoding='utf-8-sig'))
         nodes = [node for node in tree.body if isinstance(node, ast.FunctionDef)

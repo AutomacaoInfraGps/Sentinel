@@ -65,6 +65,7 @@ from regional_access import (
     update_group_mapping,
 )
 from security_hardening import configure_security
+from services.request_timing import configure_request_timing, notification_timing
 from fluxo_neural import (
     build_neural_export_rows,
     build_neural_flow_payload,
@@ -178,6 +179,9 @@ app.config["SOFIA_CREATOR_USERS"] = (
 @app.context_processor
 def inject_sofia_feature_flag():
     return {"sofia_enabled": app.config.get("SOFIA_ENABLED", False)}
+
+
+configure_request_timing(app)
 
 BRANDING_ASSETS_DIR = base_dir / "scripts" / ".image"
 BRANDING_ASSET_FILES = {
@@ -4147,14 +4151,15 @@ def _mapa_sincronizar_links_payload(payload):
     return payload
 
 
-def _mapa_carregar_cache():
+def _mapa_carregar_cache(*, sincronizar=True):
     try:
         if not _MAPA_CACHE_FILE.exists():
             return None, None
 
         dados = json.loads(_MAPA_CACHE_FILE.read_text(encoding="utf-8"))
-        _mapa_sincronizar_links_payload(dados)
-        _mapa_sincronizar_servidores_payload(dados)
+        if sincronizar:
+            _mapa_sincronizar_links_payload(dados)
+            _mapa_sincronizar_servidores_payload(dados)
         atualizado_em = dados.get("cache_atualizado_em") or dados.get("fontes", {}).get("atualizado_em")
         idade = None
         if atualizado_em:
@@ -5247,11 +5252,15 @@ def _fresh_operational_records(
 def _reconcile_notification_servers(operational_servers):
     from services import server_connectivity
 
+    if not operational_servers:
+        return []
+    # Um snapshot por lote evita reabrir o cadastro e o cofre por servidor.
+    regionais = gerenciador_regionais.recarregar_regionais().get("regionais") or {}
     reconciled = []
     for operational in operational_servers or []:
         item = dict(operational)
         regional_code = str(item.get("regional") or "").strip()
-        regional = gerenciador_regionais.obter_regional(regional_code) or {}
+        regional = regionais.get(regional_code) or {}
         canonical = next((
             server
             for server in regional.get("servidores", []) or []
@@ -5336,7 +5345,7 @@ def _notification_payload():
         )
     )
     notifications = sort_notifications(notifications)
-    _cached_map, cache_age = _mapa_carregar_cache()
+    _cached_map, cache_age = _mapa_carregar_cache(sincronizar=False)
     refresh_in_progress = _mapa_refresh_esta_em_andamento()
     notifications, unread_count = decorate_with_read_state(current_user.get_id(), notifications)
     return {
@@ -5357,7 +5366,8 @@ def inject_initial_notifications():
         if not current_user.is_authenticated:
             return None
         try:
-            return _notification_payload()
+            with notification_timing():
+                return _notification_payload()
         except Exception:
             current_app.logger.exception("Falha ao preparar alertas iniciais; consulta assincrona preservada")
             return None
@@ -5368,7 +5378,8 @@ def inject_initial_notifications():
 @app.route('/api/notifications')
 @login_required
 def api_notifications():
-    return jsonify(_notification_payload())
+    with notification_timing():
+        return jsonify(_notification_payload())
 
 
 @app.route('/api/notifications/seen', methods=['POST'])

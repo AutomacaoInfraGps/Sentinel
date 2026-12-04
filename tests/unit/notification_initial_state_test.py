@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import Mock
 
 from flask import Flask, render_template
+from services.request_timing import notification_timing
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -24,6 +25,7 @@ class NotificationInitialStateTest(unittest.TestCase):
         self.builder = Mock(return_value=self.payload)
         self.user = SimpleNamespace(is_authenticated=True)
         namespace = {'current_user': self.user, '_notification_payload': self.builder,
+                     'notification_timing': notification_timing,
                      'current_app': SimpleNamespace(logger=Mock())}
         tree = ast.parse((ROOT / 'web_config.py').read_text(encoding='utf-8-sig'))
         node = next(node for node in tree.body if isinstance(node, ast.FunctionDef)
