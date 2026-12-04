@@ -40,7 +40,7 @@ from core.environment_loader import (
     save_environment_file,
 )
 from core.secret_store import JsonSecretStore, SecretStoreError
-from flask import Flask, render_template, jsonify, request, redirect, url_for, current_app, make_response, send_file, send_from_directory, session, flash, has_app_context, has_request_context, Response
+from flask import Flask, render_template, jsonify, request, redirect, url_for, current_app, make_response, send_file, send_from_directory, session, flash, has_app_context, has_request_context, Response, g
 from services.firewall_licenses import license_alert_flags
 from flask_login import LoginManager, login_required, current_user
 from regional_access import (
@@ -259,9 +259,20 @@ gerenciador_fortigate = GerenciadorFortigate()
 gerenciador_contatos_email = GerenciadorContatosEmail()
 
 
+def _display_regional_catalog():
+    # Reutilizacao limitada a uma leitura HTTP; nunca entre usuarios/requisicoes.
+    reuse = has_request_context() and request.method in {'GET', 'HEAD'}
+    if reuse and hasattr(g, 'display_regional_catalog'):
+        return g.display_regional_catalog
+    catalog = gerenciador_regionais.recarregar_regionais().get('regionais') or {}
+    if reuse:
+        g.display_regional_catalog = catalog
+    return catalog
+
+
 @timed_stage('scope_catalog')
 def _available_regional_codes():
-    return gerenciador_regionais.listar_regionais()
+    return list(_display_regional_catalog())
 
 
 def _current_user_groups():
@@ -4141,7 +4152,7 @@ def _mapa_links_regionais(info):
 @timed_stage('map_links')
 def _mapa_sincronizar_links_payload(payload):
     """Reconcile only links; do not freshen unrelated cached measurements."""
-    cadastro = gerenciador_regionais.recarregar_regionais().get("regionais") or {}
+    cadastro = _display_regional_catalog()
     regionais = {item["codigo"]: item for item in payload.get("regionais") or []}
     mudou = False
     for codigo, regional in regionais.items():
@@ -4770,7 +4781,7 @@ def _mapa_sincronizar_manutencoes_payload(payload, cache_seconds=60):
 
 @timed_stage('map_build')
 def _montar_dados_mapa_monitoramento():
-    cadastro = gerenciador_regionais.recarregar_regionais().get('regionais') or {}
+    cadastro = _display_regional_catalog()
     regionais = {}
     unmapped = {grupo: [] for grupo in _MAPA_DEVICE_GROUPS}
     for codigo, info in cadastro.items():
@@ -5264,7 +5275,7 @@ def _reconcile_notification_servers(operational_servers):
     if not operational_servers:
         return []
     # Um snapshot por lote evita reabrir o cadastro e o cofre por servidor.
-    regionais = gerenciador_regionais.recarregar_regionais().get("regionais") or {}
+    regionais = _display_regional_catalog()
     reconciled = []
     for operational in operational_servers or []:
         item = dict(operational)
@@ -5285,7 +5296,7 @@ def _reconcile_notification_servers(operational_servers):
             for field in ("status", "tempo_resposta", "erro", "ultima_verificacao"):
                 if field in canonical:
                     item[field] = canonical[field]
-        reconciled.append(server_connectivity.project(item, regional=regional_code))
+        reconciled.append(server_connectivity.project(item, regional=regional_code, audit_surface='notificacoes'))
     return reconciled
 
 

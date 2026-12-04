@@ -92,6 +92,7 @@ def fetch_rows():
 
 
 def _publish_status(mode, count):
+    from services.server_connectivity_read_audit import snapshot as read_audit_snapshot
     STATUS_PATH.parent.mkdir(parents=True, exist_ok=True)
     fd, temporary = tempfile.mkstemp(dir=str(STATUS_PATH.parent), prefix='.connectivity-read-', suffix='.tmp')
     try:
@@ -99,7 +100,8 @@ def _publish_status(mode, count):
             json.dump({'modo': mode, 'servidores': count,
                        'leitura_postgresql_habilitada': enabled(),
                        'consultado_em_utc': datetime.now(timezone.utc).isoformat(),
-                       'fallback_local_preservado': True}, stream)
+                       'fallback_local_preservado': True,
+                       'leituras_observadas': read_audit_snapshot()}, stream)
         os.replace(temporary, STATUS_PATH)
     finally:
         try:

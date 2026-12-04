@@ -13,6 +13,7 @@ from time import monotonic
 from core.secret_store import _InterprocessFileLock
 from services.server_connectivity_signal import request_sync
 from services import server_connectivity_reader
+from services import server_connectivity_read_audit
 
 
 ROOT = Path(__file__).resolve().parents[1] / 'output' / 'server_connectivity'
@@ -212,12 +213,14 @@ def _prefer_newer_observation(local, database):
         return local
 
 
-def project(server, *, regional=None):
+def project(server, *, regional=None, audit_surface=None):
     """Overlay observations, preserving identity, maintenance and legacy fallback."""
     item = dict(server)
-    observation = _prefer_newer_observation(
-        read_observation(item.get('ip')), server_connectivity_reader.lookup(item, regional))
+    local = read_observation(item.get('ip'))
+    database = server_connectivity_reader.lookup(item, regional)
+    observation = _prefer_newer_observation(local, database)
     if not observation:
+        server_connectivity_read_audit.record('cadastro', surface=audit_surface)
         return item
     previous = item.get('ultima_verificacao')
     observed = observation.get('ultima_verificacao')
@@ -228,8 +231,10 @@ def project(server, *, regional=None):
             if before.tzinfo is None:
                 before = before.astimezone()
             if before > after:
+                server_connectivity_read_audit.record('cadastro', surface=audit_surface)
                 return item
         except (TypeError, ValueError):
+            server_connectivity_read_audit.record('cadastro', surface=audit_surface)
             return item
     protected = item.get('ativo') is False or item.get('em_manutencao') is True or str(item.get('status')).lower() in {
         'maintenance', 'inativo', 'inactive', 'disabled',
@@ -245,6 +250,9 @@ def project(server, *, regional=None):
         observation.get('coleta_status_confirmada') is not True or not observed or
         (datetime.now(timezone.utc) - datetime.fromisoformat(observed)).total_seconds() > 300
     )
+    server_connectivity_read_audit.record(
+        'postgresql' if observation is database else 'cache_local',
+        surface=audit_surface, status_preserved=protected)
     return item
 
 

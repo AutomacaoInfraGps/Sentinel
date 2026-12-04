@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
-from flask import Flask
+from flask import Flask, g, has_request_context, request
 import services
 from services.request_timing import configure_request_timing, notification_timing, timed_stage
 
@@ -39,6 +39,7 @@ class NotificationNavigationPerformanceTest(unittest.TestCase):
         ast.fix_missing_locations(node)
         namespace = {
             'gerenciador_regionais': manager, '_MAPA_DEVICE_GROUPS': (),
+            '_display_regional_catalog': lambda: manager.recarregar_regionais()['regionais'],
             '_mapa_criar_regional': lambda code, info: {'servidores': []},
             '_mapa_servidor_tempo_real': lambda item, code: dict(item),
             '_mapa_links_regionais': lambda info: info['links'],
@@ -60,7 +61,8 @@ class NotificationNavigationPerformanceTest(unittest.TestCase):
         projection = Mock(side_effect=lambda item, **kwargs: dict(item))
         namespace = load_functions(
             {'_reconcile_notification_servers', '_operational_record_is_newer', '_parse_operational_datetime'},
-            {'gerenciador_regionais': manager, 'datetime': datetime, 'timezone': timezone},
+            {'gerenciador_regionais': manager, 'datetime': datetime, 'timezone': timezone,
+             '_display_regional_catalog': lambda: manager.recarregar_regionais()['regionais']},
         )
         with patch.object(services, 'server_connectivity', SimpleNamespace(project=projection), create=True):
             result = namespace['_reconcile_notification_servers'](servers)
@@ -69,7 +71,7 @@ class NotificationNavigationPerformanceTest(unittest.TestCase):
         self.assertTrue(all(item['status'] == 'online' for item in result))
         self.assertTrue(all(item['status'] == 'offline' for item in servers))
         self.assertEqual(projection.call_count, 76)
-        self.assertEqual(projection.call_args_list[0].kwargs, {'regional': 'REG_1'})
+        self.assertEqual(projection.call_args_list[0].kwargs, {'regional': 'REG_1', 'audit_surface': 'notificacoes'})
 
     def test_empty_notifications_do_not_reload_catalog(self):
         manager = SimpleNamespace(recarregar_regionais=Mock())
@@ -77,6 +79,29 @@ class NotificationNavigationPerformanceTest(unittest.TestCase):
         with patch.object(services, 'server_connectivity', SimpleNamespace(), create=True):
             self.assertEqual(namespace['_reconcile_notification_servers']([]), [])
         manager.recarregar_regionais.assert_not_called()
+
+    def test_catalog_reuse_is_request_local_and_write_requests_always_reload(self):
+        manager = SimpleNamespace(recarregar_regionais=Mock(return_value={'regionais': {'REG_A': {}}}))
+        namespace = load_functions({'_display_regional_catalog', '_available_regional_codes'}, {
+            'gerenciador_regionais': manager, 'has_request_context': has_request_context,
+            'request': request, 'g': g,
+        })
+        app = Flask(__name__)
+        with app.test_request_context('/'):
+            self.assertEqual(namespace['_available_regional_codes'](), ['REG_A'])
+            self.assertEqual(namespace['_display_regional_catalog'](), {'REG_A': {}})
+            manager.recarregar_regionais.assert_called_once_with()
+        manager.recarregar_regionais.return_value = {'regionais': {'REG_B': {}}}
+        with app.test_request_context('/'):
+            self.assertEqual(namespace['_available_regional_codes'](), ['REG_B'])
+        self.assertEqual(manager.recarregar_regionais.call_count, 2)
+        with app.test_request_context('/', method='POST'):
+            namespace['_display_regional_catalog']()
+            namespace['_display_regional_catalog']()
+        self.assertEqual(manager.recarregar_regionais.call_count, 4)
+        namespace['_display_regional_catalog']()
+        namespace['_display_regional_catalog']()
+        self.assertEqual(manager.recarregar_regionais.call_count, 6)
 
     def test_cache_metadata_does_not_prepare_map_but_default_map_behavior_is_unchanged(self):
         with TemporaryDirectory() as folder:
