@@ -23,6 +23,9 @@ class ConnectivityTests(unittest.TestCase):
         root = patch.object(service, 'ROOT', Path(temporary.name))
         root.start()
         self.addCleanup(root.stop)
+        notify_patch = patch.object(service, 'request_sync')
+        self.notify = notify_patch.start()
+        self.addCleanup(notify_patch.stop)
         probe_patch = patch('vm_manager.verificar_vm_online')
         self.probe = probe_patch.start()
         self.addCleanup(probe_patch.stop)
@@ -222,6 +225,25 @@ class ConnectivityTests(unittest.TestCase):
         publication = (service.ROOT / '_monitor_status.json').read_text()
         for secret in ('SECRET', 'private-id', '192.0.2.1', 'PRIVATE'):
             self.assertNotIn(secret, publication)
+
+    def test_completed_monitor_cycle_notifies_once_after_all_results_are_local(self):
+        catalog = self.catalog([self.server, dict(self.server, id='second', ip='192.0.2.2')])
+        def notify():
+            self.assertIsNotNone(service.read_observation('192.0.2.1'))
+            self.assertIsNotNone(service.read_observation('192.0.2.2'))
+            status = json.loads((service.ROOT / '_monitor_status.json').read_text())
+            self.assertEqual(status['modo'], 'concluido')
+            self.assertEqual(status['concluidos'], 2)
+        self.notify.side_effect = notify
+        service.poll_catalog(catalog)
+        self.notify.assert_called_once_with()
+
+    def test_manual_probe_notifies_after_local_publication_and_reuse_does_not_repeat(self):
+        self.notify.side_effect = lambda: self.assertIsNotNone(service.read_observation('192.0.2.1'))
+        service.collect('192.0.2.1')
+        service.collect('192.0.2.1')
+        self.notify.assert_called_once_with()
+        self.probe.assert_called_once()
 
     def test_second_scheduler_does_not_repeat_recent_completed_cycle(self):
         catalog = self.catalog([self.server])
