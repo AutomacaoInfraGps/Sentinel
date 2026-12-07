@@ -19,7 +19,10 @@ STATUS_PATH = ROOT / 'output/fortimanager_vpns_postgres_read_status.json'
 REFRESH_SECONDS = 5
 SNAPSHOT_TTL_SECONDS = 10
 IDENTITY_FIELDS = ('device_namespace', 'device', 'vdom', 'tunel')
-READ_SURFACES = ('vpns', 'detalhe_regional', 'regionais', 'notificacoes')
+READ_SURFACES = (
+    'vpns', 'detalhe_regional', 'regionais', 'notificacoes',
+    'mapa', 'fluxo_neural', 'exportacao_fluxo_neural',
+)
 _snapshot = {}
 _loaded_at = None
 _lock = threading.Lock()

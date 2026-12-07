@@ -5030,6 +5030,50 @@ def _montar_dados_mapa_monitoramento():
     }
 
 
+def _mapa_filtrar_payload_leitura(payload, *, audit_surface='mapa'):
+    """Project VPN evidence only into the scoped response copy, never its source cache."""
+    groups = _current_user_groups()
+    available_regionals = _available_regional_codes()
+    filtered = filter_map_payload(payload, groups, available_regionals)
+    items = []
+    candidates = []
+    for regional in filtered.get('regionais') or []:
+        if (regional.get('em_manutencao') is True or regional.get('ativo') is False
+                or regional.get('status') in {'maintenance', 'inativo'}):
+            continue
+        code = regional.get('codigo')
+        for item in regional.get('vpns') or []:
+            if not code or ('regional' in item and item['regional'] != code):
+                continue
+            items.append(item)
+            # Parent grouping is an existing map binding, not a new SQL association.
+            candidates.append(dict(item, regional=code))
+    for item in (filtered.get('unmapped') or {}).get('vpns') or []:
+        items.append(item)
+        candidates.append(dict(item))
+    projected = fortimanager_vpn_reader.project_records(candidates, audit_surface=audit_surface)
+    changed = False
+    for original, candidate, observation in zip(items, candidates, projected):
+        if observation == candidate:
+            continue
+        updated = dict(original)
+        for field in ('status', 'coletado_em', 'ultima_verificacao', 'interface'):
+            if field in observation:
+                updated[field] = observation[field]
+        old_interface = original.get('interface')
+        old_description = old_interface if old_interface not in (None, '', 'N/A') else ''
+        if 'descricao' in original and original['descricao'] == old_description:
+            interface = updated.get('interface')
+            updated['descricao'] = interface if interface not in (None, '', 'N/A') else ''
+        if updated != original:
+            original.update(updated)
+            changed = True
+    if changed:
+        _mapa_recalcular_regionais({item['codigo']: item for item in filtered.get('regionais') or []})
+        filtered = filter_map_payload(filtered, groups, available_regionals)
+    return filtered
+
+
 @app.route('/api/mapa/dados')
 @login_required
 def api_mapa_dados():
@@ -5044,20 +5088,20 @@ def api_mapa_dados():
             cached["cache_status"] = "refreshing" if refresh_started else "stale_refreshing"
             cached["cache_idade_segundos"] = int(idade or 0) if idade is not None else None
             cached["message"] = "Atualizacao iniciada em segundo plano."
-            return jsonify(filter_map_payload(cached, _current_user_groups(), _available_regional_codes()))
+            return jsonify(_mapa_filtrar_payload_leitura(cached))
 
         if cached and not force_refresh:
             _mapa_sincronizar_manutencoes_payload(cached)
             if _mapa_cache_esta_fresco(idade):
                 cached["cache_status"] = "fresh"
                 cached["cache_idade_segundos"] = int(idade or 0)
-                return jsonify(filter_map_payload(cached, _current_user_groups(), _available_regional_codes()))
+                return jsonify(_mapa_filtrar_payload_leitura(cached))
 
             refresh_started = _mapa_iniciar_refresh_background()
             cached["cache_status"] = "refreshing" if refresh_started else "stale_refreshing"
             cached["cache_idade_segundos"] = int(idade or 0) if idade is not None else None
             cached["message"] = "Cache antigo entregue enquanto o mapa atualiza em segundo plano."
-            return jsonify(filter_map_payload(cached, _current_user_groups(), _available_regional_codes()))
+            return jsonify(_mapa_filtrar_payload_leitura(cached))
 
         _mapa_atualizar_fontes_operacionais()
         dados = _montar_dados_mapa_monitoramento()
@@ -5065,7 +5109,7 @@ def api_mapa_dados():
         dados = _mapa_salvar_cache(dados)
         dados["cache_status"] = "fresh"
         dados["cache_idade_segundos"] = 0
-        return jsonify(filter_map_payload(dados, _current_user_groups(), _available_regional_codes()))
+        return jsonify(_mapa_filtrar_payload_leitura(dados))
     except Exception as exc:
         current_app.logger.exception("Falha ao montar dados do mapa")
         cached, idade = _mapa_carregar_cache()
@@ -5074,11 +5118,11 @@ def api_mapa_dados():
             cached["cache_status"] = "stale_error"
             cached["cache_idade_segundos"] = int(idade or 0) if idade is not None else None
             cached["message"] = f"Falha ao atualizar; exibindo ultimo cache: {exc}"
-            return jsonify(filter_map_payload(cached, _current_user_groups(), _available_regional_codes()))
+            return jsonify(_mapa_filtrar_payload_leitura(cached))
         return jsonify({"success": False, "message": str(exc)}), 500
 
 
-def _fluxo_neural_payload_atual():
+def _fluxo_neural_payload_atual(*, audit_surface='fluxo_neural'):
     """Build the RBAC-filtered projection shared by the canvas and exports."""
     cached, idade = _mapa_carregar_cache()
     if not cached:
@@ -5098,11 +5142,7 @@ def _fluxo_neural_payload_atual():
         _filtrar_antenas_unifi_ocultas(load_data("unifi") or {}),
         _mapa_encontrar_regional_unifi,
     )
-    filtered = filter_map_payload(
-        cached,
-        _current_user_groups(),
-        _available_regional_codes(),
-    )
+    filtered = _mapa_filtrar_payload_leitura(cached, audit_surface=audit_surface)
     payload = build_neural_flow_payload(filtered)
     payload["cache_idade_segundos"] = int(idade or 0)
     payload["inventario_wifi"] = wifi_overlay
@@ -5138,7 +5178,7 @@ def api_fluxo_neural_exportar_xlsx():
             return jsonify({"success": False, "message": "Tipo de conexao invalido."}), 400
 
         rows = build_neural_export_rows(
-            _fluxo_neural_payload_atual(),
+            _fluxo_neural_payload_atual(audit_surface='exportacao_fluxo_neural'),
             regional_id=regional_id,
             device_type=device_type,
             query=query,
