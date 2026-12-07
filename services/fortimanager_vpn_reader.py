@@ -1,4 +1,4 @@
-"""Opt-in VPN SQL snapshot. No UI integration, equipment calls or SQL writes."""
+"""Opt-in VPN SQL snapshot. UI batches never open SQL or call equipment."""
 
 from datetime import datetime, timezone
 import json
@@ -24,6 +24,9 @@ _loaded_at = None
 _lock = threading.Lock()
 _startup_lock = threading.Lock()
 _worker = None
+_read_counts = {'postgresql': 0, 'cache_local': 0}
+_last_projection = None
+_started_at = datetime.now(timezone.utc).isoformat()
 
 
 def _now():
@@ -121,7 +124,8 @@ def _publish_status(mode, count):
             json.dump({
                 'modo': mode, 'vpns': count, 'leitura_postgresql_habilitada': enabled(),
                 'consultado_em_utc': _now().isoformat(),
-                'fallback_local_preservado': True, 'integracao_telas_ativada': False,
+                'fallback_local_preservado': True, 'integracao_telas_ativada': enabled(),
+                'superficies_preparadas': ['vpns'], 'leituras_observadas': read_audit_snapshot(),
             }, stream, ensure_ascii=True, allow_nan=False)
         os.replace(temporary, STATUS_PATH)
     finally:
@@ -152,7 +156,7 @@ def refresh(logger=None):
             return False
         with _lock:
             _snapshot, _loaded_at = data, monotonic()
-        _publish_status('leitura_preparada_sem_integracao_telas', len(data))
+        _publish_status('leitura_preparada', len(data))
         return True
     except Exception:
         _clear()
@@ -165,39 +169,47 @@ def refresh(logger=None):
         return False
 
 
-def lookup(record):
+def _batch_snapshot():
     with _lock:
         if _loaded_at is None:
             return None
-    if (not enabled() or record.get('vpn_source') != 'fortimanager_proxy'
+    if not enabled():
+        return None
+    with _lock:
+        age = monotonic() - _loaded_at if _loaded_at is not None else None
+        if age is None or not 0 <= age <= SNAPSHOT_TTL_SECONDS:
+            return None
+        return dict(_snapshot)
+
+
+def _find(snapshot, record):
+    if (snapshot is None or record.get('vpn_source') != 'fortimanager_proxy'
             or record.get('vdom_origem') != 'consulta_fortimanager'):
         return None
     key = tuple(record.get(field) for field in IDENTITY_FIELDS)
     if any(not isinstance(value, str) or not value for value in key):
         return None
-    with _lock:
-        age = monotonic() - _loaded_at if _loaded_at is not None else None
-        item = _snapshot.get(key)
-        if age is None or not 0 <= age <= SNAPSHOT_TTL_SECONDS or item is None:
-            return None
-        return dict(item)
+    return snapshot.get(key)
 
 
-def project(record):
-    """Optional overlay; existing callers still own freshness and access checks."""
+def lookup(record):
+    item = _find(_batch_snapshot(), record)
+    return dict(item) if item is not None else None
+
+
+def _project_observation(record, observation):
     original = dict(record)
-    observation = lookup(original)
     if observation is None:
-        return original
+        return original, 'cache_local'
     if (original.get('ativo') is False or original.get('em_manutencao') is True
             or original.get('status') not in {'online', 'offline'}
             or original.get('regional') != observation.get('regional')):
-        return original
+        return original, 'cache_local'
     try:
         previous = datetime.fromisoformat(str(original['coletado_em']).replace('Z', '+00:00'))
         observed = datetime.fromisoformat(observation['coletado_em'])
         if previous.utcoffset() is None or observed > _now() or observed < previous:
-            return original
+            return original, 'cache_local'
         fields = ('status', 'coletado_em', 'ultima_verificacao', 'interface')
         if observed == previous:
             for field in ('status', 'ultima_verificacao', 'interface'):
@@ -205,17 +217,55 @@ def project(record):
                 if field == 'interface' and value == 'N/A':
                     value = None
                 if value != observation.get(field):
-                    return original
+                    return original, 'cache_local'
         for field in fields:
-            original[field] = observation[field]
-        return original
+            value = observation[field]
+            if value is None and field not in original:
+                continue
+            if field == 'interface' and value is None and original.get(field) == 'N/A':
+                continue
+            original[field] = value
+        return original, 'postgresql'
     except (KeyError, TypeError, ValueError):
-        return original
+        return original, 'cache_local'
+
+
+def project_records(records):
+    """One memory snapshot/config check per page; freshness/scope remain with callers."""
+    global _last_projection
+    records = list(records)
+    if not records:
+        return []
+    snapshot = _batch_snapshot()
+    counts = {'postgresql': 0, 'cache_local': 0}
+    result = []
+    for record in records:
+        projected, source = _project_observation(record, _find(snapshot, record))
+        result.append(projected)
+        counts[source] += 1
+    with _lock:
+        for source, count in counts.items():
+            _read_counts[source] += count
+        _last_projection = _now().isoformat()
+    return result
+
+
+def project(record):
+    return project_records([record])[0]
+
+
+def read_audit_snapshot():
+    with _lock:
+        return {
+            'superficie': 'vpns', 'fontes': dict(_read_counts),
+            'desde_inicio_processo_em_utc': _started_at,
+            'ultima_projecao_em_utc': _last_projection,
+            'contagens_sao_projecoes_nao_vpns_unicas': True,
+        }
 
 
 def start_reader(logger=None):
     global _worker
-    # No startup hook is installed in this preparatory phase.
     if (os.environ.get('COMPUTERNAME', '').upper() != 'RIGEL'
             or os.environ.get('SENTINEL_RUNTIME_MODE', 'production').strip().lower() != 'production'):
         return None

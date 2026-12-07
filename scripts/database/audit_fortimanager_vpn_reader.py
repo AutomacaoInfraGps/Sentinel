@@ -1,4 +1,4 @@
-"""Readiness audit only. SQL requires --check-database; never enables the reader."""
+"""VPN reader readiness/observed sources. SQL requires --check-database."""
 
 import argparse
 from collections import Counter
@@ -15,6 +15,15 @@ if str(ROOT) not in sys.path:
 from services import fortimanager_vpn_reader as reader
 
 
+def _audit_timestamp(value):
+    if value is None:
+        return None
+    stamp = datetime.fromisoformat(value)
+    if stamp.utcoffset() is None:
+        raise ValueError()
+    return stamp.astimezone(timezone.utc).isoformat()
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--check-database', action='store_true')
@@ -22,10 +31,39 @@ def main(argv=None):
     result = {
         'modo': 'auditoria_preparacao_leitor_vpns_fortimanager',
         'leitura_postgresql_habilitada': reader.enabled(),
-        'integracao_telas_ativada': False, 'fallback_local_preservado': True,
+        'integracao_telas_ativada': reader.enabled(), 'fallback_local_preservado': True,
+        'superficies_preparadas': ['vpns'],
         'postgresql_acessado': False, 'coletor_executado': False,
         'arquivos_modificados': False, 'identidades_ips_e_credenciais_exportados': False,
     }
+    # This file is published by the web-process worker, not by this audit process.
+    try:
+        status = json.loads(reader.STATUS_PATH.read_text(encoding='utf-8'))
+        published = datetime.fromisoformat(status['consultado_em_utc'])
+        age = (datetime.now(timezone.utc) - published).total_seconds()
+        observed = status['leituras_observadas']
+        if not isinstance(observed, dict):
+            raise ValueError()
+        counts = observed['fontes']
+        if (published.utcoffset() is None or not 0 <= age <= reader.SNAPSHOT_TTL_SECONDS
+                or observed.get('superficie') != 'vpns'
+                or not isinstance(counts, dict)
+                or set(counts) != {'postgresql', 'cache_local'}
+                or any(type(value) is not int or value < 0 for value in counts.values())):
+            raise ValueError()
+        result.update(
+            publicacao_do_leitor_recente=True, idade_publicacao_segundos=round(age, 3),
+            leitor_preparado=status.get('modo') == 'leitura_preparada',
+            telemetria_disponivel=True,
+            leituras_observadas={
+                'superficie': 'vpns', 'fontes': counts,
+                'desde_inicio_processo_em_utc': _audit_timestamp(observed.get('desde_inicio_processo_em_utc')),
+                'ultima_projecao_em_utc': _audit_timestamp(observed.get('ultima_projecao_em_utc')),
+                'contagens_sao_projecoes_nao_vpns_unicas': True,
+            },
+        )
+    except (OSError, ValueError, KeyError, TypeError):
+        result.update(publicacao_do_leitor_recente=False, telemetria_disponivel=False, leitor_preparado=False)
     if args.check_database:
         if (os.environ.get('COMPUTERNAME', '').upper() != 'RIGEL'
                 or os.environ.get('SENTINEL_RUNTIME_MODE', 'production').strip().lower() != 'production'):

@@ -29,6 +29,8 @@ class FortiManagerVPNReaderTest(unittest.TestCase):
             patch.object(reader, 'CONFIG_PATH', root / 'config.json'),
             patch.object(reader, 'STATUS_PATH', root / 'status.json'),
             patch.object(reader, '_snapshot', {}), patch.object(reader, '_loaded_at', None),
+            patch.object(reader, '_read_counts', {'postgresql': 0, 'cache_local': 0}),
+            patch.object(reader, '_last_projection', None),
             patch.object(reader, '_now', return_value=self.now),
             patch.dict(os.environ, {'COMPUTERNAME': 'RIGEL', 'SENTINEL_RUNTIME_MODE': 'production'}),
         ):
@@ -119,7 +121,8 @@ class FortiManagerVPNReaderTest(unittest.TestCase):
         reader._publish_status('prepared', 2)
         status = reader.STATUS_PATH.read_text(encoding='utf-8')
         self.assertNotIn('PRIVATE', status)
-        self.assertFalse(json.loads(status)['integracao_telas_ativada'])
+        self.assertTrue(json.loads(status)['integracao_telas_ativada'])
+        self.assertEqual(json.loads(status)['superficies_preparadas'], ['vpns'])
 
     def test_lookup_is_exact_never_sql_and_returns_a_copy(self):
         self.load()

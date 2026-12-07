@@ -112,6 +112,7 @@ from maintenance_status import (
 )
 from operational_state import load_operational_state, publish_group_records, publish_map_snapshot
 from services import server_connectivity
+from services import fortimanager_vpn_reader
 from notification_center import (
     build_notifications,
     build_switch_update_notifications,
@@ -9246,7 +9247,7 @@ def _fresh_vpn_operational_records():
     vpn_group = (state.get("groups") or {}).get("vpns") or {}
     if not snapshot_is_fresh(vpn_group.get("updated_at")):
         return []
-    return [dict(vpn) for vpn in (vpn_group.get("records") or [])]
+    return fortimanager_vpn_reader.project_records(vpn_group.get("records") or [])
 
 
 def _obter_vpns_operacionais():
