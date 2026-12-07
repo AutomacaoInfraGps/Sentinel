@@ -19,6 +19,7 @@ STATUS_PATH = ROOT / 'output/fortimanager_vpns_postgres_read_status.json'
 REFRESH_SECONDS = 5
 SNAPSHOT_TTL_SECONDS = 10
 IDENTITY_FIELDS = ('device_namespace', 'device', 'vdom', 'tunel')
+READ_SURFACES = ('vpns', 'detalhe_regional')
 _snapshot = {}
 _loaded_at = None
 _lock = threading.Lock()
@@ -26,6 +27,7 @@ _startup_lock = threading.Lock()
 _worker = None
 _read_counts = {'postgresql': 0, 'cache_local': 0}
 _last_projection = None
+_surface_reads = {}
 _started_at = datetime.now(timezone.utc).isoformat()
 
 
@@ -125,7 +127,7 @@ def _publish_status(mode, count):
                 'modo': mode, 'vpns': count, 'leitura_postgresql_habilitada': enabled(),
                 'consultado_em_utc': _now().isoformat(),
                 'fallback_local_preservado': True, 'integracao_telas_ativada': enabled(),
-                'superficies_preparadas': ['vpns'], 'leituras_observadas': read_audit_snapshot(),
+                'superficies_preparadas': list(READ_SURFACES), 'leituras_observadas': read_audit_snapshot(),
             }, stream, ensure_ascii=True, allow_nan=False)
         os.replace(temporary, STATUS_PATH)
     finally:
@@ -230,9 +232,11 @@ def _project_observation(record, observation):
         return original, 'cache_local'
 
 
-def project_records(records):
+def project_records(records, *, audit_surface='vpns'):
     """One memory snapshot/config check per page; freshness/scope remain with callers."""
     global _last_projection
+    if audit_surface not in READ_SURFACES:
+        raise ValueError('Superficie de leitura desconhecida.')
     records = list(records)
     if not records:
         return []
@@ -244,9 +248,19 @@ def project_records(records):
         result.append(projected)
         counts[source] += 1
     with _lock:
-        for source, count in counts.items():
-            _read_counts[source] += count
-        _last_projection = _now().isoformat()
+        stamp = _now().isoformat()
+        if audit_surface == 'vpns':
+            for source, count in counts.items():
+                _read_counts[source] += count
+            _last_projection = stamp
+        else:
+            surface = _surface_reads.setdefault(audit_surface, {
+                'fontes': {'postgresql': 0, 'cache_local': 0},
+                'ultima_projecao_em_utc': None,
+            })
+            for source, count in counts.items():
+                surface['fontes'][source] += count
+            surface['ultima_projecao_em_utc'] = stamp
     return result
 
 
@@ -261,6 +275,12 @@ def read_audit_snapshot():
             'desde_inicio_processo_em_utc': _started_at,
             'ultima_projecao_em_utc': _last_projection,
             'contagens_sao_projecoes_nao_vpns_unicas': True,
+            'por_superficie': {
+                'vpns': {'fontes': dict(_read_counts), 'ultima_projecao_em_utc': _last_projection},
+                **{name: {'fontes': dict(item['fontes']),
+                          'ultima_projecao_em_utc': item['ultima_projecao_em_utc']}
+                   for name, item in _surface_reads.items()},
+            },
         }
 
 

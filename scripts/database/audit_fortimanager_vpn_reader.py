@@ -24,6 +24,25 @@ def _audit_timestamp(value):
     return stamp.astimezone(timezone.utc).isoformat()
 
 
+def _audit_counts(counts):
+    if (not isinstance(counts, dict)
+            or set(counts) != {'postgresql', 'cache_local'}
+            or any(type(value) is not int or value < 0 for value in counts.values())):
+        raise ValueError()
+    return dict(counts)
+
+
+def _audit_surfaces(observed):
+    surfaces = observed.get('por_superficie', {})
+    if (not isinstance(surfaces, dict) or set(surfaces) - set(reader.READ_SURFACES)
+            or any(not isinstance(item, dict) for item in surfaces.values())):
+        raise ValueError()
+    return {name: {
+        'fontes': _audit_counts(item['fontes']),
+        'ultima_projecao_em_utc': _audit_timestamp(item.get('ultima_projecao_em_utc')),
+    } for name, item in surfaces.items()}
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--check-database', action='store_true')
@@ -32,7 +51,7 @@ def main(argv=None):
         'modo': 'auditoria_preparacao_leitor_vpns_fortimanager',
         'leitura_postgresql_habilitada': reader.enabled(),
         'integracao_telas_ativada': reader.enabled(), 'fallback_local_preservado': True,
-        'superficies_preparadas': ['vpns'],
+        'superficies_preparadas': list(reader.READ_SURFACES),
         'postgresql_acessado': False, 'coletor_executado': False,
         'arquivos_modificados': False, 'identidades_ips_e_credenciais_exportados': False,
     }
@@ -44,12 +63,10 @@ def main(argv=None):
         observed = status['leituras_observadas']
         if not isinstance(observed, dict):
             raise ValueError()
-        counts = observed['fontes']
+        counts = _audit_counts(observed['fontes'])
+        surfaces = _audit_surfaces(observed)
         if (published.utcoffset() is None or not 0 <= age <= reader.SNAPSHOT_TTL_SECONDS
-                or observed.get('superficie') != 'vpns'
-                or not isinstance(counts, dict)
-                or set(counts) != {'postgresql', 'cache_local'}
-                or any(type(value) is not int or value < 0 for value in counts.values())):
+                or observed.get('superficie') != 'vpns'):
             raise ValueError()
         result.update(
             publicacao_do_leitor_recente=True, idade_publicacao_segundos=round(age, 3),
@@ -60,6 +77,7 @@ def main(argv=None):
                 'desde_inicio_processo_em_utc': _audit_timestamp(observed.get('desde_inicio_processo_em_utc')),
                 'ultima_projecao_em_utc': _audit_timestamp(observed.get('ultima_projecao_em_utc')),
                 'contagens_sao_projecoes_nao_vpns_unicas': True,
+                'por_superficie': surfaces,
             },
         )
     except (OSError, ValueError, KeyError, TypeError):

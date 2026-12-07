@@ -5965,6 +5965,7 @@ def _obter_vpns_detalhe_regional(
     )
     if not vpns:
         return []
+    vpns = fortimanager_vpn_reader.project_records(vpns, audit_surface='detalhe_regional')
     agrupadas = _agrupar_vpns_por_regional(vpns).get("vpns_por_regional") or {}
     return [dict(vpn) for vpn in (agrupadas.get(codigo_regional, {}).get("tunels") or [])]
 
