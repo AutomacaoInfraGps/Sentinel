@@ -1,10 +1,11 @@
-"""Disabled-by-default switch SQL memory reader; no UI hook or worker is installed."""
+"""Opt-in switch SQL memory reader; request batches never open SQL or start collectors."""
 
 from datetime import datetime, timezone
 import json
 import logging
 from pathlib import Path
 import os
+import tempfile
 import threading
 from time import monotonic
 from zoneinfo import ZoneInfo
@@ -18,10 +19,18 @@ from services.operational_switch_postgres import load_switch_publication
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG_PATH = ROOT / 'instance/operational-postgres-switches-read.json'
+STATUS_PATH = ROOT / 'output/switches_postgres_read_status.json'
+REFRESH_SECONDS = 5
 SNAPSHOT_TTL_SECONDS = 10
 _snapshot = {}
 _loaded_at = None
 _lock = threading.Lock()
+_startup_lock = threading.Lock()
+_worker = None
+_read_counts = {'postgresql': 0, 'cache_local': 0}
+_last_projection = None
+_protected_count = 0
+_started_at = datetime.now(timezone.utc).isoformat()
 MAINTENANCE_FIELDS = {
     'em_manutencao': 'em_manutencao', 'maintenance_status': 'maintenance_status',
     'maintenance_type': 'maintenance_type', 'maintenanceid': 'maintenance_id',
@@ -93,10 +102,42 @@ def _clear():
         _snapshot, _loaded_at = {}, None
 
 
+def read_audit_snapshot():
+    with _lock:
+        return {
+            'superficie': 'switches', 'fontes': dict(_read_counts),
+            'status_protegido_preservado': _protected_count,
+            'desde_inicio_processo_em_utc': _started_at,
+            'ultima_projecao_em_utc': _last_projection,
+            'contagens_sao_projecoes_nao_switches_unicos': True,
+        }
+
+
+def _publish_status(mode, count):
+    STATUS_PATH.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, temporary = tempfile.mkstemp(dir=STATUS_PATH.parent, prefix='.switch-read-', suffix='.tmp')
+    try:
+        with os.fdopen(descriptor, 'w', encoding='utf-8') as stream:
+            json.dump({
+                'modo': mode, 'switches': count, 'consultado_em_utc': _now().isoformat(),
+                'leitura_postgresql_habilitada': enabled(), 'fallback_local_preservado': True,
+                'superficies_preparadas': ['switches'], 'leituras_observadas': read_audit_snapshot(),
+            }, stream, ensure_ascii=True, allow_nan=False)
+        os.replace(temporary, STATUS_PATH)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
 def refresh(logger=None):
     global _snapshot, _loaded_at
     if not enabled():
         _clear()
+        if STATUS_PATH.exists():
+            try:
+                _publish_status('desabilitado', 0)
+            except Exception:
+                pass
         return False
     try:
         snapshot = fetch_snapshot()
@@ -105,11 +146,16 @@ def refresh(logger=None):
             return False
         with _lock:
             _snapshot, _loaded_at = snapshot, monotonic()
+        _publish_status('leitura_preparada', len(snapshot))
         return True
     except Exception:
         _clear()
         (logger or logging.getLogger(__name__)).warning(
             'Leitura SQL de switches indisponivel; fallback local preservado.')
+        try:
+            _publish_status('indisponivel_fallback_local', 0)
+        except Exception:
+            pass
         return False
 
 
@@ -147,54 +193,54 @@ def lookup(record, *, cache_key=None):
     return dict(item) if item is not None else None
 
 
-def _project(record, observation):
+def _project_observation(record, observation):
     original = dict(record)
     if any(original.get(key) is not None and type(original[key]) is not bool
            for key in ('ativo', 'em_manutencao')):
-        return original
+        return original, 'cache_local'
     if (observation is None or original.get('ativo') is False
             or original.get('em_manutencao') is True
             or original.get('status') not in {'online', 'offline', 'warning'}
             or observation['status'] not in {'online', 'offline', 'warning', 'maintenance', 'inativo'}
             or original.get('regional') != observation['regional_origem']
             or original.get('ip') not in {observation['endereco'], observation['ip']}):
-        return original
+        return original, 'cache_local'
     try:
         zone = ZoneInfo(SOURCE_TIMEZONE)
         previous = _observation(original.get('ultima_verificacao'), zone)
         observed = observation['ultima_verificacao']
         if previous is None or observed is None or observed < previous or observed > _now():
-            return original
+            return original, 'cache_local'
         warnings = original.get('warning_problemas')
         if warnings is not None and not isinstance(warnings, list):
-            return original
+            return original, 'cache_local'
         if (len(warnings) if warnings is not None else None) != observation['alertas_ativos']:
-            return original
+            return original, 'cache_local'
         values = {'status': observation['status']}
         for local, sql in MAINTENANCE_FIELDS.items():
             value = original.get(local)
             if local not in {'em_manutencao', 'maintenance_scope'}:
                 value = _scalar_text(value, 120)
             if observed == previous and value != observation[sql]:
-                return original
+                return original, 'cache_local'
             if observation[sql] != value:
                 values[local] = observation[sql]
         if observed == previous:
-            return original
-        if original.get('status') != observation['status'] and (warnings or any(
-                original.get(key) for key in ('status_reason', 'status_details', 'warning_resumo'))):
-            return original
+            return original, 'postgresql' if original.get('status') == observation['status'] else 'cache_local'
+        if warnings or any(original.get(key) for key in ('status_reason', 'status_details', 'warning_resumo')):
+            return original, 'cache_local'
         stamp = datetime.fromisoformat(original['ultima_verificacao'].strip().replace('Z', '+00:00'))
         values['ultima_verificacao'] = (
             observed.astimezone(zone).replace(tzinfo=None).isoformat() if stamp.tzinfo is None
             else observed.astimezone(stamp.tzinfo).isoformat())
         original.update(values)
-        return original
+        return original, 'postgresql'
     except (ValueError, TypeError, KeyError, ImportErrorSafe):
-        return original
+        return original, 'cache_local'
 
 
 def project_records(records, *, cache_keys=None):
+    global _last_projection, _protected_count
     records = list(records)
     keys = list(cache_keys) if cache_keys is not None else [None] * len(records)
     if len(keys) != len(records):
@@ -202,8 +248,41 @@ def project_records(records, *, cache_keys=None):
     if not records:
         return []
     snapshot = _batch_snapshot()
-    return [_project(item, _find(snapshot, item, key)) for item, key in zip(records, keys)]
+    result = []
+    counts = {'postgresql': 0, 'cache_local': 0}
+    protected = 0
+    for item, key in zip(records, keys):
+        projected, source = _project_observation(item, _find(snapshot, item, key))
+        result.append(projected)
+        counts[source] += 1
+        protected += (source == 'cache_local' and (
+            item.get('em_manutencao') is True or item.get('ativo') is False
+            or item.get('status') not in {'online', 'offline', 'warning'}))
+    with _lock:
+        for source, count in counts.items():
+            _read_counts[source] += count
+        _protected_count += protected
+        _last_projection = _now().isoformat()
+    return result
 
 
 def project(record, *, cache_key=None):
     return project_records([record], cache_keys=[cache_key])[0]
+
+
+def start_reader(logger=None):
+    global _worker
+    if not allowed_runtime():
+        return None
+    with _startup_lock:
+        if _worker is not None and _worker.is_alive():
+            return _worker
+
+        def run():
+            while True:
+                refresh(logger or logging.getLogger(__name__))
+                threading.Event().wait(REFRESH_SECONDS)
+
+        _worker = threading.Thread(target=run, name='switch-sql-reader', daemon=True)
+        _worker.start()
+        return _worker

@@ -1,7 +1,8 @@
-"""Audit disabled switch reader preparation; SQL is explicit and no setting is changed."""
+"""Audit switch reader preparation and observed sources; SQL requires an explicit option."""
 
 import argparse
 from collections import Counter
+from datetime import datetime, timezone
 import json
 from pathlib import Path
 import sys
@@ -13,6 +14,44 @@ if str(ROOT) not in sys.path:
 from services import switch_reader as reader
 
 
+def _timestamp(value):
+    if value is None:
+        return None
+    stamp = datetime.fromisoformat(value)
+    if stamp.utcoffset() is None:
+        raise ValueError()
+    return stamp.astimezone(timezone.utc).isoformat()
+
+
+def _observed_status():
+    status = json.loads(reader.STATUS_PATH.read_text(encoding='utf-8'))
+    published = datetime.fromisoformat(status['consultado_em_utc'])
+    age = (datetime.now(timezone.utc) - published).total_seconds()
+    observed = status['leituras_observadas']
+    if not isinstance(observed, dict):
+        raise ValueError()
+    counts = observed['fontes']
+    protected = observed['status_protegido_preservado']
+    if (published.utcoffset() is None or not 0 <= age <= reader.SNAPSHOT_TTL_SECONDS
+            or observed.get('superficie') != 'switches' or not isinstance(counts, dict)
+            or set(counts) != {'postgresql', 'cache_local'}
+            or any(type(value) is not int or value < 0 for value in counts.values())
+            or type(protected) is not int or not 0 <= protected <= counts['cache_local']):
+        raise ValueError()
+    return {
+        'publicacao_do_leitor_recente': True, 'idade_publicacao_segundos': round(age, 3),
+        'leitor_preparado': status.get('modo') == 'leitura_preparada',
+        'telemetria_disponivel': True,
+        'leituras_observadas': {
+            'superficie': 'switches', 'fontes': counts,
+            'status_protegido_preservado': protected,
+            'desde_inicio_processo_em_utc': _timestamp(observed.get('desde_inicio_processo_em_utc')),
+            'ultima_projecao_em_utc': _timestamp(observed.get('ultima_projecao_em_utc')),
+            'contagens_sao_projecoes_nao_switches_unicos': True,
+        },
+    }
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--check-database', action='store_true')
@@ -20,12 +59,17 @@ def main(argv=None):
     result = {
         'modo': 'auditoria_preparacao_leitor_switches',
         'leitura_postgresql_habilitada': reader.enabled(),
-        'integracao_telas_ativada': False, 'worker_instalado': False,
+        'integracao_telas_ativada': reader.enabled(), 'worker_instalado': True,
+        'superficies_preparadas': ['switches'],
         'fallback_local_preservado': True, 'postgresql_acessado': False,
         'coletor_executado': False, 'zabbix_consultado': False,
         'jobs_executados': False, 'arquivos_modificados': False,
         'identidades_ips_e_credenciais_exportados': False,
     }
+    try:
+        result.update(_observed_status())
+    except (OSError, ValueError, KeyError, TypeError):
+        result.update(publicacao_do_leitor_recente=False, telemetria_disponivel=False, leitor_preparado=False)
     if args.check_database:
         if not reader.allowed_runtime():
             print(json.dumps({**result, 'erro': 'Execute somente no Rigel fora do perfil HML.'}))

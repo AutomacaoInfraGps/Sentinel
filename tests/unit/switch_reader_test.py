@@ -31,7 +31,11 @@ class SwitchReaderTest(unittest.TestCase):
         self.snapshot = reader.prepare_snapshot(self.publication, self.rows, self.marker, self.now)
         for context in (
             patch.object(reader, 'CONFIG_PATH', self.config),
+            patch.object(reader, 'STATUS_PATH', self.config.parent / 'status.json'),
             patch.object(reader, '_snapshot', {}), patch.object(reader, '_loaded_at', None),
+            patch.object(reader, '_worker', None),
+            patch.object(reader, '_read_counts', {'postgresql': 0, 'cache_local': 0}),
+            patch.object(reader, '_last_projection', None), patch.object(reader, '_protected_count', 0),
             patch.object(reader, '_now', return_value=self.now),
             patch.object(reader, 'monotonic', return_value=100.0),
             patch.dict(os.environ, {'COMPUTERNAME': 'RIGEL', 'SENTINEL_RUNTIME_MODE': 'production'}),
@@ -56,7 +60,7 @@ class SwitchReaderTest(unittest.TestCase):
             self.assertNotEqual(result['modelo'], self.record['modelo'])
         enabled.assert_not_called()
         fetch.assert_not_called()
-        self.assertFalse(hasattr(reader, 'start_reader'))
+        self.assertFalse(reader.STATUS_PATH.exists())
 
     def test_enabled_is_explicit_boolean_and_refuses_hml_other_machine_and_typos(self):
         for machine, mode, value in (
@@ -254,7 +258,7 @@ class SwitchReaderTest(unittest.TestCase):
         result = json.loads(output.getvalue())
         self.assertFalse(result['leitura_postgresql_habilitada'])
         self.assertFalse(result['integracao_telas_ativada'])
-        self.assertFalse(result['worker_instalado'])
+        self.assertTrue(result['worker_instalado'])
         self.assertFalse(result['postgresql_acessado'])
         self.assertFalse(self.config.exists())
 

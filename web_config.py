@@ -113,6 +113,7 @@ from maintenance_status import (
 from operational_state import load_operational_state, publish_group_records, publish_map_snapshot
 from services import server_connectivity
 from services import fortimanager_vpn_reader
+from services import switch_reader
 from notification_center import (
     build_notifications,
     build_switch_update_notifications,
@@ -7826,6 +7827,12 @@ def cadastrar_switch():
     regionais = gerenciador_regionais.listar_regionais()
     return render_template('cadastrar_switch.html', regionais=regionais)
 
+def _projetar_switches_para_exibicao(agrupados):
+    items = [item for records in agrupados.values() for item in records]
+    projected = iter(switch_reader.project_records(items))
+    return {code: [next(projected) for _ in records] for code, records in agrupados.items()}
+
+
 @app.route('/switches')
 @login_required
 def listar_switches():
@@ -7882,6 +7889,9 @@ def listar_switches():
             regionais_configuradas,
         )
         switches_por_regional_operacional = _filter_regional_dict_for_current_user(
+            switches_por_regional_operacional
+        )
+        switches_por_regional_operacional = _projetar_switches_para_exibicao(
             switches_por_regional_operacional
         )
 
