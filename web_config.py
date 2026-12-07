@@ -5326,6 +5326,10 @@ def _notification_payload():
     records_by_group["servidores"] = _reconcile_notification_servers(
         records_by_group.get("servidores") or []
     )
+    if "vpns" not in stale_groups:
+        records_by_group["vpns"] = fortimanager_vpn_reader.project_records(
+            records_by_group.get("vpns") or [], audit_surface='notificacoes',
+        )
     can_operate = can_operate_sentinel(user_groups)
     if can_operate:
         central_admins = _notification_central_admin_baseline_records()
@@ -5650,10 +5654,13 @@ def listar_regionais():
 
         vpns_agrupadas = (
             _agrupar_vpns_por_regional(
-                _fresh_operational_records(
-                    "vpns",
-                    state=operational_state,
-                    available_regionals=available_regionals,
+                fortimanager_vpn_reader.project_records(
+                    _fresh_operational_records(
+                        "vpns",
+                        state=operational_state,
+                        available_regionals=available_regionals,
+                    ),
+                    audit_surface='regionais',
                 )
             ).get("vpns_por_regional") or {}
         )

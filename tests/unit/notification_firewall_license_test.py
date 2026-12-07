@@ -137,6 +137,7 @@ class FirewallLicenseNotificationTest(unittest.TestCase):
             '_current_user_groups': lambda: ['GGS_SUPORTE_NUTRICAR'],
             '_available_regional_codes': lambda: ['REG_NUTRICAR', 'REG_TLSV_POA'],
             '_reconcile_notification_servers': lambda records: records,
+            'fortimanager_vpn_reader': SimpleNamespace(project_records=lambda records, **kwargs: records),
             'can_operate_sentinel': lambda groups: False,
             '_notification_orphan_vpn_names': lambda records: set(),
             'build_notifications': build_notifications,

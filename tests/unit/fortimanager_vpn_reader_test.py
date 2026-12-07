@@ -123,7 +123,8 @@ class FortiManagerVPNReaderTest(unittest.TestCase):
         status = reader.STATUS_PATH.read_text(encoding='utf-8')
         self.assertNotIn('PRIVATE', status)
         self.assertTrue(json.loads(status)['integracao_telas_ativada'])
-        self.assertEqual(json.loads(status)['superficies_preparadas'], ['vpns', 'detalhe_regional'])
+        self.assertEqual(json.loads(status)['superficies_preparadas'],
+                         ['vpns', 'detalhe_regional', 'regionais', 'notificacoes'])
 
     def test_lookup_is_exact_never_sql_and_returns_a_copy(self):
         self.load()
