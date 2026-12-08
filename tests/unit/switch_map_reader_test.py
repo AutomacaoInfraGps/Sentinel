@@ -42,6 +42,7 @@ class SwitchMapReaderTest(unittest.TestCase):
             '_MAPA_REGIONAL_ESTADOS': {}, '_current_user_groups': lambda: ['synthetic'],
             '_available_regional_codes': lambda: ['REG_TLSV_POA', 'REG_OTHER'],
             'filter_map_payload': self.access.filter_map_payload, 'switch_reader': reader,
+            '_mapa_projetar_links_leitura': lambda payload, **kwargs: False,
             'fortimanager_vpn_reader': types.SimpleNamespace(
                 project_records=lambda records, **kwargs: [dict(record) for record in records]),
         }

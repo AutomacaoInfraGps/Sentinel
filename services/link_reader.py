@@ -26,7 +26,8 @@ CONFIG_PATH = ROOT / 'instance/operational-postgres-links-read.json'
 STATUS_PATH = ROOT / 'output/links_postgres_read_status.json'
 REFRESH_SECONDS = 5
 SNAPSHOT_TTL_SECONDS = 10
-READ_SURFACES = ('links', 'detalhe_regional', 'regionais', 'notificacoes')
+READ_SURFACES = ('links', 'detalhe_regional', 'regionais', 'notificacoes',
+                 'mapa', 'fluxo_neural', 'exportacao_fluxo_neural')
 _snapshot = {}
 _loaded_at = None
 _lock = threading.Lock()

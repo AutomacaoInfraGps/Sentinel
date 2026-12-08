@@ -5055,6 +5055,36 @@ def _mapa_projetar_switches_leitura(payload, *, audit_surface):
     return changed
 
 
+def _mapa_projetar_links_leitura(payload, *, audit_surface):
+    from services.link_reader import OBSERVATION_FIELDS, project_records
+
+    changed = False
+    for regional in payload.get('regionais') or []:
+        code = regional.get('codigo')
+        if (not isinstance(code, str) or not code.strip() or code != code.strip()
+                or regional.get('em_manutencao') is True or regional.get('ativo') is False
+                or regional.get('status') in {'maintenance', 'inativo'}):
+            continue
+        items = [item for item in regional.get('links') or []
+                 if item.get('codigo_regional', code) == code]
+        if not items:
+            continue
+        candidates = [dict(item, regional=item.get('regional', code)) for item in items]
+        try:
+            projected = project_records(candidates, regional=code, audit_surface=audit_surface)
+        except Exception:
+            continue
+        for original, observation in zip(items, projected):
+            updated = dict(original)
+            for field in (*OBSERVATION_FIELDS, 'coletado_em', 'ultima_verificacao'):
+                if field in observation:
+                    updated[field] = observation[field]
+            if updated != original:
+                original.update(updated)
+                changed = True
+    return changed
+
+
 def _mapa_filtrar_payload_leitura(payload, *, audit_surface='mapa'):
     """Project operational evidence only into the scoped response copy, never its source cache."""
     groups = _current_user_groups()
@@ -5094,7 +5124,8 @@ def _mapa_filtrar_payload_leitura(payload, *, audit_surface='mapa'):
             original.update(updated)
             changed = True
     switches_changed = _mapa_projetar_switches_leitura(filtered, audit_surface=audit_surface)
-    if changed or switches_changed:
+    links_changed = _mapa_projetar_links_leitura(filtered, audit_surface=audit_surface)
+    if changed or switches_changed or links_changed:
         _mapa_recalcular_regionais({item['codigo']: item for item in filtered.get('regionais') or []})
         filtered = filter_map_payload(filtered, groups, available_regionals)
     return filtered
