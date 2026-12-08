@@ -5963,7 +5963,9 @@ def _obter_switches_detalhe_regional(
     if agrupados is not None:
         switches = [dict(switch) for switch in agrupados.get(codigo_regional, [])]
         if audit_surface is not None:
-            switches = switch_reader.project_records(switches, audit_surface=audit_surface)
+            switches = switch_reader.project_records(
+                switches, audit_surface=audit_surface, regional_scope=codigo_regional,
+            )
         for switch in switches:
             switch.setdefault("host", switch.get("nome") or "Switch")
             switch["ultima_verificacao_formatada"] = _formatar_ultima_verificacao_switch(
@@ -5977,7 +5979,9 @@ def _obter_switches_detalhe_regional(
 
     switches = [dict(switch) for switch in gerenciador_switches.obter_switches_regional(regional_switch)]
     if audit_surface is not None:
-        switches = switch_reader.project_records(switches, audit_surface=audit_surface)
+        switches = switch_reader.project_records(
+            switches, audit_surface=audit_surface, regional_scope=codigo_regional,
+        )
     for switch in switches:
         if switch.get("ip") and "." not in str(switch.get("ip")):
             switch["ip"] = gerenciador_switches._converter_ip_numerico(switch["ip"])

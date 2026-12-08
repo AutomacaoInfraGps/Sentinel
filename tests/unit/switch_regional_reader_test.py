@@ -46,7 +46,7 @@ class SwitchRegionalReaderTest(unittest.TestCase):
         with patch.object(reader, 'fetch_snapshot') as fetch, \
                 patch.object(reader, 'project_records', wraps=reader.project_records) as project:
             name, rows = helper('REG_TLSV_POA', {}, grouped, True, audit_surface='detalhe_regional')
-        project.assert_called_once_with([record], audit_surface='detalhe_regional')
+        project.assert_called_once_with([record], audit_surface='detalhe_regional', regional_scope='REG_TLSV_POA')
         fetch.assert_not_called()
         group.assert_not_called()
         resolve.assert_not_called()
@@ -69,6 +69,73 @@ class SwitchRegionalReaderTest(unittest.TestCase):
         self.assertEqual(rows[0]['status'], self.record['status'])
         formatter = load_function('_formatar_ultima_verificacao_switch', {'datetime': datetime})
         self.assertEqual(rows[0]['ultima_verificacao_formatada'], formatter(rows[0]['ultima_verificacao']))
+
+    def test_canonical_regional_code_uses_confirmed_sql_binding_without_mutating_records(self):
+        self.load()
+        for hint in (None, self.record['regional']):
+            record = dict(self.record, regional='REG_TLSV_POA')
+            if hint is not None:
+                record['regional_zabbix'] = hint
+            grouped = {'REG_TLSV_POA': [record]}
+            before = deepcopy(grouped)
+            helper, _, _, _ = self.helper(grouped)
+            _, rows = helper('REG_TLSV_POA', {}, audit_surface='detalhe_regional')
+            self.assertEqual(rows[0]['regional'], 'REG_TLSV_POA')
+            self.assertEqual(grouped, before)
+        counts = reader.read_audit_snapshot()['por_superficie']['detalhe_regional']
+        self.assertEqual(counts['fontes'], {'postgresql': 2, 'cache_local': 0})
+
+    def test_canonical_binding_does_not_override_conflicting_origin_or_scope(self):
+        self.load()
+        for changes, scope in (
+            ({'regional': 'REG_TLSV_POA', 'regional_zabbix': 'OTHER'}, 'REG_TLSV_POA'),
+            ({'regional': 'REG_OTHER'}, 'REG_TLSV_POA'),
+            ({'regional': 'REG_TLSV_POA'}, 'REG_OTHER'),
+            ({'regional': 'TLSV POA'}, 'REG_OTHER'),
+        ):
+            record = dict(self.record, **changes)
+            with self.subTest(changes=changes, scope=scope):
+                self.assertEqual(reader.project_records(
+                    [record], audit_surface='detalhe_regional', regional_scope=scope), [record])
+        counts = reader.read_audit_snapshot()['por_superficie']['detalhe_regional']
+        self.assertEqual(counts['fontes'], {'postgresql': 0, 'cache_local': 4})
+
+    def test_unbound_sql_record_cannot_acquire_a_binding_from_page_scope(self):
+        self.load()
+        for code in (None, 'REG_OTHER'):
+            for observation in self.snapshot.values():
+                observation['codigo_regional'] = code
+            record = dict(self.record, regional='REG_TLSV_POA')
+            self.assertEqual(reader.project_records(
+                [record], audit_surface='detalhe_regional', regional_scope='REG_TLSV_POA'), [record])
+        self.assertEqual(reader.read_audit_snapshot()['por_superficie']['detalhe_regional']['fontes']['postgresql'], 0)
+
+    def test_general_page_does_not_infer_canonical_binding_without_explicit_scope(self):
+        self.load()
+        record = dict(self.record, regional='REG_TLSV_POA')
+        self.assertEqual(reader.project(record), record)
+        self.assertEqual(reader.read_audit_snapshot()['fontes'], {'postgresql': 0, 'cache_local': 1})
+
+    def test_invalid_scope_is_rejected_before_memory_or_sql_io(self):
+        for scope, surface in (('', 'detalhe_regional'), (' REG_TLSV_POA', 'detalhe_regional'),
+                               (True, 'detalhe_regional'), ([], 'detalhe_regional'),
+                               ('REG_TLSV_POA', 'switches')):
+            with self.subTest(scope=scope, surface=surface), \
+                    patch.object(reader, '_batch_snapshot') as snapshot:
+                with self.assertRaises(ValueError):
+                    reader.project_records([self.record], audit_surface=surface, regional_scope=scope)
+            snapshot.assert_not_called()
+
+    def test_canonical_binding_does_not_bypass_identity_address_or_evidence_guards(self):
+        self.load()
+        for changes in ({'hostid': '200'}, {'ip': '192.0.2.99'}, {'status': 'offline'},
+                        {'em_manutencao': True}, {'ativo': False},
+                        {'ultima_verificacao': self.now.isoformat()}, {'warning_problemas': ['local-alert']}):
+            record = dict(self.record, regional='REG_TLSV_POA', **changes)
+            with self.subTest(changes=changes):
+                self.assertEqual(reader.project_records(
+                    [record], audit_surface='detalhe_regional', regional_scope='REG_TLSV_POA'), [record])
+        self.assertEqual(reader.read_audit_snapshot()['por_superficie']['detalhe_regional']['fontes']['postgresql'], 0)
 
     def test_local_newer_conflicting_and_maintenance_evidence_is_preserved(self):
         self.load()
@@ -170,7 +237,8 @@ class SwitchRegionalReaderTest(unittest.TestCase):
     def test_actual_route_scopes_access_before_projecting_only_requested_regional(self):
         self.load()
         helper, _, _, _ = self.helper()
-        groups = {'REG_TLSV_POA': [self.record], 'REG_DENIED': [dict(self.record, hostid='999')]}
+        canonical = dict(self.record, regional='REG_TLSV_POA')
+        groups = {'REG_TLSV_POA': [canonical], 'REG_DENIED': [dict(self.record, hostid='999')]}
         manager = MagicMock()
         manager.regionais = {'regionais': {'REG_TLSV_POA': {'nome': 'Synthetic'}, 'REG_DENIED': {'nome': 'Denied'}}}
         flash = MagicMock()
@@ -202,8 +270,9 @@ class SwitchRegionalReaderTest(unittest.TestCase):
             project.assert_not_called()
             response = app.test_client().get('/regional/REG_TLSV_POA')
         self.assertEqual(response.status_code, 200)
-        project.assert_called_once_with([self.record], audit_surface='detalhe_regional')
+        project.assert_called_once_with([canonical], audit_surface='detalhe_regional', regional_scope='REG_TLSV_POA')
         self.assertNotIn('999', response.get_data(as_text=True))
+        self.assertEqual(reader.read_audit_snapshot()['por_superficie']['detalhe_regional']['fontes']['postgresql'], 1)
         flash.assert_not_called()
 
 

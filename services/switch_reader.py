@@ -278,16 +278,25 @@ def lookup(record, *, cache_key=None):
     return dict(item) if item is not None else None
 
 
-def _project_observation(record, observation):
+def _project_observation(record, observation, *, regional_scope=None):
     original = dict(record)
     if any(original.get(key) is not None and type(original[key]) is not bool
            for key in ('ativo', 'em_manutencao')):
         return original, 'cache_local'
+    binding_matches = observation is not None and original.get('regional') == observation['regional_origem']
+    if observation is not None and regional_scope is not None:
+        # Operational state uses the canonical code; SQL retains both the code and raw origin.
+        binding_matches = (
+            observation['codigo_regional'] == regional_scope
+            and original.get('regional') in {regional_scope, observation['regional_origem']}
+            and (original.get('regional_zabbix') in (None, '')
+                 or original['regional_zabbix'] == observation['regional_origem'])
+        )
     if (observation is None or original.get('ativo') is False
             or original.get('em_manutencao') is True
             or original.get('status') not in {'online', 'offline', 'warning'}
             or observation['status'] not in {'online', 'offline', 'warning', 'maintenance', 'inativo'}
-            or original.get('regional') != observation['regional_origem']
+            or not binding_matches
             or original.get('ip') not in {observation['endereco'], observation['ip']}):
         return original, 'cache_local'
     try:
@@ -324,10 +333,14 @@ def _project_observation(record, observation):
         return original, 'cache_local'
 
 
-def project_records(records, *, cache_keys=None, audit_surface='switches'):
+def project_records(records, *, cache_keys=None, audit_surface='switches', regional_scope=None):
     global _last_projection, _protected_count
     if audit_surface not in READ_SURFACES:
         raise ValueError('Superficie de leitura desconhecida.')
+    if regional_scope is not None and (
+            audit_surface != 'detalhe_regional' or not isinstance(regional_scope, str)
+            or not regional_scope.strip() or regional_scope != regional_scope.strip()):
+        raise ValueError('Escopo regional de leitura invalido.')
     records = list(records)
     keys = list(cache_keys) if cache_keys is not None else [None] * len(records)
     if len(keys) != len(records):
@@ -339,7 +352,7 @@ def project_records(records, *, cache_keys=None, audit_surface='switches'):
     counts = {'postgresql': 0, 'cache_local': 0}
     protected = 0
     for item, key in zip(records, keys):
-        projected, source = _project_observation(item, _find(snapshot, item, key))
+        projected, source = _project_observation(item, _find(snapshot, item, key), regional_scope=regional_scope)
         result.append(projected)
         counts[source] += 1
         protected += (source == 'cache_local' and (
