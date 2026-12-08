@@ -167,7 +167,7 @@ class SwitchCardsReaderTest(unittest.TestCase):
         self.assertTrue(result['telemetria_disponivel'])
         observed = result['leituras_observadas']
         self.assertEqual(observed['fontes']['postgresql'], 1)
-        for surface in reader.READ_SURFACES:
+        for surface in ('switches', 'detalhe_regional', 'regionais'):
             self.assertEqual(observed['por_superficie'][surface]['fontes'], {'postgresql': 1, 'cache_local': 0})
         self.assertNotIn(self.record['ip'], output.getvalue())
 

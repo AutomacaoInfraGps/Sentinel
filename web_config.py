@@ -5342,6 +5342,23 @@ def _reconcile_notification_servers(operational_servers):
     return reconciled
 
 
+def _projetar_switches_notificacoes(records):
+    projected = [dict(record) for record in records]
+    by_region = {}
+    for index, record in enumerate(projected):
+        code = record.get('regional')
+        if isinstance(code, str) and code.strip() and code == code.strip():
+            by_region.setdefault(code, []).append(index)
+    for code, indexes in by_region.items():
+        batch = switch_reader.project_records(
+            [projected[index] for index in indexes],
+            audit_surface='notificacoes', regional_scope=code,
+        )
+        for index, record in zip(indexes, batch):
+            projected[index] = record
+    return projected
+
+
 def _notification_payload():
     """Projeta os alertas ja coletados, com escopo e leitura do usuario atual."""
     state = load_operational_state()
@@ -5371,6 +5388,8 @@ def _notification_payload():
         records_by_group["vpns"] = fortimanager_vpn_reader.project_records(
             records_by_group.get("vpns") or [], audit_surface='notificacoes',
         )
+    if "switches" not in stale_groups and records_by_group.get("switches"):
+        records_by_group["switches"] = _projetar_switches_notificacoes(records_by_group["switches"])
     can_operate = can_operate_sentinel(user_groups)
     if can_operate:
         central_admins = _notification_central_admin_baseline_records()
