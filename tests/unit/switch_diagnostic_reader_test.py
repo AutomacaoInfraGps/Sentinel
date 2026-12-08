@@ -16,11 +16,10 @@ class SwitchDiagnosticReaderTest(unittest.TestCase):
     enable = fixtures.SwitchReaderTest.enable
     load = fixtures.SwitchReaderTest.load
 
-    def test_validation_reasons_are_distinct_without_changing_acceptance(self):
+    def test_validation_failure_reasons_remain_distinct(self):
         changed = list(self.rows[0])
         changed[15] = 'offline'
         for publication, rows, marker, now, reason in (
-            (replace(self.publication, full_inventory=False), self.rows, self.marker, self.now, 'publicacao_incremental'),
             (replace(self.publication, rows=()), [], self.marker, self.now, 'publicacao_vazia'),
             (self.publication, self.rows, self.marker, self.now.replace(tzinfo=None), 'data_validacao_invalida'),
             (self.publication, self.rows, self.marker, self.now - timedelta(seconds=1), 'publicacao_futura'),

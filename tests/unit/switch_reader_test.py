@@ -105,11 +105,10 @@ class SwitchReaderTest(unittest.TestCase):
         self.assertEqual(calls[-1].args[1], (reader.SOURCE,))
         self.assertTrue(all(call.args[0].startswith(('SET ', 'SELECT ')) for call in calls))
 
-    def test_full_publication_and_row_equality_are_required_not_just_marker(self):
+    def test_published_row_equality_is_required_not_just_marker(self):
         altered = list(self.rows[0])
         altered[15] = 'offline'
-        cases = ((replace(self.publication, full_inventory=False), self.rows, self.marker),
-                 (self.publication, [], self.marker), (self.publication, [tuple(altered)], self.marker),
+        cases = ((self.publication, [], self.marker), (self.publication, [tuple(altered)], self.marker),
                  (self.publication, self.rows, None),
                  (self.publication, self.rows, (self.now, 'wrong-digest')),
                  (self.publication, self.rows * 2, self.marker))

@@ -100,9 +100,7 @@ def enabled():
 
 
 def prepare_snapshot(publication, rows, marker, now):
-    """Require an exact, fully reconciled publication, not marker equality alone."""
-    if not publication.full_inventory:
-        raise SwitchReadError('publicacao_incremental')
+    """Expose only exactly reconciled published identities, including partial batches."""
     if not publication.rows:
         raise SwitchReadError('publicacao_vazia')
     if now.utcoffset() is None:
@@ -115,11 +113,15 @@ def prepare_snapshot(publication, rows, marker, now):
         raise SwitchReadError('estrutura_invalida') from None
     if not report['marcador_confere_com_publicacao']:
         raise SwitchReadError('marcador_divergente')
-    if not report['conteudo_integral_confere']:
+    if (report['ausentes_no_banco']
+            or report['comparacao']['linhas_integralmente_iguais'] != len(publication.rows)
+            or (publication.full_inventory and report['presentes_fora_da_publicacao'])):
         raise SwitchReadError('conteudo_divergente')
+    published_keys = {row[:2] for row in publication.rows}
     result = {}
     for row in rows:
-        if not row[-1]:
+        # Unpublished SQL rows are not evidence for this batch; requests keep their local data.
+        if not row[-1] or row[:2] not in published_keys:
             continue
         item = dict(zip(COLUMNS, row[:-1]))
         if item['ultima_verificacao'] is not None and item['ultima_verificacao'] > now:
