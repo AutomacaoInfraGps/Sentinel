@@ -5748,6 +5748,7 @@ def listar_regionais():
                     regional_info,
                     switches_operacionais_agrupados=switches_operacionais_agrupados,
                     agrupamento_precarregado=True,
+                    audit_surface='regionais',
                 )
                 vpns = [
                     dict(vpn)
