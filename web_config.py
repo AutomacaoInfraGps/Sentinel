@@ -5415,6 +5415,13 @@ def _notification_payload():
         )
     if "switches" not in stale_groups and records_by_group.get("switches"):
         records_by_group["switches"] = _projetar_switches_notificacoes(records_by_group["switches"])
+    if "links" not in stale_groups and records_by_group.get("links"):
+        try:
+            from services.link_reader import project_records as project_links
+
+            records_by_group["links"] = project_links(records_by_group["links"], audit_surface='notificacoes')
+        except Exception:
+            pass
     can_operate = can_operate_sentinel(user_groups)
     if can_operate:
         central_admins = _notification_central_admin_baseline_records()
