@@ -26,7 +26,7 @@ CONFIG_PATH = ROOT / 'instance/operational-postgres-links-read.json'
 STATUS_PATH = ROOT / 'output/links_postgres_read_status.json'
 REFRESH_SECONDS = 5
 SNAPSHOT_TTL_SECONDS = 10
-READ_SURFACES = ('links',)
+READ_SURFACES = ('links', 'detalhe_regional')
 _snapshot = {}
 _loaded_at = None
 _lock = threading.Lock()
@@ -34,6 +34,7 @@ _startup_lock = threading.Lock()
 _worker = None
 _read_counts = {'postgresql': 0, 'cache_local': 0}
 _last_projection = None
+_surface_reads = {}
 _started_at = datetime.now(timezone.utc).isoformat()
 FAILURE_CODES = frozenset({
     'contexto_nao_autorizado', 'data_invalida', 'publicacao_futura', 'estrutura_invalida',
@@ -138,6 +139,12 @@ def read_audit_snapshot():
             'desde_inicio_processo_em_utc': _started_at,
             'ultima_projecao_em_utc': _last_projection,
             'contagens_sao_projecoes_nao_links_unicos': True,
+            'por_superficie': {
+                'links': {'fontes': dict(_read_counts), 'ultima_projecao_em_utc': _last_projection},
+                **{name: {'fontes': dict(item['fontes']),
+                          'ultima_projecao_em_utc': item['ultima_projecao_em_utc']}
+                   for name, item in _surface_reads.items()},
+            },
         }
 
 
@@ -270,8 +277,10 @@ def _project_with_source(record, observation):
         return original, 'cache_local'
 
 
-def project_records(records, *, regional=None):
+def project_records(records, *, regional=None, audit_surface='links'):
     global _last_projection
+    if audit_surface not in READ_SURFACES:
+        raise ValueError('Superficie de leitura desconhecida.')
     records = list(records)
     if not records:
         return []
@@ -283,9 +292,18 @@ def project_records(records, *, regional=None):
         result.append(projected)
         counts[source] += 1
     with _lock:
-        for source, count in counts.items():
-            _read_counts[source] += count
-        _last_projection = _now().isoformat()
+        stamp = _now().isoformat()
+        if audit_surface == 'links':
+            for source, count in counts.items():
+                _read_counts[source] += count
+            _last_projection = stamp
+        else:
+            surface = _surface_reads.setdefault(audit_surface, {
+                'fontes': {'postgresql': 0, 'cache_local': 0}, 'ultima_projecao_em_utc': None,
+            })
+            for source, count in counts.items():
+                surface['fontes'][source] += count
+            surface['ultima_projecao_em_utc'] = stamp
     return result
 
 

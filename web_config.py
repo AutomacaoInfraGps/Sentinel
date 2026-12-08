@@ -6041,18 +6041,28 @@ def _obter_links_detalhe_regional(
     regional_info,
     operational_state=None,
     available_regionals=None,
+    *,
+    audit_surface=None,
 ):
     links_canonicos = _obter_links_internet_exibicao(regional_info)
     if isinstance((regional_info or {}).get("links_internet_auto"), list):
-        return links_canonicos
+        links = links_canonicos
+    else:
+        links_operacionais = _fresh_operational_records(
+            "links",
+            codigo_regional,
+            state=operational_state,
+            available_regionals=available_regionals,
+        )
+        links = links_operacionais or links_canonicos
+    if audit_surface is not None and links:
+        try:
+            from services.link_reader import project_records
 
-    links_operacionais = _fresh_operational_records(
-        "links",
-        codigo_regional,
-        state=operational_state,
-        available_regionals=available_regionals,
-    )
-    return links_operacionais or links_canonicos
+            return project_records(links, regional=codigo_regional, audit_surface=audit_surface)
+        except Exception:
+            return [dict(link) for link in links]
+    return links
 
 
 def _obter_vpns_detalhe_regional(
@@ -6188,6 +6198,7 @@ def detalhar_regional(codigo_regional):
             regional_info,
             operational_state=operational_state,
             available_regionals=available_regionals,
+            audit_surface='detalhe_regional',
         )
         for link in links_fonte:
             link_completo = _preparar_link_para_template(link)
