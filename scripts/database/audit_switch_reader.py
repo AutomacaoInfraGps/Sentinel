@@ -23,6 +23,28 @@ def _timestamp(value):
     return stamp.astimezone(timezone.utc).isoformat()
 
 
+def _audit_counts(item):
+    counts = item['fontes']
+    protected = item['status_protegido_preservado']
+    if (not isinstance(counts, dict) or set(counts) != {'postgresql', 'cache_local'}
+            or any(type(value) is not int or value < 0 for value in counts.values())
+            or type(protected) is not int or not 0 <= protected <= counts['cache_local']):
+        raise ValueError()
+    return {
+        'fontes': dict(counts), 'status_protegido_preservado': protected,
+        'ultima_projecao_em_utc': _timestamp(item.get('ultima_projecao_em_utc')),
+    }
+
+
+def _audit_surfaces(observed):
+    surfaces = observed.get('por_superficie', {})
+    if not isinstance(surfaces, dict) or set(surfaces) - set(reader.READ_SURFACES):
+        raise ValueError()
+    if any(not isinstance(item, dict) for item in surfaces.values()):
+        raise ValueError()
+    return {name: _audit_counts(item) for name, item in surfaces.items()}
+
+
 def _observed_status():
     status = json.loads(reader.STATUS_PATH.read_text(encoding='utf-8'))
     published = datetime.fromisoformat(status['consultado_em_utc'])
@@ -49,6 +71,7 @@ def _observed_status():
             'desde_inicio_processo_em_utc': _timestamp(observed.get('desde_inicio_processo_em_utc')),
             'ultima_projecao_em_utc': _timestamp(observed.get('ultima_projecao_em_utc')),
             'contagens_sao_projecoes_nao_switches_unicos': True,
+            'por_superficie': _audit_surfaces(observed),
         },
     }
 
@@ -61,7 +84,7 @@ def main(argv=None):
         'modo': 'auditoria_preparacao_leitor_switches',
         'leitura_postgresql_habilitada': reader.enabled(),
         'integracao_telas_ativada': reader.enabled(), 'worker_instalado': True,
-        'superficies_preparadas': ['switches'],
+        'superficies_preparadas': list(reader.READ_SURFACES),
         'fallback_local_preservado': True, 'postgresql_acessado': False,
         'coletor_executado': False, 'zabbix_consultado': False,
         'jobs_executados': False, 'arquivos_modificados': False,

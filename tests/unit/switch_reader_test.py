@@ -36,6 +36,7 @@ class SwitchReaderTest(unittest.TestCase):
             patch.object(reader, '_worker', None),
             patch.object(reader, '_read_counts', {'postgresql': 0, 'cache_local': 0}),
             patch.object(reader, '_last_projection', None), patch.object(reader, '_protected_count', 0),
+            patch.object(reader, '_surface_reads', {}),
             patch.object(reader, '_now', return_value=self.now),
             patch.object(reader, 'monotonic', return_value=100.0),
             patch.dict(os.environ, {'COMPUTERNAME': 'RIGEL', 'SENTINEL_RUNTIME_MODE': 'production'}),

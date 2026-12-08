@@ -22,6 +22,7 @@ CONFIG_PATH = ROOT / 'instance/operational-postgres-switches-read.json'
 STATUS_PATH = ROOT / 'output/switches_postgres_read_status.json'
 REFRESH_SECONDS = 5
 SNAPSHOT_TTL_SECONDS = 10
+READ_SURFACES = ('switches', 'detalhe_regional')
 _snapshot = {}
 _loaded_at = None
 _lock = threading.Lock()
@@ -30,6 +31,7 @@ _worker = None
 _read_counts = {'postgresql': 0, 'cache_local': 0}
 _last_projection = None
 _protected_count = 0
+_surface_reads = {}
 _started_at = datetime.now(timezone.utc).isoformat()
 MAINTENANCE_FIELDS = {
     'em_manutencao': 'em_manutencao', 'maintenance_status': 'maintenance_status',
@@ -174,6 +176,18 @@ def read_audit_snapshot():
             'desde_inicio_processo_em_utc': _started_at,
             'ultima_projecao_em_utc': _last_projection,
             'contagens_sao_projecoes_nao_switches_unicos': True,
+            'por_superficie': {
+                'switches': {
+                    'fontes': dict(_read_counts),
+                    'status_protegido_preservado': _protected_count,
+                    'ultima_projecao_em_utc': _last_projection,
+                },
+                **{name: {
+                    'fontes': dict(item['fontes']),
+                    'status_protegido_preservado': item['status_protegido_preservado'],
+                    'ultima_projecao_em_utc': item['ultima_projecao_em_utc'],
+                } for name, item in _surface_reads.items()},
+            },
         }
 
 
@@ -185,7 +199,7 @@ def _publish_status(mode, count, *, diagnostic=None):
             json.dump({
                 'modo': mode, 'switches': count, 'consultado_em_utc': _now().isoformat(),
                 'leitura_postgresql_habilitada': enabled(), 'fallback_local_preservado': True,
-                'superficies_preparadas': ['switches'], 'leituras_observadas': read_audit_snapshot(),
+                'superficies_preparadas': list(READ_SURFACES), 'leituras_observadas': read_audit_snapshot(),
                 'diagnostico': sanitize_diagnostic(diagnostic),
             }, stream, ensure_ascii=True, allow_nan=False)
         os.replace(temporary, STATUS_PATH)
@@ -308,8 +322,10 @@ def _project_observation(record, observation):
         return original, 'cache_local'
 
 
-def project_records(records, *, cache_keys=None):
+def project_records(records, *, cache_keys=None, audit_surface='switches'):
     global _last_projection, _protected_count
+    if audit_surface not in READ_SURFACES:
+        raise ValueError('Superficie de leitura desconhecida.')
     records = list(records)
     keys = list(cache_keys) if cache_keys is not None else [None] * len(records)
     if len(keys) != len(records):
@@ -328,10 +344,21 @@ def project_records(records, *, cache_keys=None):
             item.get('em_manutencao') is True or item.get('ativo') is False
             or item.get('status') not in {'online', 'offline', 'warning'}))
     with _lock:
-        for source, count in counts.items():
-            _read_counts[source] += count
-        _protected_count += protected
-        _last_projection = _now().isoformat()
+        stamp = _now().isoformat()
+        if audit_surface == 'switches':
+            for source, count in counts.items():
+                _read_counts[source] += count
+            _protected_count += protected
+            _last_projection = stamp
+        else:
+            surface = _surface_reads.setdefault(audit_surface, {
+                'fontes': {'postgresql': 0, 'cache_local': 0},
+                'status_protegido_preservado': 0, 'ultima_projecao_em_utc': None,
+            })
+            for source, count in counts.items():
+                surface['fontes'][source] += count
+            surface['status_protegido_preservado'] += protected
+            surface['ultima_projecao_em_utc'] = stamp
     return result
 
 
