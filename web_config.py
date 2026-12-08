@@ -8247,6 +8247,33 @@ def api_background_job_status(job_id):
 
 # === ROTAS DE LINKS DE INTERNET ===
 
+def _projetar_links_pagina(links, links_por_regional):
+    records = {}
+    for link in [*links, *(item for group in links_por_regional.values() for item in group)]:
+        records.setdefault(id(link), link)
+    originals = list(records.values())
+    if not originals:
+        return [], {}
+    try:
+        from services.link_reader import project_records
+
+        # The page labels regionals by display name; only the explicit catalog code is an identity.
+        candidates = [dict(link, regional=link.get('codigo_regional')) for link in originals]
+        projected = project_records(candidates)
+        for original, item in zip(originals, projected):
+            if 'regional' in original:
+                item['regional'] = original['regional']
+            else:
+                item.pop('regional', None)
+    except Exception:
+        projected = [dict(link) for link in originals]
+    by_object = dict(zip(records, projected))
+    return ([by_object[id(link)] for link in links], {
+        name: [by_object[id(link)] for link in group]
+        for name, group in links_por_regional.items()
+    })
+
+
 @app.route('/links')
 @login_required
 def listar_links():
@@ -8273,11 +8300,12 @@ def listar_links():
             link for link in resultado.get('links', [])
             if link_permitido(link)
         ]
-        links_por_regional = {
-            regional: links
-            for regional, links in resultado.get('links_por_regional', {}).items()
-            if links and link_permitido(links[0], regional)
-        }
+        links_por_regional = {}
+        for regional, group in resultado.get('links_por_regional', {}).items():
+            permitted = [link for link in group if link_permitido(link, regional)]
+            if permitted:
+                links_por_regional[regional] = permitted
+        links_permitidos, links_por_regional = _projetar_links_pagina(links_permitidos, links_por_regional)
         resumo_links = {
             'total_regionais': len(links_por_regional),
             'total_links': len(links_permitidos),

@@ -1,8 +1,9 @@
-"""Disabled-by-default link memory reader; no web integration or worker is installed."""
+"""Opt-in link memory reader; page requests never open SQL or run collectors."""
 
 from datetime import datetime, timezone
 import json
 import os
+import tempfile
 from pathlib import Path
 import threading
 from time import monotonic
@@ -22,10 +23,18 @@ from services.operational_postgres import SOURCE_TIMEZONE
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG_PATH = ROOT / 'instance/operational-postgres-links-read.json'
+STATUS_PATH = ROOT / 'output/links_postgres_read_status.json'
+REFRESH_SECONDS = 5
 SNAPSHOT_TTL_SECONDS = 10
+READ_SURFACES = ('links',)
 _snapshot = {}
 _loaded_at = None
 _lock = threading.Lock()
+_startup_lock = threading.Lock()
+_worker = None
+_read_counts = {'postgresql': 0, 'cache_local': 0}
+_last_projection = None
+_started_at = datetime.now(timezone.utc).isoformat()
 FAILURE_CODES = frozenset({
     'contexto_nao_autorizado', 'data_invalida', 'publicacao_futura', 'estrutura_invalida',
     'publicacao_divergente', 'catalogo_atual_divergente', 'observacao_invalida', 'falha_na_leitura',
@@ -122,10 +131,42 @@ def _clear():
         _snapshot, _loaded_at = {}, None
 
 
-def refresh():
+def read_audit_snapshot():
+    with _lock:
+        return {
+            'superficie': 'links', 'fontes': dict(_read_counts),
+            'desde_inicio_processo_em_utc': _started_at,
+            'ultima_projecao_em_utc': _last_projection,
+            'contagens_sao_projecoes_nao_links_unicos': True,
+        }
+
+
+def _publish_status(mode, count, diagnostic=None):
+    STATUS_PATH.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, temporary = tempfile.mkstemp(dir=STATUS_PATH.parent, prefix='.link-read-', suffix='.tmp')
+    try:
+        with os.fdopen(descriptor, 'w', encoding='utf-8') as stream:
+            json.dump({
+                'modo': mode, 'links': count, 'consultado_em_utc': _now().isoformat(),
+                'leitura_postgresql_habilitada': enabled(),
+                'leituras_observadas': read_audit_snapshot(),
+                'diagnostico': diagnostic if diagnostic in FAILURE_CODES else None,
+            }, stream, ensure_ascii=True, allow_nan=False)
+        os.replace(temporary, STATUS_PATH)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
+def refresh(logger=None):
     global _snapshot, _loaded_at
     if not enabled():
         _clear()
+        if allowed_runtime() and STATUS_PATH.exists():
+            try:
+                _publish_status('desabilitado', 0)
+            except Exception:
+                pass
         return False
     try:
         snapshot = fetch_snapshot()
@@ -134,9 +175,17 @@ def refresh():
             return False
         with _lock:
             _snapshot, _loaded_at = snapshot, monotonic()
+        _publish_status('leitura_preparada', len(snapshot))
         return True
-    except Exception:
+    except Exception as exc:
         _clear()
+        code = exc.code if isinstance(exc, LinkReadError) else 'falha_na_leitura'
+        if logger is not None:
+            logger.warning('Leitura SQL de links indisponivel; fallback local preservado. codigo=%s', code)
+        try:
+            _publish_status('indisponivel_fallback_local', 0, code)
+        except Exception:
+            pass
         return False
 
 
@@ -170,6 +219,10 @@ def lookup(record, *, regional=None):
 
 
 def _project_observation(record, observation):
+    return _project_with_source(record, observation)[0]
+
+
+def _project_with_source(record, observation):
     original = dict(record)
     if (observation is None or original.get('coleta_status_confirmada') is not True
             or original.get('coleta_status_origem') not in BASES
@@ -178,7 +231,7 @@ def _project_observation(record, observation):
             or original.get('ativo') is False or original.get('em_manutencao') is True
             or any(original.get(key) is not None and type(original[key]) is not bool
                    for key in ('ativo', 'em_manutencao'))):
-        return original
+        return original, 'cache_local'
     try:
         if (_endpoint(original.get('fortigate_host')) != observation['fortigate_host']
                 or _integer(original.get('fortigate_porta'), 1, 65535) != observation['fortigate_porta']
@@ -190,39 +243,69 @@ def _project_observation(record, observation):
                 or any(_text(original.get(field), 120) != observation[field]
                        for field in ('firewall_serial', 'vdom', 'origem_sync'))
                 or original.get('ativo') != observation['ativo']):
-            return original
+            return original, 'cache_local'
         previous = _aware_time(original.get('coletado_em'))
         observed = observation['coletado_em']
         if observed < previous or observed > _now():
-            return original
+            return original, 'cache_local'
         values = {field: observation[field] for field in OBSERVATION_FIELDS}
         if observed == previous:
-            return original
+            matches = all(original.get(field) == value for field, value in values.items())
+            return original, 'postgresql' if matches else 'cache_local'
         # Never attribute raw diagnostics/SLA evidence from an older attempt to a SQL observation.
         if any(original.get(field) for field in ('sla_data', 'status_reason', 'status_details', 'warning_resumo', 'erro')):
-            return original
+            return original, 'cache_local'
         collected = datetime.fromisoformat(original['coletado_em'].replace('Z', '+00:00'))
         verified = datetime.fromisoformat(original['ultima_verificacao'].replace('Z', '+00:00'))
         verified_moment = verified.replace(tzinfo=ZoneInfo(SOURCE_TIMEZONE)) if verified.tzinfo is None else verified
         if verified_moment > observed:
-            return original
+            return original, 'cache_local'
         values['coletado_em'] = observed.astimezone(collected.tzinfo).isoformat()
         values['ultima_verificacao'] = (
             observed.astimezone(ZoneInfo(SOURCE_TIMEZONE)).replace(tzinfo=None).isoformat()
             if verified.tzinfo is None else observed.astimezone(verified.tzinfo).isoformat())
         original.update(values)
-        return original
+        return original, 'postgresql'
     except (ValueError, TypeError, KeyError, AttributeError):
-        return original
+        return original, 'cache_local'
 
 
 def project_records(records, *, regional=None):
+    global _last_projection
     records = list(records)
     if not records:
         return []
     snapshot = _batch_snapshot()
-    return [_project_observation(record, _find(snapshot, record, regional)) for record in records]
+    result = []
+    counts = {'postgresql': 0, 'cache_local': 0}
+    for record in records:
+        projected, source = _project_with_source(record, _find(snapshot, record, regional))
+        result.append(projected)
+        counts[source] += 1
+    with _lock:
+        for source, count in counts.items():
+            _read_counts[source] += count
+        _last_projection = _now().isoformat()
+    return result
 
 
 def project(record, *, regional=None):
     return project_records([record], regional=regional)[0]
+
+
+def start_reader(logger=None):
+    global _worker
+    if not allowed_runtime():
+        return None
+    with _startup_lock:
+        if _worker is not None and _worker.is_alive():
+            return _worker
+
+        def run():
+            while True:
+                refresh(logger)
+                threading.Event().wait(REFRESH_SECONDS)
+
+        _worker = threading.Thread(target=run, name='link-sql-reader', daemon=True)
+        _worker.start()
+        return _worker

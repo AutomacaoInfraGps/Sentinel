@@ -22,6 +22,7 @@ class LinkReaderTest(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.config = Path(temporary.name) / 'read.json'
+        self.status = Path(temporary.name) / 'status.json'
         self.now = NOW
         self.record = record()
         self.current = payload([self.record])
@@ -31,6 +32,8 @@ class LinkReaderTest(unittest.TestCase):
         self.snapshot = reader.prepare_snapshot(self.publication, self.rows, self.markers, self.current, self.now)
         for context in (
             patch.object(reader, 'CONFIG_PATH', self.config), patch.object(reader, '_snapshot', {}),
+            patch.object(reader, 'STATUS_PATH', self.status), patch.object(reader, '_read_counts', {'postgresql': 0, 'cache_local': 0}),
+            patch.object(reader, '_last_projection', None), patch.object(reader, '_worker', None),
             patch.object(reader, '_loaded_at', None), patch.object(reader, '_now', return_value=self.now),
             patch.object(reader, 'monotonic', return_value=100.0),
             patch.dict(os.environ, {'COMPUTERNAME': 'RIGEL', 'SENTINEL_RUNTIME_MODE': 'production'}),
@@ -162,7 +165,7 @@ class LinkReaderTest(unittest.TestCase):
         self.assertEqual(sum(sql.startswith('SELECT') for sql in statements), 2)
         self.assertTrue(all(sql.startswith(('SELECT', 'SET')) for sql in statements))
 
-    def test_sql_failure_clears_memory_and_never_writes_status_or_changes_flag(self):
+    def test_sql_failure_clears_memory_and_publishes_only_safe_status_without_changing_flag(self):
         self.load()
         before = self.config.read_bytes()
         with patch.object(reader, 'fetch_snapshot', side_effect=RuntimeError('PRIVATE')):
@@ -170,7 +173,10 @@ class LinkReaderTest(unittest.TestCase):
         self.assertEqual(reader._snapshot, {})
         self.assertIsNone(reader._loaded_at)
         self.assertEqual(self.config.read_bytes(), before)
-        self.assertEqual([path.name for path in self.config.parent.iterdir()], ['read.json'])
+        status = json.loads(self.status.read_text())
+        self.assertEqual(status['modo'], 'indisponivel_fallback_local')
+        self.assertEqual(status['diagnostico'], 'falha_na_leitura')
+        self.assertNotIn('PRIVATE', self.status.read_text())
 
     def test_disable_during_fetch_discards_result(self):
         with patch.object(reader, 'enabled', side_effect=[True, False]), \
@@ -292,10 +298,10 @@ class LinkReaderTest(unittest.TestCase):
         self.assertEqual(result['modo_verificacao'], 'link_mode')
         self.assertIsNone(result['packet_loss_percent'])
 
-    def test_reader_is_not_referenced_by_web_or_startup_and_example_is_disabled(self):
+    def test_pilot_is_referenced_by_web_and_startup_but_example_remains_disabled(self):
         root = Path(__file__).resolve().parents[2]
         for name in ('web_config.py', 'run_web_service.py'):
-            self.assertNotIn('link_reader', (root / name).read_text(encoding='utf-8-sig'))
+            self.assertIn('link_reader', (root / name).read_text(encoding='utf-8-sig'))
         example = root / 'scripts/database/operational-postgres-links-read.example.json'
         self.assertEqual(json.loads(example.read_text()), {'enabled': False})
 
@@ -305,9 +311,9 @@ class LinkReaderTest(unittest.TestCase):
         fetch.assert_not_called()
         result = json.loads(output.getvalue())
         self.assertFalse(result['leitura_postgresql_habilitada'])
-        self.assertFalse(result['worker_instalado'])
+        self.assertTrue(result['worker_instalado'])
         self.assertFalse(result['integracao_telas_ativada'])
-        self.assertEqual(result['superficies_preparadas'], [])
+        self.assertEqual(result['superficies_preparadas'], ['links'])
         self.assertFalse(result['postgresql_acessado'])
 
     def test_audit_explicit_sql_check_does_not_enable_flag_refresh_or_export_sensitive_fields(self):
