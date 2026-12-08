@@ -314,7 +314,7 @@ class LinkReaderTest(unittest.TestCase):
         self.assertFalse(result['leitura_postgresql_habilitada'])
         self.assertTrue(result['worker_instalado'])
         self.assertFalse(result['integracao_telas_ativada'])
-        self.assertEqual(result['superficies_preparadas'], ['links', 'detalhe_regional'])
+        self.assertEqual(result['superficies_preparadas'], ['links', 'detalhe_regional', 'regionais'])
         self.assertFalse(result['postgresql_acessado'])
 
     def test_audit_explicit_sql_check_does_not_enable_flag_refresh_or_export_sensitive_fields(self):

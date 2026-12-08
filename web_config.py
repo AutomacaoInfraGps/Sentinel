@@ -5783,10 +5783,15 @@ def listar_regionais():
                     _servidor_para_exibicao(servidor, codigo_regional)
                     for servidor in regional_info.get('servidores', [])
                 ]
-                links = [
-                    _preparar_link_para_template(link)
-                    for link in _obter_links_internet_exibicao(regional_info)
-                ]
+                links_fonte = _obter_links_internet_exibicao(regional_info)
+                if links_fonte:
+                    try:
+                        from services.link_reader import project_records as project_links
+
+                        links_fonte = project_links(links_fonte, regional=codigo_regional, audit_surface='regionais')
+                    except Exception:
+                        pass
+                links = [_preparar_link_para_template(link) for link in links_fonte]
                 _, switches = _obter_switches_detalhe_regional(
                     codigo_regional,
                     regional_info,
