@@ -22,7 +22,8 @@ CONFIG_PATH = ROOT / 'instance/operational-postgres-switches-read.json'
 STATUS_PATH = ROOT / 'output/switches_postgres_read_status.json'
 REFRESH_SECONDS = 5
 SNAPSHOT_TTL_SECONDS = 10
-READ_SURFACES = ('switches', 'detalhe_regional', 'regionais', 'notificacoes')
+READ_SURFACES = ('switches', 'detalhe_regional', 'regionais', 'notificacoes',
+                 'mapa', 'fluxo_neural', 'exportacao_fluxo_neural')
 _snapshot = {}
 _loaded_at = None
 _lock = threading.Lock()
@@ -338,7 +339,7 @@ def project_records(records, *, cache_keys=None, audit_surface='switches', regio
     if audit_surface not in READ_SURFACES:
         raise ValueError('Superficie de leitura desconhecida.')
     if regional_scope is not None and (
-            audit_surface not in {'detalhe_regional', 'regionais', 'notificacoes'}
+            audit_surface == 'switches'
             or not isinstance(regional_scope, str)
             or not regional_scope.strip() or regional_scope != regional_scope.strip()):
         raise ValueError('Escopo regional de leitura invalido.')

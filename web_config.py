@@ -5031,8 +5031,32 @@ def _montar_dados_mapa_monitoramento():
     }
 
 
+def _mapa_projetar_switches_leitura(payload, *, audit_surface):
+    changed = False
+    for regional in payload.get('regionais') or []:
+        code = regional.get('codigo')
+        if (not isinstance(code, str) or not code.strip() or code != code.strip()
+                or regional.get('em_manutencao') is True or regional.get('ativo') is False
+                or regional.get('status') in {'maintenance', 'inativo'}):
+            continue
+        items = regional.get('switches') or []
+        candidates = [dict(item, regional=item.get('regional', code)) for item in items]
+        projected = switch_reader.project_records(
+            candidates, audit_surface=audit_surface, regional_scope=code,
+        )
+        for original, observation in zip(items, projected):
+            updated = dict(original)
+            for field in ('status', 'ultima_verificacao', *switch_reader.MAINTENANCE_FIELDS):
+                if field in observation:
+                    updated[field] = observation[field]
+            if updated != original:
+                original.update(updated)
+                changed = True
+    return changed
+
+
 def _mapa_filtrar_payload_leitura(payload, *, audit_surface='mapa'):
-    """Project VPN evidence only into the scoped response copy, never its source cache."""
+    """Project operational evidence only into the scoped response copy, never its source cache."""
     groups = _current_user_groups()
     available_regionals = _available_regional_codes()
     filtered = filter_map_payload(payload, groups, available_regionals)
@@ -5069,7 +5093,8 @@ def _mapa_filtrar_payload_leitura(payload, *, audit_surface='mapa'):
         if updated != original:
             original.update(updated)
             changed = True
-    if changed:
+    switches_changed = _mapa_projetar_switches_leitura(filtered, audit_surface=audit_surface)
+    if changed or switches_changed:
         _mapa_recalcular_regionais({item['codigo']: item for item in filtered.get('regionais') or []})
         filtered = filter_map_payload(filtered, groups, available_regionals)
     return filtered

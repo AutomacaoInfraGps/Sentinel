@@ -221,7 +221,10 @@ class SwitchRegionalReaderTest(unittest.TestCase):
         fetch.assert_not_called()
         result = json.loads(output.getvalue())
         self.assertTrue(result['telemetria_disponivel'])
-        self.assertEqual(result['superficies_preparadas'], ['switches', 'detalhe_regional', 'regionais', 'notificacoes'])
+        self.assertEqual(result['superficies_preparadas'], [
+            'switches', 'detalhe_regional', 'regionais', 'notificacoes',
+            'mapa', 'fluxo_neural', 'exportacao_fluxo_neural',
+        ])
         self.assertEqual(result['leituras_observadas']['por_superficie']['detalhe_regional']['fontes']['postgresql'], 1)
         self.assertNotIn(self.record['ip'], output.getvalue())
 

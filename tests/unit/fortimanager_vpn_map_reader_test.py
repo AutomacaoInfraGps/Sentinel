@@ -33,6 +33,7 @@ class VPNMapReaderTest(unittest.TestCase):
             '_available_regional_codes': lambda: ['REG_A', 'REG_B'],
             'filter_map_payload': filter_map_payload,
             'fortimanager_vpn_reader': reader,
+            '_mapa_projetar_switches_leitura': lambda payload, **kwargs: False,
         }
         for name in ('_mapa_criar_regional', '_mapa_adicionar_alerta',
                      '_mapa_recalcular_regionais', '_mapa_filtrar_payload_leitura'):
