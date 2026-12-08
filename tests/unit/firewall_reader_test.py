@@ -21,11 +21,14 @@ class FirewallReaderTest(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.config = Path(temporary.name) / 'read.json'
         self.cache = Path(temporary.name) / 'cache.json'
+        self.status = Path(temporary.name) / 'status.json'
         self.payload = payload()
         self.prepare()
         for context in (
             patch.object(reader, 'CONFIG_PATH', self.config), patch.object(reader, 'CACHE_PATH', self.cache),
             patch.object(reader, '_snapshot', {}), patch.object(reader, '_loaded_at', None),
+            patch.object(reader, 'STATUS_PATH', self.status), patch.object(reader, '_read_counts', {'postgresql': 0, 'cache_local': 0}),
+            patch.object(reader, '_last_projection', None), patch.object(reader, '_worker', None),
             patch.object(reader, 'monotonic', return_value=100.0), patch.object(reader, '_now', return_value=self.now),
             patch.dict(os.environ, {'COMPUTERNAME': 'RIGEL', 'SENTINEL_RUNTIME_MODE': 'production'}),
         ):
@@ -211,7 +214,7 @@ class FirewallReaderTest(unittest.TestCase):
         self.assertTrue(all(sql.startswith(('SELECT', 'SET')) for sql in statements))
         self.assertEqual(sum(sql.startswith('SELECT') for sql in statements), 3)
 
-    def test_failed_refresh_clears_memory_without_files_or_flag_changes(self):
+    def test_failed_refresh_clears_memory_and_publishes_safe_status_without_flag_changes(self):
         self.load()
         before = self.config.read_bytes()
         with patch.object(reader, 'fetch_snapshot', side_effect=RuntimeError('SECRET_PRIVATE')):
@@ -219,7 +222,10 @@ class FirewallReaderTest(unittest.TestCase):
         self.assertIsNone(reader.lookup(self.record, regional='REG_PRIVATE'))
         self.assertEqual(reader._snapshot, {})
         self.assertEqual(self.config.read_bytes(), before)
-        self.assertEqual(list(self.config.parent.iterdir()), [self.config])
+        status = json.loads(self.status.read_text())
+        self.assertEqual(status['modo'], 'indisponivel_fallback_local')
+        self.assertEqual(status['diagnostico'], 'falha_na_leitura')
+        self.assertNotIn('SECRET_PRIVATE', self.status.read_text())
 
     def test_disable_during_fetch_discards_result(self):
         with patch.object(reader, 'enabled', side_effect=[True, False]), \
@@ -243,9 +249,9 @@ class FirewallReaderTest(unittest.TestCase):
         fetch.assert_not_called()
         result = json.loads(output.getvalue())
         self.assertFalse(result['leitura_postgresql_habilitada'])
-        self.assertFalse(result['worker_instalado'])
+        self.assertTrue(result['worker_instalado'])
         self.assertFalse(result['integracao_telas_ativada'])
-        self.assertEqual(result['superficies_preparadas'], [])
+        self.assertEqual(result['superficies_preparadas'], ['firewalls'])
         self.assertFalse(result['postgresql_acessado'])
 
     def test_explicit_database_check_never_enables_reader_refreshes_or_exports_secrets(self):
@@ -270,10 +276,11 @@ class FirewallReaderTest(unittest.TestCase):
                 self.assertEqual(audit.main(['--check-database']), 1)
             self.assertNotIn('SECRET_PRIVATE', output.getvalue())
 
-    def test_example_is_disabled_and_no_web_startup_or_collector_references_reader(self):
+    def test_example_stays_disabled_and_only_web_and_startup_reference_reader(self):
         root = Path(__file__).resolve().parents[2]
-        for filename in ('web_config.py', 'run_web_service.py', 'services/operational_postgres.py'):
-            self.assertNotIn('firewall_reader', (root / filename).read_text(encoding='utf-8-sig'))
+        for filename in ('web_config.py', 'run_web_service.py'):
+            self.assertIn('firewall_reader', (root / filename).read_text(encoding='utf-8-sig'))
+        self.assertNotIn('firewall_reader', (root / 'services/operational_postgres.py').read_text(encoding='utf-8-sig'))
         self.assertEqual(json.loads((root / 'scripts/database/operational-postgres-firewalls-read.example.json').read_text()),
                          {'enabled': False})
 

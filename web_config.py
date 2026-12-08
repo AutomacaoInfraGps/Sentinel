@@ -8503,6 +8503,19 @@ def _invalidar_cache_dashboard(nome):
         current_app.logger.warning("Falha ao invalidar cache %s do dashboard: %s", nome, exc)
 
 
+def _projetar_firewalls_pagina(grouped, *, operational=False):
+    result = deepcopy(grouped)
+    try:
+        from services.firewall_reader import project_records
+
+        for code, records in result.items():
+            if records:
+                result[code] = project_records(records, regional=code, operational=operational)
+    except Exception:
+        return deepcopy(grouped)
+    return result
+
+
 @app.route('/firewalls')
 @login_required
 def listar_firewalls(return_data=False, force_refresh=False):
@@ -8572,7 +8585,11 @@ def listar_firewalls(return_data=False, force_refresh=False):
                 cached_firewalls = _filter_regional_dict_for_current_user(
                     cached.get("firewalls_por_regional", {})
                 )
+                if not return_data:
+                    cached_firewalls = deepcopy(cached_firewalls)
                 _conciliar_manutencao_firewalls(cached_firewalls)
+                if not return_data:
+                    cached_firewalls = _projetar_firewalls_pagina(cached_firewalls, operational=bool(firewalls_operacionais))
                 _preparar_datas_firewalls(cached_firewalls)
                 resumo_firewalls_cache = _recalcular_totais_firewalls(cached_firewalls)
                 if return_data:
@@ -8611,6 +8628,7 @@ def listar_firewalls(return_data=False, force_refresh=False):
 
             firewalls_visiveis = _filter_regional_dict_for_current_user(firewalls_anteriores)
             _conciliar_manutencao_firewalls(firewalls_visiveis)
+            firewalls_visiveis = _projetar_firewalls_pagina(firewalls_visiveis)
             _preparar_datas_firewalls(firewalls_visiveis)
             resumo_anterior = _recalcular_totais_firewalls(firewalls_visiveis)
             flash(
@@ -8876,6 +8894,7 @@ def listar_firewalls(return_data=False, force_refresh=False):
             return firewall_snapshot
 
         firewalls_por_regional = _filter_regional_dict_for_current_user(firewalls_por_regional)
+        firewalls_por_regional = _projetar_firewalls_pagina(firewalls_por_regional)
         resumo_firewalls = _recalcular_totais_firewalls(firewalls_por_regional)
 
         return render_template(

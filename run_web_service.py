@@ -148,6 +148,12 @@ def main():
             app.logger.warning('Nao foi possivel iniciar a leitura opcional de links; fallback local preservado.')
 
         try:
+            from services.firewall_reader import start_reader as start_firewall_reader
+            start_firewall_reader(app.logger)
+        except Exception:
+            app.logger.warning('Nao foi possivel iniciar a leitura opcional de firewalls; fallback local preservado.')
+
+        try:
             import gerenciador_atualizacoes
             threading.Thread(target=gerenciador_atualizacoes.start_update_threads, daemon=True).start()
         except Exception as exc:

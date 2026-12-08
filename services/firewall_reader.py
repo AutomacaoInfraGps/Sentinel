@@ -1,9 +1,10 @@
-"""Disabled-by-default firewall/license memory reader; no worker or web integration."""
+"""Opt-in firewall/license memory reader; requests never open SQL or run collectors."""
 
 from copy import deepcopy
 from datetime import datetime, timezone
 import json
 import os
+import tempfile
 from pathlib import Path
 import threading
 from time import monotonic
@@ -16,10 +17,18 @@ from services.operational_postgres import prepare_snapshot as prepare_cache_snap
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG_PATH = ROOT / 'instance/operational-postgres-firewalls-read.json'
+STATUS_PATH = ROOT / 'output/firewalls_postgres_read_status.json'
+REFRESH_SECONDS = 5
 SNAPSHOT_TTL_SECONDS = 10
+READ_SURFACES = ('firewalls',)
 _snapshot = {}
 _loaded_at = None
 _lock = threading.Lock()
+_startup_lock = threading.Lock()
+_worker = None
+_read_counts = {'postgresql': 0, 'cache_local': 0}
+_last_projection = None
+_started_at = datetime.now(timezone.utc).isoformat()
 FAILURE_CODES = frozenset({
     'contexto_nao_autorizado', 'data_invalida', 'publicacao_futura', 'estrutura_invalida',
     'marcador_divergente', 'conteudo_divergente', 'observacao_futura', 'falha_na_leitura',
@@ -118,10 +127,41 @@ def _clear():
         _snapshot, _loaded_at = {}, None
 
 
-def refresh():
+def read_audit_snapshot():
+    with _lock:
+        return {
+            'superficie': 'firewalls', 'fontes': dict(_read_counts),
+            'desde_inicio_processo_em_utc': _started_at,
+            'ultima_projecao_em_utc': _last_projection,
+            'contagens_sao_projecoes_nao_firewalls_unicos': True,
+        }
+
+
+def _publish_status(mode, count, diagnostic=None):
+    STATUS_PATH.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, temporary = tempfile.mkstemp(dir=STATUS_PATH.parent, prefix='.firewall-read-', suffix='.tmp')
+    try:
+        with os.fdopen(descriptor, 'w', encoding='utf-8') as stream:
+            json.dump({
+                'modo': mode, 'firewalls': count, 'consultado_em_utc': _now().isoformat(),
+                'leitura_postgresql_habilitada': enabled(), 'leituras_observadas': read_audit_snapshot(),
+                'diagnostico': diagnostic if diagnostic in FAILURE_CODES else None,
+            }, stream, ensure_ascii=True, allow_nan=False)
+        os.replace(temporary, STATUS_PATH)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
+def refresh(logger=None):
     global _snapshot, _loaded_at
     if not enabled():
         _clear()
+        if allowed_runtime() and STATUS_PATH.exists():
+            try:
+                _publish_status('desabilitado', 0)
+            except Exception:
+                pass
         return False
     try:
         snapshot = fetch_snapshot()
@@ -130,17 +170,33 @@ def refresh():
             return False
         with _lock:
             _snapshot, _loaded_at = snapshot, monotonic()
+        _publish_status('leitura_preparada', len(snapshot))
         return True
-    except Exception:
+    except Exception as exc:
         _clear()
+        code = exc.code if isinstance(exc, FirewallReadError) else 'falha_na_leitura'
+        if logger is not None:
+            logger.warning('Leitura SQL de firewalls indisponivel; fallback local preservado. codigo=%s', code)
+        try:
+            _publish_status('indisponivel_fallback_local', 0, code)
+        except Exception:
+            pass
         return False
 
 
-def lookup(record, *, regional=None):
+def _batch_snapshot():
     with _lock:
         if _loaded_at is None:
             return None
     if not enabled():
+        return None
+    with _lock:
+        age = monotonic() - _loaded_at if _loaded_at is not None else None
+        return dict(_snapshot) if age is not None and 0 <= age <= SNAPSHOT_TTL_SECONDS else None
+
+
+def _find(snapshot, record, regional):
+    if snapshot is None:
         return None
     code = record.get('regional') if regional is None else regional
     serial = record.get('serial')
@@ -149,8 +205,85 @@ def lookup(record, *, regional=None):
             or (regional is not None and record.get('regional') not in (None, code))
             or record.get('codigo_regional', code) != code):
         return None
+    return snapshot.get((code, serial.strip().upper()))
+
+
+def lookup(record, *, regional=None):
+    return deepcopy(_find(_batch_snapshot(), record, regional))
+
+
+def _operational_status(item):
+    availability = item['status_disponibilidade']
+    if availability in {'offline', 'inativo', 'unknown'}:
+        return availability
+    warning = any((license['notificacao_critica'] or license['notificacao_expirada'])
+                  and str(license['status'] or '').lower() != 'offline' for license in item['licencas'])
+    return 'warning' if warning else 'online'
+
+
+def _project_observation(record, observation, operational):
+    original = deepcopy(record)
+    if (observation is None or original.get('ativo') is False or original.get('em_manutencao') is True
+            or any(original.get(key) is not None and type(original[key]) is not bool
+                   for key in ('ativo', 'em_manutencao'))
+            or original.get('status') in {'maintenance', 'inativo', 'inactive', 'disabled'}
+            or original.get('status_disponibilidade') in {'maintenance', 'inativo', 'unknown'}):
+        return original, 'cache_local'
+    try:
+        code = observation['codigo_regional']
+        local = prepare_cache_snapshot({
+            'success': True, 'atualizado_em': _now().isoformat(),
+            'firewalls_por_regional': {code: [original]},
+        }).firewalls[0]
+        fields = dict(zip(FIREWALL_FIELDS, local[:11]))
+        observed = fields['ultima_verificacao']
+        # This pilot adopts concordant observations only, never relabeling different attempts.
+        if observed is None or observed > _now():
+            return original, 'cache_local'
+        if operational and original.get('status') == _operational_status(observation):
+            fields['status'] = observation['status']
+        licenses = tuple(dict(zip(LICENSE_FIELDS[1:], row)) for row in local[11])
+        if (any(fields[key] != observation[key] for key in FIREWALL_FIELDS)
+                or licenses != observation['licencas']):
+            return original, 'cache_local'
+        return original, 'postgresql'
+    except (ValueError, TypeError, KeyError, AttributeError):
+        return original, 'cache_local'
+
+
+def project_records(records, *, regional=None, operational=False):
+    global _last_projection
+    if type(operational) is not bool:
+        raise ValueError('Origem de exibicao invalida.')
+    records = list(records)
+    if not records:
+        return []
+    snapshot = _batch_snapshot()
+    result, counts = [], {'postgresql': 0, 'cache_local': 0}
+    for record in records:
+        projected, source = _project_observation(record, _find(snapshot, record, regional), operational)
+        result.append(projected)
+        counts[source] += 1
     with _lock:
-        age = monotonic() - _loaded_at if _loaded_at is not None else None
-        if age is None or not 0 <= age <= SNAPSHOT_TTL_SECONDS:
-            return None
-        return deepcopy(_snapshot.get((code, serial.strip().upper())))
+        for source, count in counts.items():
+            _read_counts[source] += count
+        _last_projection = _now().isoformat()
+    return result
+
+
+def start_reader(logger=None):
+    global _worker
+    if not allowed_runtime():
+        return None
+    with _startup_lock:
+        if _worker is not None and _worker.is_alive():
+            return _worker
+
+        def run():
+            while True:
+                refresh(logger)
+                threading.Event().wait(REFRESH_SECONDS)
+
+        _worker = threading.Thread(target=run, name='firewall-sql-reader', daemon=True)
+        _worker.start()
+        return _worker
