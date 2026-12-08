@@ -36,6 +36,46 @@ MAINTENANCE_FIELDS = {
     'maintenance_type': 'maintenance_type', 'maintenanceid': 'maintenance_id',
     'maintenance_scope': 'maintenance_scope',
 }
+FAILURE_CODES = frozenset({
+    'contexto_nao_autorizado', 'publicacao_incremental', 'publicacao_vazia',
+    'data_validacao_invalida', 'publicacao_futura', 'estrutura_invalida',
+    'marcador_divergente', 'conteudo_divergente', 'observacao_futura', 'falha_na_leitura',
+})
+FAILURE_STAGES = frozenset({
+    'leitura_publicacao', 'conexao', 'configuracao_transacao', 'identidade_sql',
+    'leitura_marcador', 'leitura_linhas', 'finalizacao_transacao',
+    'validacao', 'leitura_snapshot', 'publicacao_status',
+})
+
+
+def _sqlstate(value):
+    return value if (isinstance(value, str) and len(value) == 5
+                     and value.isascii() and all(character in 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'
+                                                for character in value)) else None
+
+
+def sanitize_diagnostic(value):
+    if not isinstance(value, dict):
+        return None
+    code, stage = value.get('codigo'), value.get('etapa')
+    return {
+        'codigo': code if isinstance(code, str) and code in FAILURE_CODES else 'falha_na_leitura',
+        'etapa': stage if isinstance(stage, str) and stage in FAILURE_STAGES else 'leitura_snapshot',
+        'sqlstate': _sqlstate(value.get('sqlstate')),
+    }
+
+
+class SwitchReadError(ValueError):
+    def __init__(self, code, stage='validacao', sqlstate=None):
+        self.diagnostic = sanitize_diagnostic({'codigo': code, 'etapa': stage, 'sqlstate': sqlstate})
+        super().__init__('Leitura SQL de switches nao confirmada.')
+
+
+def failure_summary(exc, stage='leitura_snapshot'):
+    if isinstance(exc, SwitchReadError):
+        return sanitize_diagnostic(exc.diagnostic)
+    return sanitize_diagnostic({'codigo': 'falha_na_leitura', 'etapa': stage,
+                                'sqlstate': getattr(exc, 'sqlstate', None)})
 
 
 def _now():
@@ -59,41 +99,65 @@ def enabled():
 
 def prepare_snapshot(publication, rows, marker, now):
     """Require an exact, fully reconciled publication, not marker equality alone."""
-    if (not publication.full_inventory or not publication.rows
-            or now.utcoffset() is None or publication.published_at > now):
-        raise ValueError('Inventario completo de switches nao confirmado.')
-    report = compare_rows(publication, rows, marker)
-    if not report['marcador_confere_com_publicacao'] or not report['conteudo_integral_confere']:
-        raise ValueError('Evidencia SQL de switches nao confere com a publicacao.')
+    if not publication.full_inventory:
+        raise SwitchReadError('publicacao_incremental')
+    if not publication.rows:
+        raise SwitchReadError('publicacao_vazia')
+    if now.utcoffset() is None:
+        raise SwitchReadError('data_validacao_invalida')
+    if publication.published_at > now:
+        raise SwitchReadError('publicacao_futura')
+    try:
+        report = compare_rows(publication, rows, marker)
+    except Exception:
+        raise SwitchReadError('estrutura_invalida') from None
+    if not report['marcador_confere_com_publicacao']:
+        raise SwitchReadError('marcador_divergente')
+    if not report['conteudo_integral_confere']:
+        raise SwitchReadError('conteudo_divergente')
     result = {}
     for row in rows:
         if not row[-1]:
             continue
         item = dict(zip(COLUMNS, row[:-1]))
         if item['ultima_verificacao'] is not None and item['ultima_verificacao'] > now:
-            raise ValueError('Observacao SQL de switches futura.')
+            raise SwitchReadError('observacao_futura')
         result[(item['tipo_origem'], item['id_origem'])] = item
     return result
 
 
 def fetch_snapshot():
     if not allowed_runtime():
-        raise ValueError('Leitura SQL de switches restrita ao Rigel fora de HML.')
-    publication = load_switch_publication()
-    from services.operational_postgres import connect_collector, _identity
+        raise SwitchReadError('contexto_nao_autorizado')
+    stage = 'leitura_publicacao'
+    try:
+        publication = load_switch_publication()
+        from services.operational_postgres import connect_collector, _identity
 
-    with connect_collector(read_only=True) as connection:
-        with connection.cursor() as cursor:
-            cursor.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY')
-            cursor.execute("SET LOCAL statement_timeout='3s'")
-            _identity(cursor)
-            cursor.execute('''SELECT publicado_em,conteudo_sha256
-                FROM operacional.sincronizacoes_switches WHERE fonte=%s''', (SOURCE,))
-            marker = cursor.fetchone()
-            fields = ','.join('host(ip)' if name == 'ip' else name for name in COLUMNS)
-            cursor.execute(f'SELECT {fields},presente_no_snapshot FROM operacional.switches WHERE fonte=%s', (SOURCE,))
-            rows = cursor.fetchall()
-    return prepare_snapshot(publication, rows, marker, _now())
+        stage = 'conexao'
+        with connect_collector(read_only=True) as connection:
+            with connection.cursor() as cursor:
+                stage = 'configuracao_transacao'
+                cursor.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY')
+                cursor.execute("SET LOCAL statement_timeout='3s'")
+                stage = 'identidade_sql'
+                _identity(cursor)
+                stage = 'leitura_marcador'
+                cursor.execute('''SELECT publicado_em,conteudo_sha256
+                    FROM operacional.sincronizacoes_switches WHERE fonte=%s''', (SOURCE,))
+                marker = cursor.fetchone()
+                stage = 'leitura_linhas'
+                fields = ','.join('host(ip)' if name == 'ip' else name for name in COLUMNS)
+                cursor.execute(f'SELECT {fields},presente_no_snapshot FROM operacional.switches WHERE fonte=%s', (SOURCE,))
+                rows = cursor.fetchall()
+                stage = 'finalizacao_transacao'
+        stage = 'validacao'
+        return prepare_snapshot(publication, rows, marker, _now())
+    except SwitchReadError:
+        raise
+    except Exception as exc:
+        safe = failure_summary(exc, stage)
+        raise SwitchReadError(safe['codigo'], safe['etapa'], safe['sqlstate']) from None
 
 
 def _clear():
@@ -113,7 +177,7 @@ def read_audit_snapshot():
         }
 
 
-def _publish_status(mode, count):
+def _publish_status(mode, count, *, diagnostic=None):
     STATUS_PATH.parent.mkdir(parents=True, exist_ok=True)
     descriptor, temporary = tempfile.mkstemp(dir=STATUS_PATH.parent, prefix='.switch-read-', suffix='.tmp')
     try:
@@ -122,6 +186,7 @@ def _publish_status(mode, count):
                 'modo': mode, 'switches': count, 'consultado_em_utc': _now().isoformat(),
                 'leitura_postgresql_habilitada': enabled(), 'fallback_local_preservado': True,
                 'superficies_preparadas': ['switches'], 'leituras_observadas': read_audit_snapshot(),
+                'diagnostico': sanitize_diagnostic(diagnostic),
             }, stream, ensure_ascii=True, allow_nan=False)
         os.replace(temporary, STATUS_PATH)
     finally:
@@ -139,6 +204,7 @@ def refresh(logger=None):
             except Exception:
                 pass
         return False
+    stage = 'leitura_snapshot'
     try:
         snapshot = fetch_snapshot()
         if not enabled():
@@ -146,14 +212,17 @@ def refresh(logger=None):
             return False
         with _lock:
             _snapshot, _loaded_at = snapshot, monotonic()
+        stage = 'publicacao_status'
         _publish_status('leitura_preparada', len(snapshot))
         return True
-    except Exception:
+    except Exception as exc:
         _clear()
+        diagnostic = failure_summary(exc, stage)
         (logger or logging.getLogger(__name__)).warning(
-            'Leitura SQL de switches indisponivel; fallback local preservado.')
+            'Leitura SQL de switches indisponivel; fallback local preservado. codigo=%s etapa=%s SQLSTATE=%s',
+            diagnostic['codigo'], diagnostic['etapa'], diagnostic['sqlstate'] or 'indisponivel')
         try:
-            _publish_status('indisponivel_fallback_local', 0)
+            _publish_status('indisponivel_fallback_local', 0, diagnostic=diagnostic)
         except Exception:
             pass
         return False

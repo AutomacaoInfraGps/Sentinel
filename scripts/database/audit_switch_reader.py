@@ -42,6 +42,7 @@ def _observed_status():
         'publicacao_do_leitor_recente': True, 'idade_publicacao_segundos': round(age, 3),
         'leitor_preparado': status.get('modo') == 'leitura_preparada',
         'telemetria_disponivel': True,
+        'diagnostico_do_leitor': reader.sanitize_diagnostic(status.get('diagnostico')),
         'leituras_observadas': {
             'superficie': 'switches', 'fontes': counts,
             'status_protegido_preservado': protected,
@@ -82,8 +83,9 @@ def main(argv=None):
                 sem_vinculo_regional=sum(item['codigo_regional'] is None for item in snapshot.values()),
                 publicacao_sql_confere=True,
             )
-        except Exception:
+        except Exception as exc:
             print(json.dumps({**result, 'publicacao_sql_confere': False,
+                              'diagnostico_consulta': reader.failure_summary(exc),
                               'erro': 'Publicacao ou consulta SQL indisponivel; fallback local preservado.'}))
             return 1
     print(json.dumps(result, indent=2, ensure_ascii=True))
