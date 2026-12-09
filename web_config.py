@@ -5772,6 +5772,8 @@ def listar_regionais():
             regionais_map,
             operational_state=operational_state,
             available_regionals=available_regionals,
+            audit_surface='regionais',
+            regional_scopes=regionais,
         )
         log_stage("firewalls")
 
@@ -6424,6 +6426,7 @@ def _agrupar_firewalls_regionais_cache(
     *,
     audit_surface=None,
     regional_scope=None,
+    regional_scopes=None,
 ):
     firewalls = _fresh_operational_records(
         "firewalls",
@@ -6452,14 +6455,21 @@ def _agrupar_firewalls_regionais_cache(
             continue
         vistos.add(identidade)
         resultado.setdefault(codigo, []).append(dict(firewall))
-    if (audit_surface is not None and isinstance(regional_scope, str)
-            and regional_scope and regional_scope == regional_scope.strip()
-            and resultado.get(regional_scope)):
+    scopes = [regional_scope] if regional_scopes is None else regional_scopes
+    if (not isinstance(scopes, (list, tuple, set, frozenset))
+            or (regional_scopes is not None and regional_scope is not None)):
+        scopes = []
+    selected = set()
+    for code in scopes:
+        if (audit_surface is None or not isinstance(code, str) or not code
+                or code != code.strip() or code in selected or not resultado.get(code)):
+            continue
+        selected.add(code)
         try:
             from services.firewall_reader import project_records
 
-            resultado[regional_scope] = project_records(
-                resultado[regional_scope], regional=regional_scope,
+            resultado[code] = project_records(
+                resultado[code], regional=code,
                 operational=operational, audit_surface=audit_surface,
             )
         except Exception:
