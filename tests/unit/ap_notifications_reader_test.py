@@ -114,6 +114,17 @@ class ApNotificationsReaderTest(unittest.TestCase):
         self.assertEqual(result['notifications'][0]['occurred_at'], record['changed_at'])
         self.assertEqual(reader.read_audit_snapshot()['por_superficie']['notificacoes']['fontes']['postgresql'], 1)
 
+    def test_whitespace_in_site_name_keeps_notification_data_and_identity_while_validating_sql(self):
+        self.offline()
+        record = dict(self.record, regional='REG_BAHIA', site=' V021_BAHIA ', changed_at='original-event-clock')
+        initial, _, _ = self.notices([record])
+        self.load()
+        result, projected, _ = self.notices([record])
+        self.assertEqual(result, initial)
+        self.assertEqual(projected['aps'], [record])
+        self.assertEqual(reader.read_audit_snapshot()['por_superficie']['notificacoes']['fontes'],
+                         {'postgresql': 1, 'cache_local': 1})
+
     def test_identity_binding_evidence_and_protected_state_conflicts_keep_existing_alerts(self):
         self.load()
         for changes in ({'status': 'offline'}, {'ativo': False}, {'em_manutencao': True},

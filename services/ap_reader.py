@@ -12,6 +12,7 @@ from time import monotonic
 from scripts.database.audit_ap_postgres import AP_COLUMNS, SITE_FIELDS, _index, compare_rows
 from scripts.database.audit_ap_sources import _mac
 from scripts.database.import_ap_catalog import CONTROLLER_ID, build_ap_catalog
+from scripts.database.import_server_catalog import _text
 from services.operational_ap_postgres import NATIVE_FIELDS, PUBLICATION_PATH, load_ap_publication
 
 
@@ -271,7 +272,7 @@ def _project_observation(record, snapshot, controller, regional, maintenance_ove
             return fallback('identidade_fora_da_publicacao')
         binding = {
             'site_id': original.get('site_id') == observation['site_id'],
-            'site': original.get('site') == observation['site_nome'],
+            'site': _text(original.get('site'), required=True) == observation['site_nome'],
             'regional': original.get('regional', regional) == regional == observation['codigo_regional'],
             'codigo_regional': original.get('codigo_regional', regional) == regional,
             'controladora_id': original.get('controladora_id', CONTROLLER_ID) == CONTROLLER_ID,

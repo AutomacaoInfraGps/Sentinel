@@ -95,6 +95,35 @@ class ApFallbackDiagnosticReaderTest(unittest.TestCase):
         self.assertEqual(result['divergencias_por_campo'], {'site_id': 1, 'regional': 1})
         self.assertNotIn('PRIVATE', repr(result))
 
+    def test_site_names_follow_native_edge_whitespace_normalization_without_rewriting_source(self):
+        self.load()
+        records = [dict(self.record, site=label) for label in (' V021_BAHIA', 'V021_BAHIA ', '\tV021_BAHIA\n')]
+        before = deepcopy(records)
+        self.assertEqual(self.project(records), before)
+        self.assertEqual(records, before)
+        self.assertEqual(self.diagnostics()['fontes'], {'postgresql': 3, 'cache_local': 0})
+        self.assertEqual(self.diagnostics()['fallbacks_por_motivo'], {})
+
+    def test_site_normalization_does_not_guess_aliases_case_internal_spaces_or_invalid_text(self):
+        self.load()
+        records = [dict(self.record, site=label) for label in (
+            'v021_bahia', 'V021_ BAHIA', 'REG_BAHIA', 'OTHER_SITE', '', None, True, 'V021_BAHIA\x00', ' ' * 241)]
+        self.assertEqual(self.project(records), records)
+        self.assertEqual(self.diagnostics()['fontes'], {'postgresql': 0, 'cache_local': len(records)})
+
+    def test_trimmed_site_does_not_bypass_identity_controller_evidence_or_protection_checks(self):
+        self.load()
+        records = [{**self.record, 'site': ' V021_BAHIA ', **changes} for changes in (
+            {'site_id': 'OTHER'}, {'mac': '00:11:22:33:44:66'}, {'regional': 'REG_OTHER'},
+            {'codigo_regional': 'REG_OTHER'}, {'controladora_id': 'OTHER'},
+            {'coleta_status_confirmada': False}, {'em_manutencao': True}, {'status': 'inativo'},
+            {'coletado_em': '2026-11-17T11:59:00Z'}, {'coletado_em': '2026-11-17T12:00:01Z'},
+            {'clientes': 99}, {'firmware': 'OTHER'})]
+        self.assertEqual(self.project(records), records)
+        record = dict(self.record, site=' V021_BAHIA ')
+        self.assertEqual(self.project([record], controller={'ip': '192.0.2.99', 'porta': 8443}), [record])
+        self.assertEqual(self.diagnostics()['fontes']['postgresql'], 0)
+
     def test_controller_scope_invalid_structure_and_future_clock_have_static_reasons(self):
         self.load()
         self.project([self.record], controller={'ip': '192.0.2.99', 'porta': 8443})
