@@ -20,7 +20,8 @@ CONFIG_PATH = ROOT / 'instance/operational-postgres-firewalls-read.json'
 STATUS_PATH = ROOT / 'output/firewalls_postgres_read_status.json'
 REFRESH_SECONDS = 5
 SNAPSHOT_TTL_SECONDS = 10
-READ_SURFACES = ('firewalls', 'detalhe_regional', 'regionais', 'notificacoes')
+READ_SURFACES = ('firewalls', 'detalhe_regional', 'regionais', 'notificacoes',
+                 'mapa', 'fluxo_neural', 'exportacao_fluxo_neural')
 _snapshot = {}
 _loaded_at = None
 _lock = threading.Lock()

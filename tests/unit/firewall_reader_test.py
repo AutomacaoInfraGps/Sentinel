@@ -252,7 +252,9 @@ class FirewallReaderTest(unittest.TestCase):
         self.assertFalse(result['leitura_postgresql_habilitada'])
         self.assertTrue(result['worker_instalado'])
         self.assertFalse(result['integracao_telas_ativada'])
-        self.assertEqual(result['superficies_preparadas'], ['firewalls', 'detalhe_regional', 'regionais', 'notificacoes'])
+        self.assertEqual(result['superficies_preparadas'], [
+            'firewalls', 'detalhe_regional', 'regionais', 'notificacoes',
+            'mapa', 'fluxo_neural', 'exportacao_fluxo_neural'])
         self.assertFalse(result['postgresql_acessado'])
 
     def test_explicit_database_check_never_enables_reader_refreshes_or_exports_secrets(self):
