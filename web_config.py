@@ -5437,6 +5437,27 @@ def _projetar_switches_notificacoes(records):
     return projected
 
 
+def _projetar_antenas_notificacoes(records):
+    from copy import deepcopy
+    from services.ap_reader import project_records
+
+    projected = deepcopy(records)
+    by_region = {}
+    for index, record in enumerate(projected):
+        code = record.get('regional')
+        if isinstance(code, str) and code.strip() and code == code.strip():
+            by_region.setdefault(code, []).append(index)
+    if not by_region:
+        return projected
+    controller = (load_data('unifi') or {}).get('controller')
+    for code, indexes in by_region.items():
+        batch = project_records([projected[index] for index in indexes], controller=controller, regional=code,
+                                maintenance_overlay=True, audit_surface='notificacoes')
+        for index, record in zip(indexes, batch):
+            projected[index] = record
+    return projected
+
+
 def _notification_payload():
     """Projeta os alertas ja coletados, com escopo e leitura do usuario atual."""
     state = load_operational_state()
@@ -5482,6 +5503,11 @@ def _notification_payload():
             records_by_group["firewalls"] = project_firewalls(
                 records_by_group["firewalls"], operational=True, audit_surface='notificacoes',
             )
+        except Exception:
+            pass
+    if "aps" not in stale_groups and records_by_group.get("aps"):
+        try:
+            records_by_group["aps"] = _projetar_antenas_notificacoes(records_by_group["aps"])
         except Exception:
             pass
     can_operate = can_operate_sentinel(user_groups)
