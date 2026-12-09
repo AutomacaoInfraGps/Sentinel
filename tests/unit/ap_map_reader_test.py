@@ -1,7 +1,7 @@
-"""Scoped AP concordance for map, neural flow and actual XLSX, without cache writes."""
+"""Scoped native AP reconciliation and SQL validation, without cache writes."""
 
 from copy import deepcopy
-from datetime import datetime
+from datetime import datetime, timedelta
 from io import BytesIO
 import importlib.util
 import io
@@ -16,10 +16,12 @@ from openpyxl import load_workbook
 from fluxo_neural import build_neural_flow_payload, build_neural_export_rows, build_neural_xlsx
 from scripts.database import audit_ap_reader as audit
 from services import ap_reader as reader
+from services import ap_operational
 from tests.unit import ap_reader_test as fixtures
 from tests.unit import ap_notifications_reader_test as notice_fixtures
 from tests.unit import firewall_map_reader_test as map_fixtures
 from tests.unit.vpn_manager_only_test import load_function
+from tests.unit.operational_ap_shadow_test import NOW, REGIONS
 
 
 class ApMapReaderTest(unittest.TestCase):
@@ -45,12 +47,13 @@ class ApMapReaderTest(unittest.TestCase):
             '_MAPA_REGIONAL_ESTADOS': {}, '_current_user_groups': lambda: ['synthetic'],
             '_available_regional_codes': lambda: ['REG_BAHIA', 'REG_DENIED'],
             'filter_map_payload': self.access.filter_map_payload, 'load_data': self.cache,
+            '_display_regional_catalog': lambda: REGIONS['regionais'],
             '_mapa_projetar_switches_leitura': lambda payload, **kwargs: False,
             '_mapa_projetar_links_leitura': lambda payload, **kwargs: False,
             '_mapa_projetar_firewalls_leitura': lambda payload, **kwargs: None,
             'fortimanager_vpn_reader': types.SimpleNamespace(project_records=lambda rows, **kwargs: deepcopy(rows)),
         }
-        for name in ('_mapa_criar_regional', '_mapa_adicionar_alerta', '_mapa_recalcular_regionais',
+        for name in ('_mapa_status', '_mapa_criar_regional', '_mapa_adicionar_alerta', '_mapa_recalcular_regionais',
                      '_mapa_projetar_antenas_leitura', '_mapa_filtrar_payload_leitura'):
             load_function(name, self.namespace)
         self.recalculate = self.namespace['_mapa_recalcular_regionais']
@@ -231,6 +234,108 @@ class ApMapReaderTest(unittest.TestCase):
         self.assertEqual(report['leituras_observadas']['fontes']['postgresql'], 0)
         for value in (self.record['ip'], self.record['mac'], 'PRIVATE', 'SECRET'):
             self.assertNotIn(value, output.getvalue())
+
+    def test_all_three_surfaces_reconcile_newer_native_cache_without_mutating_sources_or_cache_age(self):
+        self.load()
+        self.cache.return_value = deepcopy(self.native)
+        for surface in ('mapa', 'fluxo_neural', 'exportacao_fluxo_neural'):
+            payload = self.map_payload([dict(self.older(), status='offline', clientes=999,
+                                            descricao=self.record['modelo'], metadata={'keep': True})])
+            before = deepcopy(payload)
+            with patch.object(ap_operational, 'datetime', wraps=datetime) as clock, \
+                    patch.object(reader, 'fetch_snapshot') as fetch:
+                clock.now.return_value = NOW + timedelta(seconds=1)
+                result = self.project(payload, audit_surface=surface)
+            fetch.assert_not_called()
+            self.assertEqual(payload, before)
+            self.assertEqual(self.cache.return_value, self.native)
+            item = result['regionais'][0]['aps'][0]
+            self.assertEqual(item['status'], 'online')
+            self.assertEqual(item['coletado_em'], self.record['coletado_em'])
+            self.assertEqual(item['metadata'], {'keep': True})
+            self.assertNotIn('regional', item)
+            self.assertEqual(result['regionais'][0]['totais']['aps_online'], 1)
+            self.assertEqual(result['regionais'][0]['totais']['aps_offline'], 0)
+            self.assertEqual(result['regionais'][0]['alertas'], [])
+            self.assertEqual(result['resumo']['aps_online'], 1)
+            for key in ('cache_status', 'cache_idade_segundos', 'cache_atualizado_em', 'fontes'):
+                self.assertEqual(result[key], before[key])
+            self.assertEqual(self.counts(surface), {'postgresql': 1, 'cache_local': 0})
+
+    def test_new_offline_measurement_updates_alerts_and_real_xlsx_consistently(self):
+        self.offline()
+        self.load()
+        self.cache.return_value = deepcopy(self.native)
+        payload = self.map_payload([dict(self.older(), status='online')])
+        with patch.object(ap_operational, 'datetime', wraps=datetime) as clock:
+            clock.now.return_value = NOW + timedelta(seconds=1)
+            projected = self.project(payload, audit_surface='exportacao_fluxo_neural')
+        self.assertEqual(projected['regionais'][0]['totais']['aps_offline'], 1)
+        self.assertTrue(projected['regionais'][0]['alertas'])
+        rows = build_neural_export_rows(build_neural_flow_payload(projected), device_type='aps')
+        self.assertEqual(rows[0]['Status'], 'offline')
+        workbook = load_workbook(BytesIO(build_neural_xlsx(rows)))
+        header = [cell.value for cell in workbook.active[1]]
+        self.assertEqual(workbook.active.cell(2, header.index('Status') + 1).value, 'offline')
+        workbook.close()
+        self.assertEqual(payload['regionais'][0]['aps'][0]['status'], 'online')
+
+    def test_reconciliation_does_not_remove_absent_records_or_override_protected_or_cross_site_aps(self):
+        self.load()
+        self.cache.return_value = deepcopy(self.native)
+        for changes in ({'mac': '00:11:22:33:44:66'}, {'site_id': 'OTHER'}, {'regional': 'REG_DENIED'},
+                        {'em_manutencao': True}, {'ativo': False}, {'status': 'maintenance'},
+                        {'coleta_status_confirmada': False}, {'coletado_em': self.record['coletado_em']}):
+            row = dict(self.older(), clientes=999, **changes)
+            with patch.object(ap_operational, 'datetime', wraps=datetime) as clock:
+                clock.now.return_value = NOW + timedelta(seconds=1)
+                self.assert_unchanged(self.map_payload([row]))
+        self.assertEqual(self.counts()['postgresql'], 0)
+
+    def test_reconciliation_only_recalculates_changed_regional_and_keeps_other_groups_and_unmapped(self):
+        self.load()
+        self.cache.return_value = deepcopy(self.native)
+        payload = self.map_payload([self.older()])
+        protected = deepcopy(payload['regionais'][0])
+        protected.update(codigo='REG_DENIED', status='inativo', ativo=False)
+        payload['regionais'].append(protected)
+        payload['unmapped']['aps'] = [dict(self.older(), nome='UNMAPPED')]
+        before = deepcopy(payload)
+        recalculate = MagicMock(wraps=self.recalculate)
+        with patch.object(ap_operational, 'datetime', wraps=datetime) as clock, \
+                patch.dict(self.namespace, {'_mapa_recalcular_regionais': recalculate}):
+            clock.now.return_value = NOW + timedelta(seconds=1)
+            result = self.project(payload)
+        self.assertEqual(set(recalculate.call_args.args[0]), {'REG_BAHIA'})
+        self.assertEqual(result['regionais'][1], before['regionais'][1])
+        self.assertEqual(result['unmapped'], before['unmapped'])
+        for group in ('links', 'switches', 'servidores', 'firewalls', 'vpns', 'admins'):
+            self.assertEqual(result['regionais'][0][group], before['regionais'][0][group])
+
+    def test_disabled_invalid_or_old_native_cache_and_reader_failure_do_not_change_map(self):
+        for mode in ('disabled', 'invalid', 'old', 'reader_failure'):
+            self.load()
+            self.cache.return_value = deepcopy(self.native)
+            if mode == 'disabled':
+                self.config.write_text('{"enabled":false}')
+            if mode == 'invalid':
+                self.cache.return_value['aps'][0]['site_id'] = 'OTHER'
+            with patch.object(ap_operational, 'datetime', wraps=datetime) as clock:
+                clock.now.return_value = NOW + timedelta(hours=7) if mode == 'old' else NOW + timedelta(seconds=1)
+                if mode == 'reader_failure':
+                    with patch.object(reader, 'project_records', side_effect=RuntimeError('SECRET')):
+                        self.assert_unchanged(self.map_payload([self.older()]))
+                else:
+                    self.assert_unchanged(self.map_payload([self.older()]))
+
+    def test_rbac_denial_precedes_preparing_full_native_cache(self):
+        self.load()
+        self.cache.return_value = deepcopy(self.native)
+        self.scope = {'allowed': {'REG_DENIED'}, 'corporate': False, 'full_view': False}
+        with patch.object(ap_operational, 'prepare_observations') as prepare:
+            self.assertEqual(self.project(self.map_payload())['regionais'], [])
+        prepare.assert_not_called()
+        self.cache.assert_not_called()
 
 
 if __name__ == '__main__':
