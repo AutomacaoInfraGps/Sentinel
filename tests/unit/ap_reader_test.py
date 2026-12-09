@@ -29,6 +29,10 @@ class ApReaderTest(unittest.TestCase):
         self.snapshot = self.prepare()
         for context in (
             patch.object(reader, 'CONFIG_PATH', self.config), patch.object(reader, '_snapshot', {}),
+            patch.object(reader, 'STATUS_PATH', self.config.parent / 'status.json'),
+            patch.object(reader, '_worker', None),
+            patch.object(reader, '_read_counts', {'postgresql': 0, 'cache_local': 0}),
+            patch.object(reader, '_last_projection', None),
             patch.object(reader, '_loaded_at', None), patch.object(reader, 'monotonic', return_value=100),
             patch.object(reader, '_now', return_value=self.now),
             patch.dict(os.environ, {'COMPUTERNAME': 'RIGEL', 'SENTINEL_RUNTIME_MODE': 'production'}),
@@ -211,10 +215,11 @@ class ApReaderTest(unittest.TestCase):
         fetch.assert_not_called()
         refresh.assert_not_called()
         report = json.loads(output.getvalue())
-        for key in ('leitura_postgresql_habilitada', 'integracao_telas_ativada', 'worker_instalado',
+        for key in ('leitura_postgresql_habilitada', 'integracao_telas_ativada',
                     'postgresql_acessado', 'arquivos_modificados'):
             self.assertFalse(report[key])
-        self.assertEqual(report['superficies_preparadas'], [])
+        self.assertTrue(report['worker_instalado'])
+        self.assertEqual(report['superficies_preparadas'], ['antenas'])
         self.assertEqual(list(self.config.parent.iterdir()), [])
 
     def test_explicit_database_audit_reports_only_aggregates_without_enabling_reader(self):
@@ -233,11 +238,11 @@ class ApReaderTest(unittest.TestCase):
         for sensitive in ('PRIVATE', self.record['ip'], self.record['mac']):
             self.assertNotIn(sensitive, output.getvalue())
 
-    def test_example_is_disabled_and_no_startup_or_ui_hook_is_installed(self):
+    def test_example_is_disabled_and_startup_and_ui_hooks_are_optional(self):
         self.assertEqual(json.loads((reader.ROOT / 'scripts/database/operational-postgres-aps-read.example.json').read_text()),
                          {'enabled': False})
         for filename in ('web_config.py', 'run_web_service.py'):
-            self.assertNotIn('ap_reader', (reader.ROOT / filename).read_text(encoding='utf-8-sig'))
+            self.assertIn('ap_reader', (reader.ROOT / filename).read_text(encoding='utf-8-sig'))
 
     def test_unbound_site_is_never_assigned_by_ap_name_or_ip(self):
         from services.operational_ap_postgres import prepare_ap_snapshot, _row_digest

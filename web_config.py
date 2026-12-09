@@ -10974,6 +10974,8 @@ def antenas_unifi():
         lambda codigo: normalize_regional_code(codigo) in codigos_permitidos,
     )
 
+    unifi_data = _projetar_antenas_pagina(unifi_data, regionais_map)
+
     # Agrupa APs por site para o template
     from collections import defaultdict
     grupos = defaultdict(list)
@@ -10993,6 +10995,28 @@ def antenas_unifi():
     ], key=lambda s: s["nome"])
 
     return render_template('antenas_simples.html', unifi_data=unifi_data, sites_agrupados=sites_agrupados)
+
+
+def _projetar_antenas_pagina(unifi_data, regionais_map):
+    from copy import deepcopy
+
+    original = deepcopy(unifi_data)
+    try:
+        from services.ap_reader import project_records
+
+        indexes_by_region = {}
+        for index, ap in enumerate(original.get('aps') or []):
+            code = _mapa_encontrar_regional_unifi(regionais_map, ap.get('site'))
+            if code:
+                indexes_by_region.setdefault(code, []).append(index)
+        for code, indexes in indexes_by_region.items():
+            batch = project_records([original['aps'][index] for index in indexes],
+                                    controller=original.get('controller'), regional=code)
+            for index, ap in zip(indexes, batch):
+                original['aps'][index] = ap
+        return original
+    except Exception:
+        return deepcopy(unifi_data)
 
 
 @app.route('/api/maintenance/devices')

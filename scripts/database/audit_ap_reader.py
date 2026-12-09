@@ -2,6 +2,7 @@
 
 import argparse
 from collections import Counter
+from datetime import datetime, timezone
 import json
 from pathlib import Path
 import sys
@@ -13,6 +14,41 @@ if str(ROOT) not in sys.path:
 from services import ap_reader as reader
 
 
+def _timestamp(value):
+    if value is None:
+        return None
+    stamp = datetime.fromisoformat(value)
+    if stamp.utcoffset() is None:
+        raise ValueError()
+    return stamp.astimezone(timezone.utc).isoformat()
+
+
+def _observed_status():
+    status = json.loads(reader.STATUS_PATH.read_text(encoding='utf-8'))
+    published = datetime.fromisoformat(status['consultado_em_utc'])
+    if published.utcoffset() is None:
+        raise ValueError()
+    age = (datetime.now(timezone.utc) - published).total_seconds()
+    observed = status['leituras_observadas']
+    counts = observed['fontes']
+    if (not 0 <= age <= reader.SNAPSHOT_TTL_SECONDS or observed.get('superficie') != 'antenas'
+            or not isinstance(counts, dict) or set(counts) != {'postgresql', 'cache_local'}
+            or any(type(value) is not int or value < 0 for value in counts.values())):
+        raise ValueError()
+    code = status.get('diagnostico')
+    return {
+        'publicacao_do_leitor_recente': True, 'idade_publicacao_segundos': round(age, 3),
+        'leitor_preparado': status.get('modo') == 'leitura_preparada', 'telemetria_disponivel': True,
+        'diagnostico_do_leitor': code if isinstance(code, str) and code in reader.FAILURE_CODES else None,
+        'leituras_observadas': {
+            'superficie': 'antenas', 'fontes': dict(counts),
+            'desde_inicio_processo_em_utc': _timestamp(observed.get('desde_inicio_processo_em_utc')),
+            'ultima_projecao_em_utc': _timestamp(observed.get('ultima_projecao_em_utc')),
+            'contagens_sao_projecoes_nao_aps_unicos': True,
+        },
+    }
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--check-database', action='store_true')
@@ -20,11 +56,16 @@ def main(argv=None):
     report = {
         'modo': 'auditoria_preparacao_leitor_aps_unifi',
         'leitura_postgresql_habilitada': reader.enabled(),
-        'integracao_telas_ativada': False, 'worker_instalado': False, 'superficies_preparadas': [],
+        'integracao_telas_ativada': reader.enabled(), 'worker_instalado': True,
+        'superficies_preparadas': list(reader.READ_SURFACES),
         'fallback_local_preservado': True, 'postgresql_acessado': False,
         'coletor_executado': False, 'controladora_consultada': False, 'arquivos_modificados': False,
         'identidades_ips_e_credenciais_exportados': False,
     }
+    try:
+        report.update(_observed_status())
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        report.update(publicacao_do_leitor_recente=False, telemetria_disponivel=False, leitor_preparado=False)
     if args.check_database:
         try:
             snapshot = reader.fetch_snapshot()
