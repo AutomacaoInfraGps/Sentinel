@@ -11011,7 +11011,7 @@ def _projetar_antenas_pagina(unifi_data, regionais_map):
                 indexes_by_region.setdefault(code, []).append(index)
         for code, indexes in indexes_by_region.items():
             batch = project_records([original['aps'][index] for index in indexes],
-                                    controller=original.get('controller'), regional=code)
+                                    controller=original.get('controller'), regional=code, maintenance_overlay=True)
             for index, ap in zip(indexes, batch):
                 original['aps'][index] = ap
         return original

@@ -218,7 +218,7 @@ def _batch_snapshot():
         return dict(_snapshot) if age is not None and 0 <= age <= SNAPSHOT_TTL_SECONDS else None
 
 
-def _project_observation(record, snapshot, controller, regional):
+def _project_observation(record, snapshot, controller, regional, maintenance_overlay):
     original = deepcopy(record)
     try:
         if (snapshot is None or not isinstance(controller, dict)
@@ -252,6 +252,9 @@ def _project_observation(record, snapshot, controller, regional):
         from services.unifi_models import nome_modelo_unifi
         if fields['modelo'] == nome_modelo_unifi(observation['modelo_codigo'] or observation['modelo']):
             fields['modelo'] = observation['modelo']
+        # The page's Zabbix overlay adds False even when native UniFi had no indicator.
+        if maintenance_overlay and fields['em_manutencao'] is False and observation['em_manutencao'] is None:
+            fields['em_manutencao'] = None
         if any(fields[key] != observation[key] for key in AP_COLUMNS):
             return original, 'cache_local'
         return original, 'postgresql'
@@ -259,17 +262,19 @@ def _project_observation(record, snapshot, controller, regional):
         return original, 'cache_local'
 
 
-def project_records(records, *, controller, regional, audit_surface='antenas'):
+def project_records(records, *, controller, regional, audit_surface='antenas', maintenance_overlay=False):
     global _last_projection
     if audit_surface not in READ_SURFACES:
         raise ValueError('Superficie de leitura desconhecida.')
+    if type(maintenance_overlay) is not bool:
+        raise ValueError('Origem de manutencao invalida.')
     records = list(records)
     if not records:
         return []
     snapshot = _batch_snapshot()
     result, counts = [], {'postgresql': 0, 'cache_local': 0}
     for record in records:
-        item, source = _project_observation(record, snapshot, controller, regional)
+        item, source = _project_observation(record, snapshot, controller, regional, maintenance_overlay)
         result.append(item)
         counts[source] += 1
     with _lock:

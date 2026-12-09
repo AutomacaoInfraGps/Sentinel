@@ -11,6 +11,7 @@ from unittest.mock import MagicMock, patch
 from scripts.database import audit_ap_reader as audit
 from services import ap_reader as reader
 from services.unifi_models import normalizar_modelo_ap
+from maintenance_status import apply_zabbix_maintenance
 from tests.unit import ap_reader_test as fixtures
 from tests.unit.vpn_manager_only_test import load_function
 
@@ -31,11 +32,7 @@ class ApPageReaderTest(unittest.TestCase):
         permitted = {'REG_BAHIA'} if allowed is None else allowed
 
         def maintain(data, hosts):
-            result = deepcopy(data)
-            if maintenance:
-                for ap in result.get('aps') or []:
-                    ap.update(em_manutencao=True, status='maintenance')
-            return result
+            return apply_zabbix_maintenance(data, [{'ip': self.record['ip']}] if maintenance else hosts)
 
         namespace = {
             'load_data': MagicMock(return_value=payload), 'gerenciador_regionais': manager,
@@ -72,8 +69,8 @@ class ApPageReaderTest(unittest.TestCase):
                 patch.object(reader, 'fetch_snapshot') as fetch:
             result = self.page(native)
         fetch.assert_not_called()
-        project.assert_called_once_with([normalizar_modelo_ap(self.record)],
-                                        controller=native['controller'], regional='REG_BAHIA')
+        project.assert_called_once_with([normalizar_modelo_ap(dict(self.record, em_manutencao=False))],
+                                        controller=native['controller'], regional='REG_BAHIA', maintenance_overlay=True)
         self.assertEqual(result['unifi_data']['total_aps'], 1)
         self.assertEqual(result['unifi_data']['clientes_conectados'], 1)
         self.assertEqual([site['nome'] for site in result['sites_agrupados']], ['V021_BAHIA'])
@@ -95,6 +92,32 @@ class ApPageReaderTest(unittest.TestCase):
         self.assertTrue(result['unifi_data']['aps'][0]['em_manutencao'])
         self.assertEqual(result['sites_agrupados'][0]['maintenance'], 1)
         self.assertEqual(reader.read_audit_snapshot()['fontes'], {'postgresql': 0, 'cache_local': 1})
+
+    def test_false_overlay_is_normalized_only_when_explicit_and_never_rewrites_ui_or_sql(self):
+        self.load()
+        record = dict(self.record, em_manutencao=False)
+        for overlay, expected in ((False, 0), (True, 1)):
+            result = reader.project_records([record], controller=self.native['controller'], regional='REG_BAHIA',
+                                            maintenance_overlay=overlay)
+            self.assertEqual(result, [record])
+            self.assertIsNone(reader._snapshot[(self.controller, self.record['mac'])]['em_manutencao'])
+            self.assertEqual(reader.read_audit_snapshot()['fontes']['postgresql'], expected)
+        with self.assertRaises(ValueError):
+            reader.project_records([record], controller={}, regional='REG_BAHIA', maintenance_overlay='true')
+
+    def test_overlay_does_not_hide_other_divergences_or_native_maintenance(self):
+        self.load()
+        for changes in ({'clientes': 99}, {'firmware': 'OTHER'}, {'em_manutencao': True},
+                        {'coletado_em': '2026-11-17T11:59:00Z'}, {'status': 'offline'}):
+            record = {**self.record, 'em_manutencao': False, **changes}
+            self.assertEqual(reader.project_records([record], controller=self.native['controller'],
+                                                   regional='REG_BAHIA', maintenance_overlay=True), [record])
+        self.assertEqual(reader.read_audit_snapshot()['fontes']['postgresql'], 0)
+        self.snapshot[(self.controller, self.record['mac'])]['em_manutencao'] = True
+        self.load()
+        reader.project_records([dict(self.record, em_manutencao=False)], controller=self.native['controller'],
+                               regional='REG_BAHIA', maintenance_overlay=True)
+        self.assertEqual(reader.read_audit_snapshot()['fontes']['postgresql'], 0)
 
     def test_disabled_expired_failed_and_missing_publication_preserve_native_page(self):
         expected = self.page()
