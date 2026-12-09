@@ -5831,6 +5831,10 @@ def listar_regionais():
 
         try:
             unifi_data = _filtrar_antenas_unifi_ocultas(load_data("unifi") or {})
+            if unifi_data.get('aps'):
+                unifi_data = _projetar_antenas_pagina(
+                    unifi_data, regionais_map, audit_surface='regionais', regional_scopes=regionais,
+                )
             antenas_agrupadas = _agrupar_antenas_unifi_por_regional(
                 regionais_map,
                 unifi_data,
@@ -11001,17 +11005,23 @@ def antenas_unifi():
     return render_template('antenas_simples.html', unifi_data=unifi_data, sites_agrupados=sites_agrupados)
 
 
-def _projetar_antenas_pagina(unifi_data, regionais_map, *, audit_surface='antenas', regional_scope=None):
+def _projetar_antenas_pagina(unifi_data, regionais_map, *, audit_surface='antenas', regional_scope=None,
+                            regional_scopes=None):
     from copy import deepcopy
 
     original = deepcopy(unifi_data)
     try:
         from services.ap_reader import project_records
 
+        scopes = None if regional_scope is None else {regional_scope}
+        if regional_scopes is not None:
+            scopes = set()
+            if regional_scope is None and isinstance(regional_scopes, (list, tuple, set, frozenset)):
+                scopes = {code for code in regional_scopes if isinstance(code, str) and code and code == code.strip()}
         indexes_by_region = {}
         for index, ap in enumerate(original.get('aps') or []):
             code = _mapa_encontrar_regional_unifi(regionais_map, ap.get('site'))
-            if code and (regional_scope is None or code == regional_scope):
+            if code and (scopes is None or code in scopes):
                 indexes_by_region.setdefault(code, []).append(index)
         for code, indexes in indexes_by_region.items():
             batch = project_records([original['aps'][index] for index in indexes],

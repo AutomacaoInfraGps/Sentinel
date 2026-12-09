@@ -220,7 +220,7 @@ class ApReaderTest(unittest.TestCase):
                     'postgresql_acessado', 'arquivos_modificados'):
             self.assertFalse(report[key])
         self.assertTrue(report['worker_instalado'])
-        self.assertEqual(report['superficies_preparadas'], ['antenas', 'detalhe_regional'])
+        self.assertEqual(report['superficies_preparadas'], ['antenas', 'detalhe_regional', 'regionais'])
         self.assertEqual(list(self.config.parent.iterdir()), [])
 
     def test_explicit_database_audit_reports_only_aggregates_without_enabling_reader(self):
