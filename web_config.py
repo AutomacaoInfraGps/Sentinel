@@ -5453,6 +5453,15 @@ def _notification_payload():
             records_by_group["links"] = project_links(records_by_group["links"], audit_surface='notificacoes')
         except Exception:
             pass
+    if "firewalls" not in stale_groups and records_by_group.get("firewalls"):
+        try:
+            from services.firewall_reader import project_records as project_firewalls
+
+            records_by_group["firewalls"] = project_firewalls(
+                records_by_group["firewalls"], operational=True, audit_surface='notificacoes',
+            )
+        except Exception:
+            pass
     can_operate = can_operate_sentinel(user_groups)
     if can_operate:
         central_admins = _notification_central_admin_baseline_records()
