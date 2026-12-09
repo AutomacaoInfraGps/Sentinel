@@ -36,6 +36,7 @@ class VPNMapReaderTest(unittest.TestCase):
             '_mapa_projetar_switches_leitura': lambda payload, **kwargs: False,
             '_mapa_projetar_links_leitura': lambda payload, **kwargs: False,
             '_mapa_projetar_firewalls_leitura': lambda payload, **kwargs: None,
+            '_mapa_projetar_antenas_leitura': lambda payload, **kwargs: None,
         }
         for name in ('_mapa_criar_regional', '_mapa_adicionar_alerta',
                      '_mapa_recalcular_regionais', '_mapa_filtrar_payload_leitura'):

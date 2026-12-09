@@ -47,6 +47,7 @@ class FirewallMapReaderTest(unittest.TestCase):
             'filter_map_payload': self.access.filter_map_payload,
             '_mapa_projetar_switches_leitura': lambda payload, **kwargs: False,
             '_mapa_projetar_links_leitura': lambda payload, **kwargs: False,
+            '_mapa_projetar_antenas_leitura': lambda payload, **kwargs: None,
             'fortimanager_vpn_reader': types.SimpleNamespace(
                 project_records=lambda records, **kwargs: deepcopy(records)),
         }

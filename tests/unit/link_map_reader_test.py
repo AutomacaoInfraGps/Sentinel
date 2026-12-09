@@ -46,6 +46,7 @@ class LinkMapReaderTest(unittest.TestCase):
             'filter_map_payload': self.access.filter_map_payload,
             '_mapa_projetar_switches_leitura': lambda payload, **kwargs: False,
             '_mapa_projetar_firewalls_leitura': lambda payload, **kwargs: None,
+            '_mapa_projetar_antenas_leitura': lambda payload, **kwargs: None,
             'fortimanager_vpn_reader': types.SimpleNamespace(
                 project_records=lambda records, **kwargs: [dict(record) for record in records]),
         }
