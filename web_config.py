@@ -5439,7 +5439,8 @@ def _projetar_switches_notificacoes(records):
 
 def _projetar_antenas_notificacoes(records):
     from copy import deepcopy
-    from services.ap_reader import project_records
+    from services.ap_reader import enabled, project_records
+    from services.ap_operational import prepare_observations, reconcile_records
 
     projected = deepcopy(records)
     by_region = {}
@@ -5449,9 +5450,17 @@ def _projetar_antenas_notificacoes(records):
             by_region.setdefault(code, []).append(index)
     if not by_region:
         return projected
-    controller = (load_data('unifi') or {}).get('controller')
+    source = load_data('unifi') or {}
+    controller = source.get('controller')
+    observations = {}
+    if source.get('aps') and enabled():
+        try:
+            observations = prepare_observations(source, _display_regional_catalog())
+        except Exception:
+            pass
     for code, indexes in by_region.items():
-        batch = project_records([projected[index] for index in indexes], controller=controller, regional=code,
+        batch = reconcile_records([projected[index] for index in indexes], observations, regional=code)
+        batch = project_records(batch, controller=controller, regional=code,
                                 maintenance_overlay=True, audit_surface='notificacoes')
         for index, record in zip(indexes, batch):
             projected[index] = record

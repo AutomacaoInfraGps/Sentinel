@@ -32,7 +32,7 @@ class ApNotificationsReaderTest(unittest.TestCase):
         self.notice_path = self.config.parent / 'notifications.json'
 
     def notices(self, records=None, *, fresh=True, allowed=None, username='user', other_groups=None,
-                controller=None, fail_cache=False):
+                controller=None, fail_cache=False, native_source=None):
         records = deepcopy([dict(self.record, regional='REG_BAHIA')] if records is None else records)
         state = {'groups': {'aps': {'records': records, 'updated_at': 'fresh' if fresh else 'stale'},
                             **(other_groups or {})}}
@@ -42,6 +42,8 @@ class ApNotificationsReaderTest(unittest.TestCase):
             row for row in rows if row.get('regional') in permitted])
         builder = MagicMock(wraps=self.center.build_notifications)
         cache = MagicMock(return_value={'controller': self.native['controller'] if controller is None else controller})
+        if native_source is not None:
+            cache.return_value = deepcopy(native_source)
         if fail_cache:
             cache.side_effect = OSError('SECRET')
         namespace = {
@@ -54,6 +56,7 @@ class ApNotificationsReaderTest(unittest.TestCase):
             'load_alertad_notifications': lambda *args, **kwargs: [],
             'load_access_review_notifications': lambda *args, **kwargs: [],
             'sort_notifications': self.center.sort_notifications, 'load_data': cache,
+            '_display_regional_catalog': lambda: REGIONS['regionais'],
             '_mapa_carregar_cache': lambda **kwargs: ({}, 0), '_mapa_refresh_esta_em_andamento': lambda: False,
             'decorate_with_read_state': lambda user, items: self.center.decorate_with_read_state(user, items, self.notice_path),
             'current_user': types.SimpleNamespace(get_id=lambda: username),
