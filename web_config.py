@@ -6279,6 +6279,8 @@ def detalhar_regional(codigo_regional):
             regionais_map,
             operational_state=operational_state,
             available_regionals=available_regionals,
+            audit_surface='detalhe_regional',
+            regional_scope=codigo_regional,
         ).get(codigo_regional, [])
         log_stage("firewalls")
 
@@ -6419,12 +6421,16 @@ def _agrupar_firewalls_regionais_cache(
     regionais_map,
     operational_state=None,
     available_regionals=None,
+    *,
+    audit_surface=None,
+    regional_scope=None,
 ):
     firewalls = _fresh_operational_records(
         "firewalls",
         state=operational_state,
         available_regionals=available_regionals,
     )
+    operational = bool(firewalls)
     if not firewalls:
         cached = _carregar_cache_dashboard("firewalls", ttl_seconds=86400) or {}
         firewalls = [
@@ -6446,6 +6452,18 @@ def _agrupar_firewalls_regionais_cache(
             continue
         vistos.add(identidade)
         resultado.setdefault(codigo, []).append(dict(firewall))
+    if (audit_surface is not None and isinstance(regional_scope, str)
+            and regional_scope and regional_scope == regional_scope.strip()
+            and resultado.get(regional_scope)):
+        try:
+            from services.firewall_reader import project_records
+
+            resultado[regional_scope] = project_records(
+                resultado[regional_scope], regional=regional_scope,
+                operational=operational, audit_surface=audit_surface,
+            )
+        except Exception:
+            pass
     return resultado
 
 
