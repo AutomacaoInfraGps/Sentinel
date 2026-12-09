@@ -34,6 +34,7 @@ class ApReaderTest(unittest.TestCase):
             patch.object(reader, '_read_counts', {'postgresql': 0, 'cache_local': 0}),
             patch.object(reader, '_last_projection', None),
             patch.object(reader, '_surface_reads', {}),
+            patch.object(reader, '_fallback_diagnostics', {}),
             patch.object(reader, '_loaded_at', None), patch.object(reader, 'monotonic', return_value=100),
             patch.object(reader, '_now', return_value=self.now),
             patch.dict(os.environ, {'COMPUTERNAME': 'RIGEL', 'SENTINEL_RUNTIME_MODE': 'production'}),

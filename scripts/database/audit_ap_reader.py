@@ -23,6 +23,21 @@ def _timestamp(value):
     return stamp.astimezone(timezone.utc).isoformat()
 
 
+def _safe_diagnostics(item):
+    result = {}
+    for name, allowed in (('fallbacks_por_motivo', reader.FALLBACK_REASONS),
+                          ('divergencias_por_campo', reader.DIAGNOSTIC_FIELDS)):
+        values = item.get(name, {})
+        if (not isinstance(values, dict) or set(values) - allowed
+                or any(type(count) is not int or count < 0 or count > item['fontes']['cache_local']
+                       for count in values.values())):
+            raise ValueError()
+        result[name] = dict(values)
+    if sum(result['fallbacks_por_motivo'].values()) > item['fontes']['cache_local']:
+        raise ValueError()
+    return result
+
+
 def _observed_status():
     status = json.loads(reader.STATUS_PATH.read_text(encoding='utf-8'))
     published = datetime.fromisoformat(status['consultado_em_utc'])
@@ -47,6 +62,7 @@ def _observed_status():
             raise ValueError()
         safe_surfaces[name] = {
             'fontes': dict(sources), 'ultima_projecao_em_utc': _timestamp(item.get('ultima_projecao_em_utc')),
+            **_safe_diagnostics(item),
         }
     return {
         'publicacao_do_leitor_recente': True, 'idade_publicacao_segundos': round(age, 3),
@@ -58,6 +74,7 @@ def _observed_status():
             'ultima_projecao_em_utc': _timestamp(observed.get('ultima_projecao_em_utc')),
             'contagens_sao_projecoes_nao_aps_unicos': True,
             'por_superficie': safe_surfaces,
+            **_safe_diagnostics(observed),
         },
     }
 

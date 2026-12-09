@@ -29,11 +29,20 @@ _worker = None
 _read_counts = {'postgresql': 0, 'cache_local': 0}
 _last_projection = None
 _surface_reads = {}
+_fallback_diagnostics = {}
 _started_at = datetime.now(timezone.utc).isoformat()
 FAILURE_CODES = frozenset({
     'contexto_nao_autorizado', 'data_invalida', 'publicacao_futura', 'estrutura_invalida',
     'conteudo_divergente', 'observacao_futura', 'falha_na_leitura',
 })
+FALLBACK_REASONS = frozenset({
+    'snapshot_indisponivel', 'controladora_ausente', 'escopo_invalido', 'status_protegido',
+    'coleta_nao_confirmada', 'mac_invalido', 'identidade_fora_da_publicacao', 'vinculo_divergente',
+    'controladora_divergente', 'horario_ausente_ou_futuro', 'estrutura_invalida',
+    'coleta_operacional_anterior_ao_sql', 'coleta_operacional_posterior_ao_sql',
+    'conteudo_divergente_na_mesma_coleta',
+})
+DIAGNOSTIC_FIELDS = frozenset(AP_COLUMNS) | {'site', 'regional', 'codigo_regional'}
 
 
 class ApReadError(ValueError):
@@ -182,16 +191,23 @@ def lookup(record, *, controller, site, regional):
         return deepcopy(item)
 
 
+def _diagnostics_for(surface):
+    item = _fallback_diagnostics.get(surface, {})
+    return {name: dict(item.get(name, {})) for name in ('fallbacks_por_motivo', 'divergencias_por_campo')}
+
+
 def read_audit_snapshot():
     with _lock:
         return {
             'superficie': 'antenas', 'fontes': dict(_read_counts),
             'desde_inicio_processo_em_utc': _started_at, 'ultima_projecao_em_utc': _last_projection,
             'contagens_sao_projecoes_nao_aps_unicos': True,
+            **_diagnostics_for('antenas'),
             'por_superficie': {
-                'antenas': {'fontes': dict(_read_counts), 'ultima_projecao_em_utc': _last_projection},
+                'antenas': {'fontes': dict(_read_counts), 'ultima_projecao_em_utc': _last_projection,
+                            **_diagnostics_for('antenas')},
                 **{name: {'fontes': dict(item['fontes']),
-                          'ultima_projecao_em_utc': item['ultima_projecao_em_utc']}
+                          'ultima_projecao_em_utc': item['ultima_projecao_em_utc'], **_diagnostics_for(name)}
                    for name, item in _surface_reads.items()},
             },
         }
@@ -225,36 +241,53 @@ def _batch_snapshot():
         return dict(_snapshot) if age is not None and 0 <= age <= SNAPSHOT_TTL_SECONDS else None
 
 
-def _project_observation(record, snapshot, controller, regional, maintenance_overlay):
+def _project_observation(record, snapshot, controller, regional, maintenance_overlay, *, diagnostic=None):
     original = deepcopy(record)
+
+    def fallback(reason, fields=()):
+        if diagnostic is not None:
+            diagnostic.update(motivo=reason, campos=tuple(sorted(set(fields) & DIAGNOSTIC_FIELDS)))
+        return original, 'cache_local'
+
     try:
-        if (snapshot is None or not isinstance(controller, dict)
-                or not isinstance(regional, str) or not regional.strip() or regional != regional.strip()
-                or original.get('ativo') is False or original.get('em_manutencao') is True
+        if snapshot is None:
+            return fallback('snapshot_indisponivel')
+        if not isinstance(controller, dict):
+            return fallback('controladora_ausente')
+        if not isinstance(regional, str) or not regional.strip() or regional != regional.strip():
+            return fallback('escopo_invalido')
+        if (original.get('ativo') is False or original.get('em_manutencao') is True
                 or original.get('ativo') is not None and type(original['ativo']) is not bool
-                or original.get('status') in {'maintenance', 'inativo', 'inactive', 'disabled'}
-                or original.get('coleta_status_confirmada') is not True):
-            return original, 'cache_local'
+                or original.get('status') in {'maintenance', 'inativo', 'inactive', 'disabled'}):
+            return fallback('status_protegido')
+        if original.get('coleta_status_confirmada') is not True:
+            return fallback('coleta_nao_confirmada')
         mac = _mac(original.get('mac'))
         if mac is None:
-            return original, 'cache_local'
+            return fallback('mac_invalido')
         mac = ':'.join(mac[index:index + 2] for index in range(0, 12, 2))
         observation = snapshot.get((CONTROLLER_ID, mac))
-        if (observation is None or original.get('site_id') != observation['site_id']
-                or original.get('site') != observation['site_nome'] or observation['codigo_regional'] != regional
-                or original.get('controladora_id', CONTROLLER_ID) != CONTROLLER_ID
-                or original.get('regional', regional) != regional or original.get('codigo_regional', regional) != regional):
-            return original, 'cache_local'
+        if observation is None:
+            return fallback('identidade_fora_da_publicacao')
+        binding = {
+            'site_id': original.get('site_id') == observation['site_id'],
+            'site': original.get('site') == observation['site_nome'],
+            'regional': original.get('regional', regional) == regional == observation['codigo_regional'],
+            'codigo_regional': original.get('codigo_regional', regional) == regional,
+            'controladora_id': original.get('controladora_id', CONTROLLER_ID) == CONTROLLER_ID,
+        }
+        if not all(binding.values()):
+            return fallback('vinculo_divergente', [key for key, matches in binding.items() if not matches])
         native = {'controller': controller, 'timestamp': _now().isoformat(),
                   'sites': [{'id': original['site_id'], 'nome': original['site']}],
                   'aps': [{key: original.get(key) for key in NATIVE_FIELDS}]}
         catalog = build_ap_catalog(json.dumps(native).encode(),
                                    json.dumps({'regionais': {regional: {}}}).encode(), 'UTC')
         if catalog.controller[:3] != (CONTROLLER_ID, observation['controladora_host'], observation['controladora_porta']):
-            return original, 'cache_local'
+            return fallback('controladora_divergente')
         fields = dict(zip(AP_COLUMNS, catalog.aps[0]))
         if fields['coletado_em'] is None or fields['coletado_em'] > _now():
-            return original, 'cache_local'
+            return fallback('horario_ausente_ou_futuro', ['coletado_em'])
         # The page replaces model codes with display names; SQL retains native model evidence.
         from services.unifi_models import nome_modelo_unifi
         if fields['modelo'] == nome_modelo_unifi(observation['modelo_codigo'] or observation['modelo']):
@@ -262,11 +295,17 @@ def _project_observation(record, snapshot, controller, regional, maintenance_ove
         # The page's Zabbix overlay adds False even when native UniFi had no indicator.
         if maintenance_overlay and fields['em_manutencao'] is False and observation['em_manutencao'] is None:
             fields['em_manutencao'] = None
-        if any(fields[key] != observation[key] for key in AP_COLUMNS):
-            return original, 'cache_local'
+        changed = [key for key in AP_COLUMNS if fields[key] != observation[key]]
+        if changed:
+            reason = 'conteudo_divergente_na_mesma_coleta'
+            if fields['coletado_em'] < observation['coletado_em']:
+                reason = 'coleta_operacional_anterior_ao_sql'
+            elif fields['coletado_em'] > observation['coletado_em']:
+                reason = 'coleta_operacional_posterior_ao_sql'
+            return fallback(reason, changed)
         return original, 'postgresql'
     except (ValueError, TypeError, KeyError, AttributeError):
-        return original, 'cache_local'
+        return fallback('estrutura_invalida')
 
 
 def project_records(records, *, controller, regional, audit_surface='antenas', maintenance_overlay=False):
@@ -280,10 +319,18 @@ def project_records(records, *, controller, regional, audit_surface='antenas', m
         return []
     snapshot = _batch_snapshot()
     result, counts = [], {'postgresql': 0, 'cache_local': 0}
+    reasons, differences = {}, {}
     for record in records:
-        item, source = _project_observation(record, snapshot, controller, regional, maintenance_overlay)
+        diagnostic = {}
+        item, source = _project_observation(record, snapshot, controller, regional, maintenance_overlay,
+                                          diagnostic=diagnostic)
         result.append(item)
         counts[source] += 1
+        if source == 'cache_local':
+            reason = diagnostic['motivo']
+            reasons[reason] = reasons.get(reason, 0) + 1
+            for field in diagnostic['campos']:
+                differences[field] = differences.get(field, 0) + 1
     with _lock:
         stamp = _now().isoformat()
         if audit_surface == 'antenas':
@@ -297,6 +344,12 @@ def project_records(records, *, controller, regional, audit_surface='antenas', m
             for source, count in counts.items():
                 surface['fontes'][source] += count
             surface['ultima_projecao_em_utc'] = stamp
+        diagnostics = _fallback_diagnostics.setdefault(audit_surface, {
+            'fallbacks_por_motivo': {}, 'divergencias_por_campo': {},
+        })
+        for name, values in (('fallbacks_por_motivo', reasons), ('divergencias_por_campo', differences)):
+            for key, count in values.items():
+                diagnostics[name][key] = diagnostics[name].get(key, 0) + count
     return result
 
 
