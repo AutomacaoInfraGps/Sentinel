@@ -5205,6 +5205,17 @@ def _mapa_filtrar_payload_leitura(payload, *, audit_surface='mapa'):
                                    if item['codigo'] in antennas_changed})
     if changed or switches_changed or links_changed or antennas_changed:
         filtered = filter_map_payload(filtered, groups, available_regionals)
+    try:
+        from services import wlan_reader
+        if wlan_reader.enabled():
+            scoped = {item['codigo']: item for item in filtered.get('regionais') or []
+                      if item.get('codigo') and item.get('em_manutencao') is not True
+                      and item.get('ativo') is not False and item.get('status') not in {'maintenance', 'inativo'}}
+            if scoped:
+                wlan_reader.validate_catalog(load_data('unifi') or {}, scoped, _mapa_encontrar_regional_unifi,
+                                             audit_surface=audit_surface)
+    except Exception:
+        pass
     return filtered
 
 
@@ -11119,6 +11130,12 @@ def _projetar_antenas_pagina(unifi_data, regionais_map, *, audit_surface='antena
                                     audit_surface=audit_surface)
             for index, ap in zip(indexes, batch):
                 original['aps'][index] = ap
+        try:
+            from services.wlan_reader import validate_catalog
+            scoped = {code: info for code, info in regionais_map.items() if scopes is None or code in scopes}
+            validate_catalog(original, scoped, _mapa_encontrar_regional_unifi, audit_surface=audit_surface)
+        except Exception:
+            pass
         return original
     except Exception:
         return deepcopy(unifi_data)
