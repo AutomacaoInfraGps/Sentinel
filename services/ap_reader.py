@@ -20,7 +20,7 @@ CONFIG_PATH = ROOT / 'instance/operational-postgres-aps-read.json'
 STATUS_PATH = ROOT / 'output/aps_postgres_read_status.json'
 REFRESH_SECONDS = 5
 SNAPSHOT_TTL_SECONDS = 10
-READ_SURFACES = ('antenas',)
+READ_SURFACES = ('antenas', 'detalhe_regional')
 _snapshot = {}
 _loaded_at = None
 _lock = threading.Lock()
@@ -28,6 +28,7 @@ _startup_lock = threading.Lock()
 _worker = None
 _read_counts = {'postgresql': 0, 'cache_local': 0}
 _last_projection = None
+_surface_reads = {}
 _started_at = datetime.now(timezone.utc).isoformat()
 FAILURE_CODES = frozenset({
     'contexto_nao_autorizado', 'data_invalida', 'publicacao_futura', 'estrutura_invalida',
@@ -187,6 +188,12 @@ def read_audit_snapshot():
             'superficie': 'antenas', 'fontes': dict(_read_counts),
             'desde_inicio_processo_em_utc': _started_at, 'ultima_projecao_em_utc': _last_projection,
             'contagens_sao_projecoes_nao_aps_unicos': True,
+            'por_superficie': {
+                'antenas': {'fontes': dict(_read_counts), 'ultima_projecao_em_utc': _last_projection},
+                **{name: {'fontes': dict(item['fontes']),
+                          'ultima_projecao_em_utc': item['ultima_projecao_em_utc']}
+                   for name, item in _surface_reads.items()},
+            },
         }
 
 
@@ -278,9 +285,18 @@ def project_records(records, *, controller, regional, audit_surface='antenas', m
         result.append(item)
         counts[source] += 1
     with _lock:
-        for source, count in counts.items():
-            _read_counts[source] += count
-        _last_projection = _now().isoformat()
+        stamp = _now().isoformat()
+        if audit_surface == 'antenas':
+            for source, count in counts.items():
+                _read_counts[source] += count
+            _last_projection = stamp
+        else:
+            surface = _surface_reads.setdefault(audit_surface, {
+                'fontes': {'postgresql': 0, 'cache_local': 0}, 'ultima_projecao_em_utc': None,
+            })
+            for source, count in counts.items():
+                surface['fontes'][source] += count
+            surface['ultima_projecao_em_utc'] = stamp
     return result
 
 

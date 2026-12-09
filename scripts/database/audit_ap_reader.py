@@ -36,6 +36,18 @@ def _observed_status():
             or any(type(value) is not int or value < 0 for value in counts.values())):
         raise ValueError()
     code = status.get('diagnostico')
+    surfaces = observed.get('por_superficie', {})
+    if not isinstance(surfaces, dict) or set(surfaces) - set(reader.READ_SURFACES):
+        raise ValueError()
+    safe_surfaces = {}
+    for name, item in surfaces.items():
+        sources = item['fontes']
+        if (not isinstance(sources, dict) or set(sources) != {'postgresql', 'cache_local'}
+                or any(type(value) is not int or value < 0 for value in sources.values())):
+            raise ValueError()
+        safe_surfaces[name] = {
+            'fontes': dict(sources), 'ultima_projecao_em_utc': _timestamp(item.get('ultima_projecao_em_utc')),
+        }
     return {
         'publicacao_do_leitor_recente': True, 'idade_publicacao_segundos': round(age, 3),
         'leitor_preparado': status.get('modo') == 'leitura_preparada', 'telemetria_disponivel': True,
@@ -45,6 +57,7 @@ def _observed_status():
             'desde_inicio_processo_em_utc': _timestamp(observed.get('desde_inicio_processo_em_utc')),
             'ultima_projecao_em_utc': _timestamp(observed.get('ultima_projecao_em_utc')),
             'contagens_sao_projecoes_nao_aps_unicos': True,
+            'por_superficie': safe_surfaces,
         },
     }
 

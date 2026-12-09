@@ -33,6 +33,7 @@ class ApReaderTest(unittest.TestCase):
             patch.object(reader, '_worker', None),
             patch.object(reader, '_read_counts', {'postgresql': 0, 'cache_local': 0}),
             patch.object(reader, '_last_projection', None),
+            patch.object(reader, '_surface_reads', {}),
             patch.object(reader, '_loaded_at', None), patch.object(reader, 'monotonic', return_value=100),
             patch.object(reader, '_now', return_value=self.now),
             patch.dict(os.environ, {'COMPUTERNAME': 'RIGEL', 'SENTINEL_RUNTIME_MODE': 'production'}),
@@ -219,7 +220,7 @@ class ApReaderTest(unittest.TestCase):
                     'postgresql_acessado', 'arquivos_modificados'):
             self.assertFalse(report[key])
         self.assertTrue(report['worker_instalado'])
-        self.assertEqual(report['superficies_preparadas'], ['antenas'])
+        self.assertEqual(report['superficies_preparadas'], ['antenas', 'detalhe_regional'])
         self.assertEqual(list(self.config.parent.iterdir()), [])
 
     def test_explicit_database_audit_reports_only_aggregates_without_enabling_reader(self):

@@ -6294,6 +6294,10 @@ def detalhar_regional(codigo_regional):
         antenas_completas = []
         try:
             unifi_data = _filtrar_antenas_unifi_ocultas(load_data("unifi") or {})
+            if unifi_data.get('aps'):
+                unifi_data = _projetar_antenas_pagina(
+                    unifi_data, regionais_map, audit_surface='detalhe_regional', regional_scope=codigo_regional,
+                )
             antenas_completas = _agrupar_antenas_unifi_por_regional(
                 regionais_map,
                 unifi_data,
@@ -10997,7 +11001,7 @@ def antenas_unifi():
     return render_template('antenas_simples.html', unifi_data=unifi_data, sites_agrupados=sites_agrupados)
 
 
-def _projetar_antenas_pagina(unifi_data, regionais_map):
+def _projetar_antenas_pagina(unifi_data, regionais_map, *, audit_surface='antenas', regional_scope=None):
     from copy import deepcopy
 
     original = deepcopy(unifi_data)
@@ -11007,11 +11011,12 @@ def _projetar_antenas_pagina(unifi_data, regionais_map):
         indexes_by_region = {}
         for index, ap in enumerate(original.get('aps') or []):
             code = _mapa_encontrar_regional_unifi(regionais_map, ap.get('site'))
-            if code:
+            if code and (regional_scope is None or code == regional_scope):
                 indexes_by_region.setdefault(code, []).append(index)
         for code, indexes in indexes_by_region.items():
             batch = project_records([original['aps'][index] for index in indexes],
-                                    controller=original.get('controller'), regional=code, maintenance_overlay=True)
+                                    controller=original.get('controller'), regional=code, maintenance_overlay=True,
+                                    audit_surface=audit_surface)
             for index, ap in zip(indexes, batch):
                 original['aps'][index] = ap
         return original

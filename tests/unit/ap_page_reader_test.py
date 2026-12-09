@@ -70,7 +70,8 @@ class ApPageReaderTest(unittest.TestCase):
             result = self.page(native)
         fetch.assert_not_called()
         project.assert_called_once_with([normalizar_modelo_ap(dict(self.record, em_manutencao=False))],
-                                        controller=native['controller'], regional='REG_BAHIA', maintenance_overlay=True)
+                                        controller=native['controller'], regional='REG_BAHIA', maintenance_overlay=True,
+                                        audit_surface='antenas')
         self.assertEqual(result['unifi_data']['total_aps'], 1)
         self.assertEqual(result['unifi_data']['clientes_conectados'], 1)
         self.assertEqual([site['nome'] for site in result['sites_agrupados']], ['V021_BAHIA'])
