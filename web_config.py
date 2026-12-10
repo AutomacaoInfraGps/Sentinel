@@ -9647,6 +9647,19 @@ def admin_logins_debug():
     return f"<html><body style='background:#121212;padding:1rem'>{html}</body></html>"
 
 
+def _vms_cadastro_leitura_sql(records, *, audit_surface):
+    try:
+        from services.vm_catalog_reader import FIELDS, project_records
+        safe = [{field: item[field] for field in FIELDS if field in item} for item in records]
+        projected = project_records(safe, audit_surface=audit_surface)
+        if len(projected) != len(records):
+            return records
+        return [dict(original, **{field: metadata[field] for field in FIELDS if field in original and field in metadata})
+                for original, metadata in zip(records, projected)]
+    except Exception:
+        return records
+
+
 @app.route('/vms')
 @login_required
 def listar_vms():
@@ -9654,6 +9667,7 @@ def listar_vms():
     try:
         # Carrega as VMs cadastradas
         vms = carregar_vms_cadastradas()
+        vms = _vms_cadastro_leitura_sql(vms, audit_surface='vms')
         
         # Obtém as regionais
         regionais = set()
@@ -9685,6 +9699,7 @@ def vm_relatorio(vm_id):
             flash("VM não encontrada", "danger")
             return redirect(url_for('listar_vms'))
         
+        vm = _vms_cadastro_leitura_sql([vm], audit_surface='relatorio_vm')[0]
         return render_template('vm_relatorio_simples.html', vm=vm, vm_id=vm_id)
     except Exception as e:
         flash(f"Erro ao carregar relatório da VM: {str(e)}", "danger")
@@ -10189,6 +10204,7 @@ def api_listar_vms():
     try:
         # Carrega as VMs cadastradas
         vms = carregar_vms_cadastradas()
+        vms = _vms_cadastro_leitura_sql(vms, audit_surface='api_vms')
         return jsonify({"success": True, "vms": [_sanitize_vm(vm) for vm in vms]})
     except Exception as e:
         return jsonify({"success": False, "message": f"Erro ao listar VMs: {str(e)}"})
@@ -10203,6 +10219,7 @@ def api_listar_vms_regional(regional):
         
         # Filtra as VMs da regional
         vms_regional = [vm for vm in todas_vms if vm.get("regional") == regional]
+        vms_regional = _vms_cadastro_leitura_sql(vms_regional, audit_surface='api_vms_regional')
         
         return jsonify({"success": True, "vms": [_sanitize_vm(vm) for vm in vms_regional], "regional": regional})
     except Exception as e:
@@ -10503,6 +10520,7 @@ def api_relatorio_vms():
     try:
         # Carrega as VMs cadastradas
         vms = carregar_vms_cadastradas()
+        vms = _vms_cadastro_leitura_sql(vms, audit_surface='exportacao_vms')
         
         # Gera o relatório em Excel
         import pandas as pd
