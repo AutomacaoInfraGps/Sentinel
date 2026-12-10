@@ -13,17 +13,21 @@ from time import monotonic
 from scripts.database.capture_ap_radio_catalog import _controller, _encode, capture_payload, destination_status
 from scripts.database.import_ap_radio_catalog import SOURCE, SOURCE_COLUMNS, TABLE_COLUMNS, build_catalog
 from scripts.database.sync_ap_radio_catalog import MARKER_COLUMNS, RF_TABLES, _report, _state
-from services.operational_ap_radios import read_current_catalog
+from services.operational_ap_radios import POLL_SECONDS, read_confirmed_catalog
 from services.unifi_radio_collection import _mac, _received_at
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG_PATH = ROOT / 'instance/operational-postgres-ap-radios-read.json'
 SNAPSHOT_TTL_SECONDS = 10
 REFRESH_SECONDS = 5
+# Two synchronization periods plus a minute of grace, independent of memory refresh.
+PUBLICATION_MAX_AGE_SECONDS = 2 * POLL_SECONDS + 60
 STATUS_PATH = ROOT / 'output/ap_radios_postgres_read_status.json'
 READ_SURFACES = ('antenas', 'detalhe_regional', 'regionais', 'mapa', 'fluxo_neural', 'exportacao_fluxo_neural')
 FAILURE_CODES = frozenset({'contexto_nao_autorizado', 'data_invalida', 'conteudo_divergente',
-                           'marcador_divergente', 'vinculos_divergentes', 'falha_na_leitura'})
+                           'marcador_divergente', 'vinculos_divergentes', 'falha_na_leitura',
+                           'coleta_local_posterior_ao_sql', 'coleta_local_anterior_ao_sql',
+                           'coletas_nao_alinhadas', 'conflito_no_mesmo_recebimento', 'publicacao_expirada'})
 _snapshot = None
 _loaded_at = None
 _lock = threading.Lock()
@@ -67,6 +71,33 @@ def _same(left, right):
     return left == right
 
 
+def _divergence_code(catalog, active, now):
+    """Explain a rejected comparison; differing receipts never authorize adoption."""
+    incoming = {row[:3]: row for row in catalog.rows[RF_TABLES[0]]}
+    stored = {row[:3]: row for row in active[RF_TABLES[0]]}
+    if set(incoming) != set(stored):
+        return 'conteudo_divergente'
+    if any(row[:3] not in stored for table in RF_TABLES[1:] for row in active[table]):
+        return 'conteudo_divergente'
+    directions = set()
+    for key, row in incoming.items():
+        old = stored[key]
+        if row[3] != old[3]:
+            return 'vinculos_divergentes'
+        if (not isinstance(old[4], datetime) or old[4].utcoffset() is None or old[4] > now):
+            return 'data_invalida'
+        if row[4] == old[4]:
+            if any(not _same(tuple(value for value in catalog.rows[table] if value[:3] == key),
+                             tuple(value for value in active[table] if value[:3] == key))
+                   for table in RF_TABLES):
+                return 'conflito_no_mesmo_recebimento'
+        else:
+            directions.add('posterior' if row[4] > old[4] else 'anterior')
+    if len(directions) == 1:
+        return 'coleta_local_' + next(iter(directions)) + '_ao_sql'
+    return 'coletas_nao_alinhadas' if directions else 'conteudo_divergente'
+
+
 def prepare_snapshot(catalog, state, destination, now):
     if not isinstance(now, datetime) or now.utcoffset() is None:
         raise RadioReadError('data_invalida')
@@ -81,6 +112,9 @@ def prepare_snapshot(catalog, state, destination, now):
     if (marker is None or len(marker) != len(MARKER_COLUMNS)
             or not isinstance(marker[0], datetime) or marker[0].utcoffset() is None or marker[0] > now):
         raise RadioReadError('marcador_divergente')
+    if max((now - marker[0]).total_seconds(), (now - source[5]).total_seconds()) > PUBLICATION_MAX_AGE_SECONDS:
+        raise RadioReadError('publicacao_expirada')
+    active_tables = {}
     for table in RF_TABLES:
         identities = set()
         active = []
@@ -92,8 +126,9 @@ def prepare_snapshot(catalog, state, destination, now):
             identities.add(row[:size])
             if row[-1]:
                 active.append(row[:-1])
-        if not _same(tuple(sorted(active)), catalog.rows[table]):
-            raise RadioReadError('conteudo_divergente')
+        active_tables[table] = tuple(sorted(active))
+    if any(not _same(active_tables[table], catalog.rows[table]) for table in RF_TABLES):
+        raise RadioReadError(_divergence_code(catalog, active_tables, now))
     if not _report(state, catalog, destination)['conteudo_atual_confere']:
         raise RadioReadError('conteudo_divergente')
     if (any(type(count) is not int or count < 0 for count in marker[-3:])
@@ -117,7 +152,7 @@ def fetch_snapshot():
     if not allowed_runtime():
         raise RadioReadError('contexto_nao_autorizado')
     try:
-        catalog = read_current_catalog(_now())
+        catalog = read_confirmed_catalog()
         from services.operational_postgres import connect_collector, _identity
         with connect_collector(read_only=True) as connection:
             with connection.cursor() as cursor:

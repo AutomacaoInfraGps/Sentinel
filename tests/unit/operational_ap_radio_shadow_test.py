@@ -15,6 +15,14 @@ from tests.unit.operational_ap_radio_sync_test import build
 
 
 class ApRadioShadowTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.confirmed = Path(temporary.name) / 'instance/confirmed.json'
+        context = patch.object(module, 'READ_PUBLICATION_PATH', self.confirmed)
+        context.start()
+        self.addCleanup(context.stop)
+
     def test_disabled_invalid_bom_config_and_wrong_machine(self):
         with tempfile.TemporaryDirectory() as directory:
             flag = Path(directory) / 'flag.json'
@@ -64,12 +72,14 @@ class ApRadioShadowTests(unittest.TestCase):
         with patch.object(module, 'automatic_enabled', return_value=True), patch.object(module, '_InterprocessFileLock'), patch.object(
                 module, 'read_current_catalog', return_value=catalog), patch.object(module, 'connect_collector') as connect, patch.object(
                 module, 'write_catalog', return_value='sincronizado') as write, patch.object(
-                module, 'save_status', side_effect=lambda *args: events.append('save')) as save:
+                module, 'save_status', side_effect=lambda *args: events.append('save')) as save, patch.object(
+                module, 'save_read_publication', side_effect=lambda *args: events.append('publication')) as publication:
             connect.return_value.__exit__.side_effect = lambda *args: events.append('commit')
             self.assertTrue(module.poll_ap_radios(MagicMock()))
             write.assert_called_once_with(connect.return_value.__enter__.return_value, catalog)
             save.assert_called_once_with(catalog, 'sincronizado')
-        self.assertEqual(events, ['commit', 'save'])
+            publication.assert_called_once_with(catalog)
+        self.assertEqual(events, ['commit', 'publication', 'save'])
 
     def test_write_commit_or_lock_failure_does_not_publish_or_leak_exception(self):
         for failure in ('write', 'commit', 'lock'):
@@ -85,6 +95,7 @@ class ApRadioShadowTests(unittest.TestCase):
                     lock.side_effect = TimeoutError('SECRET_PRIVATE')
                 self.assertFalse(module.poll_ap_radios(logger))
                 save.assert_not_called()
+                self.assertFalse(self.confirmed.exists())
                 if failure == 'lock':
                     connect.assert_not_called()
             self.assertNotIn('SECRET_PRIVATE', str(logger.warning.call_args_list))
@@ -118,6 +129,47 @@ class ApRadioShadowTests(unittest.TestCase):
                 module.save_status(build(), 'sincronizado', path)
             self.assertEqual(path.read_bytes(), raw)
             self.assertEqual(list(path.parent.glob('.ap-radios-*')), [])
+
+    def test_private_publication_preserves_canonical_hash_and_failed_replace_keeps_previous_capture(self):
+        catalog = build()
+        module.save_read_publication(catalog)
+        self.assertEqual(module.read_confirmed_catalog().payload, catalog.payload)
+        raw = self.confirmed.read_bytes()
+        self.assertNotIn(b'SECRET_MARKER', raw)
+        newer = build(minutes=1)
+        with patch.object(module.os, 'replace', side_effect=OSError('PRIVATE')), self.assertRaises(OSError):
+            module.save_read_publication(newer)
+        self.assertEqual(self.confirmed.read_bytes(), raw)
+        self.assertEqual(list(self.confirmed.parent.glob('*.tmp')), [])
+
+    def test_publication_failure_after_commit_does_not_claim_success_and_next_cycle_can_recover(self):
+        catalog, events = build(), []
+        with patch.object(module, 'automatic_enabled', return_value=True), \
+                patch.object(module, '_InterprocessFileLock'), \
+                patch.object(module, 'read_current_catalog', return_value=catalog), \
+                patch.object(module, 'connect_collector') as connect, \
+                patch.object(module, 'write_catalog', return_value='ja_sincronizado'), \
+                patch.object(module, 'save_status') as status:
+            connect.return_value.__exit__.side_effect = lambda *args: events.append('commit')
+            with patch.object(module, 'save_read_publication', side_effect=OSError('SECRET')):
+                self.assertFalse(module.poll_ap_radios(MagicMock()))
+            self.assertEqual(events, ['commit'])
+            status.assert_not_called()
+            self.assertFalse(self.confirmed.exists())
+            self.assertTrue(module.poll_ap_radios(MagicMock()))
+        self.assertEqual(module.read_confirmed_catalog().payload, catalog.payload)
+        status.assert_called_once_with(catalog, 'ja_sincronizado')
+
+    def test_corrupted_or_concurrently_changed_publication_is_rejected_without_sql(self):
+        module.save_read_publication(build())
+        raw = self.confirmed.read_bytes()
+        with patch.object(Path, 'read_bytes', side_effect=[raw, b'changed']), \
+                patch.object(module, 'connect_collector') as connect, self.assertRaises(module.ImportErrorSafe):
+            module.read_confirmed_catalog()
+        connect.assert_not_called()
+        self.confirmed.write_bytes(b'{}')
+        with self.assertRaises(Exception):
+            module.read_confirmed_catalog()
 
     def test_current_cli_readonly_reports_flag_without_writing_or_starting_worker(self):
         with patch.dict(os.environ, {'COMPUTERNAME': 'RIGEL'}), patch.object(module, 'read_current_catalog', return_value=build()), patch.object(

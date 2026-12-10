@@ -179,6 +179,91 @@ class ApRadioReaderTest(unittest.TestCase):
             with self.assertRaises(reader.RadioReadError):
                 self.prepare(state=state)
 
+    def test_newer_local_receipt_is_diagnosed_but_never_adopted(self):
+        newer = fixtures.build(fixtures.updated(), minutes=1)
+        with self.assertRaises(reader.RadioReadError) as error:
+            self.prepare(catalog=newer)
+        self.assertEqual(error.exception.code, 'coleta_local_posterior_ao_sql')
+        self.assertIsNone(reader._snapshot)
+
+    def test_newer_sql_receipt_is_distinct_from_content_conflict(self):
+        newer = fixtures.build(fixtures.updated(), minutes=1)
+        with self.assertRaises(reader.RadioReadError) as error:
+            self.prepare(state=fixtures.state(newer, marker=True))
+        self.assertEqual(error.exception.code, 'coleta_local_anterior_ao_sql')
+
+    def test_different_metrics_at_identical_receipt_are_still_a_conflict(self):
+        state = deepcopy(self.state)
+        table = fixtures.module.RF_TABLES[2]
+        row = list(state[2][table][0])
+        row[8] = 99
+        state[2][table] = (tuple(row),)
+        with self.assertRaises(reader.RadioReadError) as error:
+            self.prepare(state=state)
+        self.assertEqual(error.exception.code, 'conflito_no_mesmo_recebimento')
+
+    def test_changed_identity_set_is_not_explained_away_as_a_new_cycle(self):
+        state = deepcopy(self.state)
+        for table in fixtures.module.RF_TABLES:
+            row = list(state[2][table][0])
+            row[2] = '00:11:22:33:44:66'
+            state[2][table] = (tuple(row),)
+        with self.assertRaises(reader.RadioReadError) as error:
+            self.prepare(state=state)
+        self.assertEqual(error.exception.code, 'conteudo_divergente')
+
+    def test_mixed_receipt_directions_do_not_hide_a_conflict_on_another_ap(self):
+        source = fixtures.payload()
+        second = deepcopy(source['aps'][0])
+        second['mac'] = '00:11:22:33:44:66'
+        second['radios_nativos']['mac'] = second['mac']
+        source['aps'].append(second)
+        catalog = fixtures.build(source)
+        state = fixtures.state(catalog, marker=True)
+        table = fixtures.module.RF_TABLES[0]
+        rows = [list(row) for row in state[2][table]]
+        rows[0][4] -= timedelta(seconds=10)
+        rows[1][4] += timedelta(seconds=10)
+        state[2][table] = tuple(tuple(row) for row in rows)
+        with self.assertRaises(reader.RadioReadError) as error:
+            self.prepare(catalog=catalog, state=state)
+        self.assertEqual(error.exception.code, 'coletas_nao_alinhadas')
+        rows[1][4] = catalog.rows[table][1][4]
+        state[2][table] = tuple(tuple(row) for row in rows)
+        stats = fixtures.module.RF_TABLES[2]
+        values = [list(row) for row in state[2][stats]]
+        values[1][8] = 99
+        state[2][stats] = tuple(tuple(row) for row in values)
+        with self.assertRaises(reader.RadioReadError) as error:
+            self.prepare(catalog=catalog, state=state)
+        self.assertEqual(error.exception.code, 'conflito_no_mesmo_recebimento')
+
+    def test_invalid_or_future_sql_receipt_is_not_accepted_as_another_cycle(self):
+        for stamp in (self.now + timedelta(seconds=1), self.now.replace(tzinfo=None), None):
+            state = deepcopy(self.state)
+            table = fixtures.module.RF_TABLES[0]
+            row = list(state[2][table][0])
+            row[4] = stamp
+            state[2][table] = (tuple(row),)
+            with self.assertRaises(reader.RadioReadError) as error:
+                self.prepare(state=state)
+            self.assertEqual(error.exception.code, 'data_invalida')
+
+    def test_timing_diagnostic_is_exported_safely_and_failure_still_clears_snapshot(self):
+        self.load()
+        newer = fixtures.build(fixtures.updated(), minutes=1)
+        with patch.object(reader, 'fetch_snapshot', side_effect=lambda: self.prepare(catalog=newer)):
+            self.assertFalse(reader.refresh())
+            with patch('sys.stdout', new_callable=io.StringIO) as output:
+                self.assertEqual(audit.main(['--check-database']), 1)
+        self.assertIsNone(reader._snapshot)
+        self.assertIsNone(reader._loaded_at)
+        self.assertEqual(json.loads(reader.STATUS_PATH.read_text())['diagnostico'],
+                         'coleta_local_posterior_ao_sql')
+        self.assertEqual(json.loads(output.getvalue())['diagnostico'], 'coleta_local_posterior_ao_sql')
+        for sensitive in ('PRIVATE', 'SECRET', '00:11:22:33:44:55', '192.0.2.1'):
+            self.assertNotIn(sensitive, output.getvalue())
+
     def test_missing_tampered_future_or_incompatible_marker_and_parent_binding_are_rejected(self):
         initial, marker, rows = self.state
         for bad in (None, (*marker[:-1], 99), (self.now + timedelta(seconds=1), *marker[1:]),
@@ -197,7 +282,7 @@ class ApRadioReaderTest(unittest.TestCase):
                                        ('192.0.2.1', 8443)]
         cursor.fetchall.side_effect = [*self.state[2].values(), [('PRIVATE_SITE',)],
                                        [('00:11:22:33:44:55', 'PRIVATE_SITE')]]
-        with patch.object(reader, 'read_current_catalog', return_value=self.catalog), \
+        with patch.object(reader, 'read_confirmed_catalog', return_value=self.catalog), \
                 patch.object(operational_postgres, 'connect_collector') as connect:
             connect.return_value.__enter__.return_value = conn
             self.assertEqual(len(reader.fetch_snapshot()['aps']), 1)
@@ -205,7 +290,7 @@ class ApRadioReaderTest(unittest.TestCase):
         self.assertTrue(all(call.args[0].startswith(('SET ', 'SELECT ')) for call in cursor.execute.call_args_list))
         self.assertIsNone(reader._snapshot)
         with patch.dict(os.environ, {'SENTINEL_RUNTIME_MODE': 'hml'}), \
-                patch.object(reader, 'read_current_catalog') as read, \
+                patch.object(reader, 'read_confirmed_catalog') as read, \
                 patch.object(operational_postgres, 'connect_collector') as connect:
             with self.assertRaises(reader.RadioReadError):
                 reader.fetch_snapshot()
@@ -245,7 +330,7 @@ class ApRadioReaderTest(unittest.TestCase):
         self.assertFalse(self.config.exists())
 
     def test_errors_are_whitelisted_and_do_not_leak_exceptions_or_start_other_services(self):
-        with patch.object(reader, 'read_current_catalog', side_effect=RuntimeError('SECRET')):
+        with patch.object(reader, 'read_confirmed_catalog', side_effect=RuntimeError('SECRET')):
             with self.assertRaises(reader.RadioReadError) as error:
                 reader.fetch_snapshot()
         self.assertNotIn('SECRET', str(error.exception))

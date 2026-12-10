@@ -57,6 +57,9 @@ def main(argv=None):
               'leitura_postgresql_habilitada': active, 'integracao_telas_ativada': active,
               'worker_instalado': True, 'superficies_preparadas': list(reader.READ_SURFACES),
               'escopo': 'somente_evidencia_rf_nativa', 'interferencia_derivada_nao_validada': True,
+              'base_conferencia': 'captura_confirmada_no_sql',
+              'equivalencia_com_json_mais_recente_nao_afirmada': True,
+              'idade_maxima_publicacao_segundos': reader.PUBLICATION_MAX_AGE_SECONDS,
               'fallback_local_preservado': True, 'postgresql_acessado': False,
               'coletor_executado': False, 'controladora_consultada': False,
               'arquivos_modificados': False, 'identidades_ips_e_credenciais_exportados': False}
