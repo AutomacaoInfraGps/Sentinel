@@ -1,0 +1,129 @@
+"""Consolidate local reader telemetry; no SQL, collectors, HTTP requests or file writes."""
+
+import argparse
+from datetime import datetime, timezone
+from importlib import import_module
+import json
+import os
+from pathlib import Path
+import sys
+
+ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+# Explicit allowlist: no discovery/import of unrelated application modules.
+READERS = {
+    'firewalls': 'firewall_reader',
+    'switches': 'switch_reader',
+    'links': 'link_reader',
+    'vpns_fortimanager': 'fortimanager_vpn_reader',
+    'antenas': 'ap_reader',
+    'wlans_configuradas': 'wlan_reader',
+    'radios_nativos': 'ap_radio_reader',
+    'cadastro_servidores': 'server_catalog_reader',
+    'conectividade_servidores': 'server_connectivity_reader',
+    'replicacao_declarada': 'replication_reader',
+    'monitor_admins': 'admin_reader',
+    'metadados_regionais': 'regional_metadata_reader',
+    'inventario_firmware_switches': 'switch_firmware_reader',
+    'contatos_sla': 'sla_contacts_reader',
+    'cadastro_vms': 'vm_catalog_reader',
+    'certificados_legados': 'certificate_reader',
+}
+SOURCES = frozenset({'postgresql', 'cache_local', 'cadastro'})
+
+
+def _time(value):
+    parsed = datetime.fromisoformat(value)
+    if parsed.utcoffset() is None:
+        raise ValueError()
+    return parsed.astimezone(timezone.utc)
+
+
+def summarize_status(status, *, active, surfaces, max_age, now):
+    if type(active) is not bool or now.utcoffset() is None:
+        raise ValueError()
+    age = (now - _time(status['consultado_em_utc'])).total_seconds()
+    observed = status['leituras_observadas']
+    start = _time(observed['desde_inicio_processo_em_utc'])
+    if start > now:
+        raise ValueError()
+    raw_surfaces = observed.get('por_superficie', {})
+    if not isinstance(raw_surfaces, dict) or set(raw_surfaces) - set(surfaces):
+        raise ValueError()
+    safe = {}
+    for surface, item in raw_surfaces.items():
+        counts = item['fontes']
+        if (not isinstance(counts, dict) or set(counts) not in (
+                {'postgresql', 'cache_local'}, set(SOURCES))
+                or any(type(value) is not int or value < 0 for value in counts.values())):
+            raise ValueError()
+        # Do not add top-level totals: older readers repeat their primary surface there.
+        total = sum(counts.values())
+        safe[surface] = {'fontes': dict(counts), 'uso_observado': total > 0,
+                         'sql_observado': counts['postgresql'] > 0}
+    recent = 0 <= age <= max_age
+    prepared = status.get('modo') == 'leitura_preparada'
+    diagnostic = status.get('diagnostico') is not None
+    ready = active and recent and prepared and not diagnostic
+    return {'habilitado': active, 'telemetria_disponivel': True,
+            'publicacao_recente': recent, 'idade_publicacao_segundos': round(age, 3),
+            'leitor_preparado': prepared, 'diagnostico_presente': diagnostic,
+            'prontidao_confirmada': ready,
+            'situacao': 'pronto' if ready else 'desabilitado' if not active else 'requer_atencao',
+            'desde_inicio_processo_em_utc': start.isoformat(),
+            'por_superficie': safe,
+            'superficies_sem_uso_observado': sorted(set(surfaces) - {
+                name for name, item in safe.items() if item['uso_observado']})}
+
+
+def inspect_reader(domain, module_name, now):
+    active = None
+    try:
+        reader = import_module('services.' + module_name)
+        active = reader.enabled()
+        if domain == 'conectividade_servidores':
+            from services.server_connectivity_read_audit import SURFACES
+            surfaces, max_age = SURFACES, 20
+        else:
+            surfaces, max_age = reader.READ_SURFACES, reader.SNAPSHOT_TTL_SECONDS
+        status = json.loads(reader.STATUS_PATH.read_text(encoding='utf-8-sig'))
+        return summarize_status(status, active=active, surfaces=surfaces, max_age=max_age, now=now)
+    except Exception:
+        return {'habilitado': active if type(active) is bool else None,
+                'telemetria_disponivel': False, 'prontidao_confirmada': False,
+                'situacao': 'telemetria_ausente_ou_invalida'}
+
+
+def audit_readers(now=None):
+    now = now or datetime.now(timezone.utc)
+    domains = {name: inspect_reader(name, module, now) for name, module in READERS.items()}
+    pending = [name for name, item in domains.items() if not item['prontidao_confirmada']]
+    return {'modo': 'auditoria_consolidada_telemetria_leitores_somente_leitura',
+            'auditado_em_utc': now.isoformat(), 'leitores_verificados': len(domains),
+            'leitores_prontos': len(domains) - len(pending),
+            'todos_leitores_prontos': not pending, 'dominios_a_verificar': pending,
+            'leitores': domains, 'postgresql_acessado': False, 'coletor_executado': False,
+            'equipamentos_consultados': False, 'arquivos_modificados': False,
+            'identidades_ips_e_credenciais_exportados': False,
+            'prontidao_nao_comprova_equivalencia_atual_com_sql': True,
+            'contagens_cumulativas_nao_sao_equipamentos_unicos': True,
+            'fallback_observado_nao_e_classificado_como_falha': True,
+            'ausencia_de_uso_nao_e_falha': True, 'captura_dos_status_nao_atomica': True,
+            'migracao_integral_do_sentinel_nao_afirmada': True}
+
+
+def main(argv=None):
+    argparse.ArgumentParser(description=__doc__).parse_args(argv)
+    if (os.environ.get('COMPUTERNAME', '').upper() != 'RIGEL'
+            or os.environ.get('SENTINEL_RUNTIME_MODE', 'production').strip().lower() != 'production'):
+        print(json.dumps({'erro': 'Execute somente no Rigel fora do perfil HML.'}))
+        return 1
+    report = audit_readers()
+    print(json.dumps(report, indent=2, ensure_ascii=True, allow_nan=False))
+    return 0 if report['todos_leitores_prontos'] else 1
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
