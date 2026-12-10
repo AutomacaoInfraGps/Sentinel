@@ -1,10 +1,12 @@
-"""Disabled native RF reader preparation; no worker, UI integration or collection."""
+"""Optional native RF concordance; derived interference remains local."""
 
+from collections import Counter
 from copy import deepcopy
 from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
+import tempfile
 import threading
 from time import monotonic
 
@@ -12,16 +14,23 @@ from scripts.database.capture_ap_radio_catalog import _controller, _encode, capt
 from scripts.database.import_ap_radio_catalog import SOURCE, SOURCE_COLUMNS, TABLE_COLUMNS, build_catalog
 from scripts.database.sync_ap_radio_catalog import MARKER_COLUMNS, RF_TABLES, _report, _state
 from services.operational_ap_radios import read_current_catalog
-from services.unifi_radio_collection import _mac
+from services.unifi_radio_collection import _mac, _received_at
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG_PATH = ROOT / 'instance/operational-postgres-ap-radios-read.json'
 SNAPSHOT_TTL_SECONDS = 10
+REFRESH_SECONDS = 5
+STATUS_PATH = ROOT / 'output/ap_radios_postgres_read_status.json'
+READ_SURFACES = ('antenas', 'detalhe_regional', 'regionais', 'mapa', 'fluxo_neural', 'exportacao_fluxo_neural')
 FAILURE_CODES = frozenset({'contexto_nao_autorizado', 'data_invalida', 'conteudo_divergente',
                            'marcador_divergente', 'vinculos_divergentes', 'falha_na_leitura'})
 _snapshot = None
 _loaded_at = None
 _lock = threading.Lock()
+_startup_lock = threading.Lock()
+_worker = None
+_surfaces = {}
+_started_at = datetime.now(timezone.utc).isoformat()
 
 
 class RadioReadError(ValueError):
@@ -124,19 +133,27 @@ def fetch_snapshot():
         raise RadioReadError('falha_na_leitura') from None
 
 
-def refresh():
+def refresh(logger=None):
     global _snapshot, _loaded_at
     snapshot = None
+    diagnostic = None
     if enabled():
         try:
             snapshot = fetch_snapshot()
             if not enabled():
                 snapshot = None
-        except Exception:
-            snapshot = None
+        except Exception as exc:
+            diagnostic = exc.code if isinstance(exc, RadioReadError) else 'falha_na_leitura'
     with _lock:
         _snapshot = snapshot
         _loaded_at = monotonic() if snapshot is not None else None
+    if allowed_runtime() and (snapshot is not None or diagnostic or STATUS_PATH.exists()):
+        try:
+            _publish_status('leitura_preparada' if snapshot is not None else
+                            'indisponivel' if diagnostic else 'desabilitado', diagnostic)
+        except Exception:
+            if logger:
+                logger.warning('Telemetria RF SQL indisponivel; evidencia local preservada.')
     return snapshot is not None
 
 
@@ -172,3 +189,85 @@ def lookup(record, *, controller, site):
         return expected if candidate == expected else None
     except Exception:
         return None
+
+
+def read_audit_snapshot():
+    with _lock:
+        return {'desde_inicio_processo_em_utc': _started_at, 'por_superficie': deepcopy(_surfaces),
+                'escopo': 'somente_evidencia_rf_nativa', 'interferencia_derivada_nao_validada': True,
+                'contagens_sao_validacoes_nao_aps_unicos': True}
+
+
+def _publish_status(mode, diagnostic):
+    STATUS_PATH.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, temporary = tempfile.mkstemp(dir=STATUS_PATH.parent, prefix='.rf-read-', suffix='.tmp')
+    try:
+        with os.fdopen(descriptor, 'w', encoding='utf-8') as stream:
+            json.dump({'modo': mode, 'consultado_em_utc': _now().isoformat(),
+                       'diagnostico': diagnostic if diagnostic in FAILURE_CODES else None,
+                       'leituras_observadas': read_audit_snapshot()}, stream, allow_nan=False)
+        os.replace(temporary, STATUS_PATH)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
+def start_reader(logger=None):
+    global _worker
+    if not allowed_runtime():
+        return None
+    with _startup_lock:
+        if _worker is not None and _worker.is_alive():
+            return _worker
+
+        def run():
+            while True:
+                refresh(logger)
+                threading.Event().wait(REFRESH_SECONDS)
+
+        _worker = threading.Thread(target=run, name='ap-radio-sql-reader', daemon=True)
+        _worker.start()
+        return _worker
+
+
+def validate_catalog(payload, regionals, resolve_regional, *, audit_surface):
+    """Validate native records only in an already authorized, explicitly bound scope."""
+    if audit_surface not in READ_SURFACES:
+        raise ValueError('Superficie RF desconhecida.')
+    if not enabled() or not regionals or not isinstance(payload, dict):
+        return
+    sites = {}
+    for site in payload.get('sites') or []:
+        if (not isinstance(site, dict) or site.get('coleta_aps_confirmada') is not True
+                or str(site.get('nome') or '').strip().upper() == 'API_TESTE'):
+            continue
+        code = resolve_regional(regionals, site.get('nome'))
+        parent = regionals.get(code)
+        if (code in regionals and isinstance(parent, dict) and parent.get('ativo') is not False
+                and parent.get('em_manutencao') is not True
+                and parent.get('status') not in {'maintenance', 'inativo'}
+                and site.get('regional', code) == code and site.get('codigo_regional', code) == code):
+            sites.setdefault(site.get('id'), []).append((site, code))
+    counts = {'postgresql': 0, 'cache_local': 0}
+    identities = Counter(_mac(ap.get('mac')) for ap in payload.get('aps') or [] if isinstance(ap, dict))
+    for ap in payload.get('aps') or []:
+        if not isinstance(ap, dict) or len(sites.get(ap.get('site_id'), [])) != 1:
+            continue
+        site, code = sites[ap['site_id']][0]
+        if (resolve_regional(regionals, ap.get('site')) != code
+                or ap.get('codigo_regional', code) != code or ap.get('regional', code) != code):
+            continue
+        mac = _mac(ap.get('mac'))
+        if mac is None or identities[mac] != 1:
+            continue
+        confirmed = (_received_at(site.get('coletado_em')) is not None
+                     and _received_at(site.get('coletado_em')) == _received_at(ap.get('coletado_em')))
+        match = lookup(ap, controller=payload.get('controller'), site=ap['site_id']) if confirmed else None
+        counts['postgresql' if match is not None else 'cache_local'] += 1
+    if sum(counts.values()):
+        with _lock:
+            surface = _surfaces.setdefault(audit_surface, {'fontes': {'postgresql': 0, 'cache_local': 0},
+                                                         'ultima_validacao_em_utc': None})
+            for name, count in counts.items():
+                surface['fontes'][name] += count
+            surface['ultima_validacao_em_utc'] = _now().isoformat()

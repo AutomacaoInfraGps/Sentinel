@@ -166,6 +166,12 @@ def main():
             app.logger.warning('Nao foi possivel iniciar a validacao opcional de WLANs; fallback local preservado.')
 
         try:
+            from services.ap_radio_reader import start_reader as start_ap_radio_reader
+            start_ap_radio_reader(app.logger)
+        except Exception:
+            app.logger.warning('Nao foi possivel iniciar a validacao opcional RF; fallback local preservado.')
+
+        try:
             import gerenciador_atualizacoes
             threading.Thread(target=gerenciador_atualizacoes.start_update_threads, daemon=True).start()
         except Exception as exc:

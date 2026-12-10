@@ -28,6 +28,8 @@ class ApRadioReaderTest(unittest.TestCase):
         self.config = Path(temporary.name) / 'read.json'
         for context in (
             patch.object(reader, 'CONFIG_PATH', self.config),
+            patch.object(reader, 'STATUS_PATH', self.config.parent / 'status.json'),
+            patch.object(reader, '_surfaces', {}),
             patch.object(reader, '_snapshot', None), patch.object(reader, '_loaded_at', None),
             patch.object(reader, '_now', return_value=self.now), patch.object(reader, 'monotonic', return_value=100),
             patch.dict(os.environ, {'COMPUTERNAME': 'RIGEL', 'SENTINEL_RUNTIME_MODE': 'production'}),
@@ -210,7 +212,7 @@ class ApRadioReaderTest(unittest.TestCase):
         read.assert_not_called()
         connect.assert_not_called()
 
-    def test_failed_refresh_or_disable_during_fetch_discards_memory_without_writes(self):
+    def test_failed_refresh_or_disable_discards_memory_and_publishes_only_status(self):
         self.load()
         with patch.object(reader, 'fetch_snapshot', side_effect=RuntimeError('SECRET')):
             self.assertFalse(reader.refresh())
@@ -223,13 +225,14 @@ class ApRadioReaderTest(unittest.TestCase):
         with patch.object(reader, 'fetch_snapshot') as fetch:
             self.assertFalse(reader.refresh())
         fetch.assert_not_called()
-        self.assertEqual(len(list(self.config.parent.iterdir())), 1)
+        self.assertEqual({path.name for path in self.config.parent.iterdir()}, {'read.json', 'status.json'})
+        self.assertEqual(json.loads(reader.STATUS_PATH.read_text())['modo'], 'desabilitado')
 
     def test_default_audit_has_no_sql_and_explicit_check_never_activates_reader_or_exports_identifiers(self):
         with patch.object(reader, 'fetch_snapshot') as fetch, patch('sys.stdout', new_callable=io.StringIO) as output:
             self.assertEqual(audit.main([]), 0)
         fetch.assert_not_called()
-        self.assertFalse(json.loads(output.getvalue())['worker_instalado'])
+        self.assertTrue(json.loads(output.getvalue())['worker_instalado'])
         with patch.object(reader, 'fetch_snapshot', return_value=self.prepare()), \
                 patch('sys.stdout', new_callable=io.StringIO) as output:
             self.assertEqual(audit.main(['--check-database']), 0)

@@ -5216,6 +5216,17 @@ def _mapa_filtrar_payload_leitura(payload, *, audit_surface='mapa'):
                                              audit_surface=audit_surface)
     except Exception:
         pass
+    try:
+        from services import ap_radio_reader
+        if ap_radio_reader.enabled():
+            scoped = {item['codigo']: item for item in filtered.get('regionais') or []
+                      if item.get('codigo') and item.get('em_manutencao') is not True
+                      and item.get('ativo') is not False and item.get('status') not in {'maintenance', 'inativo'}}
+            if scoped:
+                ap_radio_reader.validate_catalog(load_data('unifi') or {}, scoped, _mapa_encontrar_regional_unifi,
+                                                 audit_surface=audit_surface)
+    except Exception:
+        pass
     return filtered
 
 
@@ -11134,6 +11145,12 @@ def _projetar_antenas_pagina(unifi_data, regionais_map, *, audit_surface='antena
             from services.wlan_reader import validate_catalog
             scoped = {code: info for code, info in regionais_map.items() if scopes is None or code in scopes}
             validate_catalog(original, scoped, _mapa_encontrar_regional_unifi, audit_surface=audit_surface)
+        except Exception:
+            pass
+        try:
+            from services.ap_radio_reader import validate_catalog as validate_radios
+            scoped = {code: info for code, info in regionais_map.items() if scopes is None or code in scopes}
+            validate_radios(original, scoped, _mapa_encontrar_regional_unifi, audit_surface=audit_surface)
         except Exception:
             pass
         return original
