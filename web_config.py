@@ -5825,7 +5825,7 @@ def _get_certificate_status(expiration_dt):
     return 'Válido', 'table-success'
  
  
-def _load_certificates_data():
+def _load_certificates_data(*, validate_sql=False):
     if not CERTIFICATES_DATA_FILE.exists():
         return []
  
@@ -5835,6 +5835,13 @@ def _load_certificates_data():
         _log_certificados(f'Falha ao ler JSON de certificados: {e}')
         return []
  
+    if validate_sql:
+        try:
+            from services.certificate_reader import project_payload
+            raw = project_payload(raw, audit_surface='validade_certificados')
+        except Exception:
+            pass
+
     if isinstance(raw, dict):
         raw = [raw]
  
@@ -5864,7 +5871,7 @@ def _load_certificates_data():
 @app.route('/validade-certificados')
 @login_required
 def validade_certificados():
-    certificates = _load_certificates_data()
+    certificates = _load_certificates_data(validate_sql=True)
     no_data_message = None
     if not certificates:
         no_data_message = 'Nenhum dado disponível'
