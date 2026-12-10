@@ -33,6 +33,7 @@ class NotificationBaselineTests(unittest.TestCase):
 
         function = load_function('_notification_central_admin_baseline_records', {
             '_carregar_cache_dashboard': load_cache,
+            '_admin_leitura_sql': lambda payload, **kwargs: (payload, None),
         })
         records = function()
 
@@ -56,6 +57,7 @@ class NotificationBaselineTests(unittest.TestCase):
 
         function = load_function('_notification_central_admin_baseline_records', {
             '_carregar_cache_dashboard': load_cache,
+            '_admin_leitura_sql': lambda payload, **kwargs: (payload, None),
         })
         self.assertEqual([], function())
 

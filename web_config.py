@@ -4970,6 +4970,7 @@ def _montar_dados_mapa_monitoramento():
             regionais[codigo]["firewalls"].append(firewall_mapa)
 
     admins_cache = _mapa_ler_json_output("dashboard_admins_cache.json")
+    admins_cache, _ = _admin_leitura_sql(admins_cache, audit_surface='origem_mapa')
     for device_key, device in (admins_cache.get("dispositivos") or {}).items():
         if device.get("tipo") in {"fortimanager", "fortianalyzer"}:
             continue
@@ -5405,6 +5406,7 @@ def _notification_orphan_vpn_names(vpns):
 def _notification_central_admin_baseline_records():
     """Retorna divergencias centrais que permanecem ativas ate a aprovacao."""
     cache = _carregar_cache_dashboard("admins") or {}
+    cache, _ = _admin_leitura_sql(cache, audit_surface='notificacoes_centrais')
     updated_at = cache.get("atualizado_em")
     records = []
     for device_key, device in (cache.get("dispositivos") or {}).items():
@@ -9194,6 +9196,14 @@ def _get_admin_baseline_path() -> str:
     return os.path.join(os.path.dirname(os.path.abspath(__file__)), fname)
 
 
+def _admin_leitura_sql(payload, baseline=None, *, audit_surface):
+    try:
+        from services.admin_reader import project_payload
+        return project_payload(payload, baseline=baseline, audit_surface=audit_surface)
+    except Exception:
+        return payload, baseline
+
+
 def _load_admin_baseline() -> dict:
     import json, os
     path = _get_admin_baseline_path()
@@ -9235,6 +9245,7 @@ def listar_admin_logins(return_data=False):
     if not force_refresh:
         cached = _carregar_cache_dashboard("admins", ttl_seconds=1800)
         if cached:
+            cached, baseline = _admin_leitura_sql(cached, baseline, audit_surface='admin_logins')
             if return_data:
                 return cached
             return render_template(
