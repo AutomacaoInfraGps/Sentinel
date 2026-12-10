@@ -3922,7 +3922,15 @@ def _inventario_servidores():
     codes = list(catalog.get('regionais', {}))
     groups = _current_user_groups()
     allowed = {code for code in codes if can_access_regional(groups, code, codes)}
-    return build_inventory(catalog, allowed, server_connectivity.project)
+    def project(server):
+        try:
+            from services.server_catalog_reader import project_record
+            server = project_record(server, audit_surface='servidores')
+        except Exception:
+            pass
+        return server_connectivity.project(server)
+
+    return build_inventory(catalog, allowed, project)
 
 
 @app.route('/api/servidores/inventario')
@@ -5161,6 +5169,18 @@ def _mapa_filtrar_payload_leitura(payload, *, audit_surface='mapa'):
     groups = _current_user_groups()
     available_regionals = _available_regional_codes()
     filtered = filter_map_payload(payload, groups, available_regionals)
+    try:
+        from services.server_catalog_reader import project_record
+        for regional in filtered.get('regionais') or []:
+            if (not regional.get('codigo') or regional.get('ativo') is False
+                    or regional.get('em_manutencao') is True
+                    or regional.get('status') in {'maintenance', 'inativo'}
+                    or not isinstance(regional.get('servidores'), list)):
+                continue
+            regional['servidores'] = [project_record(item, regional=regional['codigo'], audit_surface=audit_surface)
+                                      for item in regional.get('servidores') or []]
+    except Exception:
+        pass
     items = []
     candidates = []
     for regional in filtered.get('regionais') or []:
@@ -5493,6 +5513,11 @@ def _reconcile_notification_servers(operational_servers):
             for field in ("status", "tempo_resposta", "erro", "ultima_verificacao"):
                 if field in canonical:
                     item[field] = canonical[field]
+        try:
+            from services.server_catalog_reader import project_record
+            item = project_record(item, regional=regional_code, audit_surface='notificacoes')
+        except Exception:
+            pass
         reconciled.append(server_connectivity.project(item, regional=regional_code, audit_surface='notificacoes'))
     return reconciled
 
@@ -6274,7 +6299,12 @@ def _obter_vpns_detalhe_regional(
     return [dict(vpn) for vpn in (agrupadas.get(codigo_regional, {}).get("tunels") or [])]
 
 
-def _servidor_para_exibicao(servidor, codigo_regional=None):
+def _servidor_para_exibicao(servidor, codigo_regional=None, *, audit_surface='regionais'):
+    try:
+        from services.server_catalog_reader import project_record
+        servidor = project_record(servidor or {}, regional=codigo_regional, audit_surface=audit_surface)
+    except Exception:
+        pass
     seguro = server_connectivity.project(servidor or {}, regional=codigo_regional)
     seguro.pop("senha", None)
     seguro.pop("password", None)
@@ -6360,7 +6390,7 @@ def detalhar_regional(codigo_regional):
         # O JSON define quais servidores existem. O cache apenas atualiza o
         # estado dos servidores cadastrados, sem recriar itens ja excluidos.
         for servidor in regional_info.get('servidores', []):
-            servidor_completo = _servidor_para_exibicao(servidor, codigo_regional)
+            servidor_completo = _servidor_para_exibicao(servidor, codigo_regional, audit_surface='detalhe_regional')
             operacional = (
                 operacionais_por_id.get(str(servidor.get("id")))
                 or operacionais_por_ip.get(str(servidor.get("ip") or "").strip())
