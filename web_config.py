@@ -7904,6 +7904,14 @@ def api_mapeamento_emails_contatos():
     except Exception as exc:
         return jsonify({'success': False, 'message': str(exc)}), 500
 
+def _switch_firmware_inventory_leitura_sql(records, *, audit_surface):
+    try:
+        from services.switch_firmware_reader import project_records
+        return project_records(records, audit_surface=audit_surface)
+    except Exception:
+        return records
+
+
 @app.route('/switches/editar/<host>', methods=['GET', 'POST'])
 @login_required
 def editar_switch(host):
@@ -7950,7 +7958,8 @@ def editar_switch(host):
     switch_ip = str(switch.get('ip') or '').strip()
     firmware_identity = next(
         (
-            item for item in switch_update_scheduler.list_firmware_inventory()
+            item for item in _switch_firmware_inventory_leitura_sql(
+                switch_update_scheduler.list_firmware_inventory(), audit_surface='edicao_switch')
             if str(item.get('host') or '').strip() == switch_ip
             or _normalizar_host_switch(item.get('switch_name')) == _normalizar_host_switch(switch.get('host'))
         ),
@@ -8000,7 +8009,8 @@ def atualizar_switch(host):
     switch_ip = str(switch.get('ip') or '').strip()
     firmware_identity = next(
         (
-            item for item in switch_update_scheduler.list_firmware_inventory()
+            item for item in _switch_firmware_inventory_leitura_sql(
+                switch_update_scheduler.list_firmware_inventory(), audit_surface='preflight_switch')
             if str(item.get('host') or '').strip() == switch_ip
             or _normalizar_host_switch(item.get('switch_name')) == _normalizar_host_switch(switch.get('host'))
         ),
@@ -8242,7 +8252,8 @@ def listar_switches():
 
         # Prepara dados para a view
         regionais_dados = []
-        firmware_inventory = switch_update_scheduler.list_firmware_inventory()
+        firmware_inventory = _switch_firmware_inventory_leitura_sql(
+            switch_update_scheduler.list_firmware_inventory(), audit_surface='switches')
         firmware_by_ip = {
             str(item.get('host') or item.get('ip_address') or '').strip(): item
             for item in firmware_inventory

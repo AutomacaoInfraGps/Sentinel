@@ -71,6 +71,7 @@ class SwitchPageReaderTest(unittest.TestCase):
             '_filter_regional_dict_for_current_user': filtering,
             '_projetar_switches_para_exibicao': projector,
             'switch_update_scheduler': scheduler,
+            '_switch_firmware_inventory_leitura_sql': lambda records, **kwargs: deepcopy(records),
             '_normalizar_host_switch': lambda value: str(value or '').strip().lower(),
             '_preferred_switch_model': lambda current, detected, source: current,
             'datetime': datetime, 'flash': flash,
