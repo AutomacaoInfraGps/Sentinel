@@ -118,8 +118,10 @@ def write_notification_state_catalog(connection, catalog, *, progress=None):
         cursor.execute('SELECT pg_try_advisory_xact_lock(%s,%s)', BOOTSTRAP_LOCK)
         if cursor.fetchone() != (True,):
             raise ImportErrorSafe('Outra carga de estado de notificacoes em andamento.')
+        # INSERT permits ROW EXCLUSIVE; stronger locks would require extra privileges.
+        # The advisory lock serializes bootstrap attempts; the source PK rejects repeats.
         for table in TABLES:
-            cursor.execute('LOCK TABLE operacional.' + table + ' IN SHARE ROW EXCLUSIVE MODE')
+            cursor.execute('LOCK TABLE operacional.' + table + ' IN ROW EXCLUSIVE MODE')
         if not _inspect(cursor)['tabelas_estado_notificacoes_vazias']:
             raise ImportErrorSafe('Estado de notificacoes ja carregado. Nao repetir a carga inicial.')
         progress.phase = 'insercao_estado_notificacoes'

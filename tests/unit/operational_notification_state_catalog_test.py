@@ -107,11 +107,28 @@ class NotificationStateCatalogTest(unittest.TestCase):
         catalog.write_notification_state_catalog(connection, result)
         queries = [call.args[0] for call in cursor.execute.call_args_list]
         self.assertTrue(any('pg_try_advisory_xact_lock' in sql for sql in queries))
-        self.assertEqual(sum('SHARE ROW EXCLUSIVE' in sql for sql in queries), 3)
+        self.assertEqual(sum(' IN ROW EXCLUSIVE MODE' in sql for sql in queries), 3)
         self.assertFalse(any(sql.startswith(('DELETE ', 'UPDATE ', 'TRUNCATE ')) for sql in queries))
         self.assertNotIn('PRIVATE', '\n'.join(queries))
         self.assertEqual(sum(sql.startswith('INSERT ') for sql in queries), 1 + len(result.users) + len(result.marks))
         connection.commit.assert_not_called()
+
+    def test_bootstrap_lock_plan_works_with_select_insert_only_permissions(self):
+        result = build()
+        source = (catalog.SOURCE_ID, result.source_sha256, result.digest)
+        connection, cursor = self.cursor([('sentinel', 'sentinel_collector', 5433), (True,), (0,), (0,), (0,)],
+                                         [[source], list(result.users), list(result.marks)])
+
+        def enforce_privileges(sql, parameters=None):
+            if sql.startswith('LOCK TABLE ') and not sql.endswith(' IN ROW EXCLUSIVE MODE'):
+                raise PermissionError('InsufficientPrivilege')
+            if sql.startswith(('UPDATE ', 'DELETE ', 'TRUNCATE ', 'GRANT ', 'SET ROLE ')):
+                raise PermissionError('InsufficientPrivilege')
+
+        cursor.execute.side_effect = enforce_privileges
+        catalog.write_notification_state_catalog(connection, result)
+        lock = next(call for call in cursor.execute.call_args_list if 'pg_try_advisory_xact_lock' in call.args[0])
+        self.assertEqual(lock.args[1], catalog.BOOTSTRAP_LOCK)
 
     def test_refuses_busy_lock_nonempty_destination_and_wrong_instance(self):
         for first in ([('sentinel', 'sentinel_collector', 5433), (False,)],

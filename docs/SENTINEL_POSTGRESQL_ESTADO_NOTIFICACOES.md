@@ -57,6 +57,12 @@ A carga usa transacao, advisory lock e bloqueios de tabelas; recusa qualquer
 destino preenchido e confere todos os campos antes de concluir. Nao executa
 commit parcial, upsert, limpeza ou reaplicacao da carga inicial.
 
+Os bloqueios de tabela usam ROW EXCLUSIVE, compativel com INSERT. O advisory
+lock serializa as tentativas desse importador; a chave unica da fonte impede
+repeticao concorrente da carga. Nao elevar grants para obter bloqueios mais
+fortes. Esses bloqueios nao excluem escritores que ignorem o protocolo; nao
+executar outros importadores ou escritas manuais nas tabelas durante a carga.
+
 Esta entrega nao instala sincronizacao, muda o sino, coleta, marca eventos,
 dispensa notificacoes ou cria historico retroativo. O JSON segue como fonte
 operacional. Alteracoes posteriores a copia nao estarao no espelho inicial;
