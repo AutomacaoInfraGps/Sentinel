@@ -124,3 +124,42 @@ de dados/estrutura foi testada no banco isolado informado pelo operador;
 permissoes/globais e sincronizacao real pos-034 ainda exigem conferencia.
 Se houver problema, desabilitar enabled e preservar arquivos/tabelas; nao
 refazer 033 ou repetir o bootstrap. Nenhuma reversao automatica foi adicionada.
+
+## Leitura opcional por usuario preparada
+
+034 foi aplicada no Rigel e a sincronizacao automatica foi confirmada em dois
+ciclos em 10/12/2026: 16:03:50 e 16:04:24 -03:00, com conteudo integral conferido.
+Isso nao comprova novas acoes de usuarios nesses horarios.
+
+`services/notification_state_reader.py` prepara uma leitura opcional, desabilitada
+por padrao em `instance/operational-postgres-notification-state-read.json`.
+Usa apenas os registros SQL presentes, confere todos os campos e os hashes de
+conteudo/linhagem/marcador em transacao READ ONLY. O marcador exige fuso e idade
+maxima de 120 segundos; a memoria local expira em 10 segundos, com poll de 5.
+Nenhuma nova migracao, grant ou credencial e necessaria para esse leitor tecnico.
+
+A unica integracao esta em `decorate_with_read_state`, depois da leitura JSON
+e da selecao da identidade exata. A rota continua fornecendo `current_user.get_id()`;
+nenhuma identidade enviada pelo cliente substitui esse argumento. O helper SQL
+devolve somente o estado desse usuario, sem normalizar caixa ou espacos, nem
+fundir usuarios com IDs de notificacao iguais. Chamadas com `path` explicito
+continuam exclusivamente locais, preservando o contrato de fontes alternativas.
+
+A projecao exige igualdade integral entre o estado local desse usuario e o
+estado SQL confirmado, incluindo ordem, presenca de campos e datas textuais.
+Uma marca ou data recem-gravada no JSON tem precedencia: enquanto o poll SQL nao
+acompanhar, usa fallback desse usuario. Alteracao em outro usuario nao obriga
+fallback global. Usuarios desconhecidos nao sao acrescentados a partir do SQL;
+registros retidos fora da fonte atual nao sao projetados.
+
+O worker nao consulta equipamentos, gera notificacoes ou escreve no JSON. As
+regras de alerta persistente, montagem/filtro de eventos e rotas POST seen/clear
+permanecem nativas. Essa entrega nao muda gravacao direta para PostgreSQL nem
+remove a dependencia do JSON; ela e uma leitura validada com fallback local.
+
+`audit_notification_state_reader.py` consulta apenas configuracao e telemetria
+por padrao. SQL exige `--check-database`, que nao ativa memoria nem grava status.
+A saida traz somente contagens e diagnosticos fixos, nunca usuarios, IDs ou
+mensagens. O consolidado passa a incluir 17 leitores; este aparece desabilitado
+ou sem telemetria ate a ativacao controlada. Nenhuma navegacao visual adicional
+e exigida para a auditoria de prontidao.

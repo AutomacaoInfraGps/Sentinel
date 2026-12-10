@@ -1,7 +1,7 @@
 # Auditoria consolidada dos leitores
 
 O comando `scripts/database/audit_readers.py` verifica as configuracoes e os
-arquivos de telemetria dos 16 leitores opcionais preparados ate dezembro de 2026.
+arquivos de telemetria dos 17 leitores opcionais preparados ate dezembro de 2026.
 Executar no Rigel, no perfil de producao, com o Python do Sentinel:
 
 ```powershell

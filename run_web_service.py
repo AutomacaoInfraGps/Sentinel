@@ -184,6 +184,12 @@ def main():
             app.logger.warning('Nao foi possivel iniciar a leitura opcional de certificados; relatorio local preservado.')
 
         try:
+            from services.notification_state_reader import start_reader as start_notification_state_reader
+            start_notification_state_reader(app.logger)
+        except Exception:
+            app.logger.warning('Nao foi possivel iniciar a leitura opcional do estado do sino; JSON local preservado.')
+
+        try:
             from services.fortimanager_vpn_reader import start_reader as start_fortimanager_vpn_reader
             start_fortimanager_vpn_reader(app.logger)
         except Exception:

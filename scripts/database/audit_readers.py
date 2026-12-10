@@ -30,6 +30,7 @@ READERS = {
     'contatos_sla': 'sla_contacts_reader',
     'cadastro_vms': 'vm_catalog_reader',
     'certificados_legados': 'certificate_reader',
+    'estado_notificacoes_usuario': 'notification_state_reader',
 }
 SOURCES = frozenset({'postgresql', 'cache_local', 'cadastro'})
 

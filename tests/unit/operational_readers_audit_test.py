@@ -127,20 +127,20 @@ class OperationalReadersAuditTest(unittest.TestCase):
     def test_consolidation_does_not_pass_start_time_as_domain_clock(self):
         with patch.object(audit, 'inspect_reader', return_value={'prontidao_confirmada': True}) as inspect:
             audit.audit_readers()
-        self.assertEqual(len(inspect.call_args_list), 16)
+        self.assertEqual(len(inspect.call_args_list), 17)
         self.assertTrue(all(call.args[2] is None for call in inspect.call_args_list))
 
     def test_summary_limits_are_explicit_not_a_new_sql_audit(self):
         ready = {'prontidao_confirmada': True}
         with patch.object(audit, 'inspect_reader', return_value=ready):
             result = audit.audit_readers(NOW)
-        self.assertEqual(result['leitores_prontos'], 16)
+        self.assertEqual(result['leitores_prontos'], 17)
         self.assertTrue(result['todos_leitores_prontos'])
         self.assertFalse(result['postgresql_acessado'])
         self.assertTrue(result['prontidao_nao_comprova_equivalencia_atual_com_sql'])
         self.assertTrue(result['migracao_integral_do_sentinel_nao_afirmada'])
 
-    def test_all_sixteen_real_adapters_accept_empty_fresh_status_without_sql(self):
+    def test_all_seventeen_real_adapters_accept_empty_fresh_status_without_sql(self):
         for domain, module_name in audit.READERS.items():
             with self.subTest(domain=domain):
                 reader = audit.import_module('services.' + module_name)
