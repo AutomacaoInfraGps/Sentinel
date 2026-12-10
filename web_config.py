@@ -7823,6 +7823,13 @@ def cadastro_emails_contatos():
         except Exception as exc:
             page_error = str(exc)
 
+    if page_error is None and registros:
+        try:
+            from services.sla_contacts_reader import project_records
+            registros = project_records(registros, source_config=config, audit_surface='cadastro_contatos')
+        except Exception:
+            pass
+
     return render_template(
         'emails_contatos.html',
         config=config,

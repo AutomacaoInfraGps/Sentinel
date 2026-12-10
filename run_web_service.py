@@ -160,6 +160,12 @@ def main():
             app.logger.warning('Nao foi possivel iniciar a leitura opcional do inventario de firmware; fonte local preservada.')
 
         try:
+            from services.sla_contacts_reader import start_reader as start_sla_contacts_reader
+            start_sla_contacts_reader(app.logger)
+        except Exception:
+            app.logger.warning('Nao foi possivel iniciar a leitura opcional do cadastro de contatos; planilha local preservada.')
+
+        try:
             from services.fortimanager_vpn_reader import start_reader as start_fortimanager_vpn_reader
             start_fortimanager_vpn_reader(app.logger)
         except Exception:
