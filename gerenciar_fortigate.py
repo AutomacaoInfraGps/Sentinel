@@ -10,9 +10,37 @@ import os
 from pathlib import Path
 import paramiko
 import re
-from datetime import datetime
+from datetime import datetime, timezone
 from fortimanager_client import FortiManagerClient
 from core.environment_loader import EnvironmentConfigError, load_environment_file
+
+
+def _parse_vpn_system_context(output):
+    """Accept only unambiguous identity fields from the same SSH session."""
+    # SSH output may use CR-only lines or terminal control sequences.
+    text = re.sub(r'\x1b\[[0-?]*[ -/]*[@-~]', '', str(output or ''))
+    fields = {}
+    for line in text.splitlines():
+        label, separator, value = line.partition(':')
+        if separator:
+            fields.setdefault(label.strip().casefold(), set()).add(value.strip())
+    context = {}
+    for label, key in (("Serial-Number", "firewall_serial"),
+                       ("Hostname", "device"), ("Current virtual domain", "vdom")):
+        values = fields.get(label.casefold(), set())
+        if len(values) == 1:
+            value = next(iter(values))
+            if (len(value) <= 240 and re.fullmatch(r'[A-Za-z0-9_.-]+', value)
+                    and value.casefold() not in {'global', 'n/a', 'unknown'}):
+                context[key] = value
+    if 'vdom' in context:
+        context['vdom_origem'] = 'resposta_equipamento'
+    elif ('current virtual domain' not in fields
+          and fields.get('virtual domain configuration') == {'disable'}
+          and context.get('firewall_serial')):
+        context['vdom'] = 'root'
+        context['vdom_origem'] = 'vdom_desabilitado'
+    return context
 
 
 def _parse_vpn_phase1_comments(output):
@@ -170,17 +198,29 @@ class GerenciadorFortigate:
                         "source": "fortimanager",
                     }
 
-                configured = client.get_vpn_phase1_interfaces(device_name)
-                monitor = client.proxy_monitor_vpn_ipsec(adom, device_name)
+                # Preserve the existing root requests; record their actual scope.
+                vdom = "root"
+                configured = client.get_vpn_phase1_interfaces(device_name, vdom=vdom)
+                monitor = client.proxy_monitor_vpn_ipsec(adom, device_name, vdom=vdom)
+                collected_at = datetime.now(timezone.utc).isoformat()
 
             active_names = self._nomes_vpn_ativas(monitor.get("results"))
             now = datetime.now().strftime("%H:%M:%S")
+            context = {
+                "device": device_name,
+                "device_namespace": f"fortimanager:{fm_cfg['host']}:{adom}",
+                "vdom": vdom,
+                "vdom_origem": "consulta_fortimanager",
+                "vpn_source": "fortimanager_proxy",
+                "coletado_em": collected_at,
+            }
             vpns = []
             for tunnel in configured:
                 name = str(tunnel.get("name") or "").strip()
                 if not name:
                     continue
                 vpns.append({
+                    **context,
                     "tunel": name,
                     "comentario": str(tunnel.get("comments") or "").strip(),
                     "interface": "N/A",
@@ -196,6 +236,8 @@ class GerenciadorFortigate:
                 "inativos": sum(1 for vpn in vpns if vpn["status"] == "down"),
                 "source": "fortimanager_proxy",
                 "device": device_name,
+                "vdom": vdom,
+                "coletado_em": collected_at,
             }
         except Exception as exc:
             return {
@@ -671,6 +713,7 @@ class GerenciadorFortigate:
             return {"success": False, "message": str(e)}
 
     def obter_vpn_ipsec(self):
+        ssh = None
         try:
             ssh = paramiko.SSHClient()
             ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
@@ -683,11 +726,33 @@ class GerenciadorFortigate:
                 timeout=10
             )
 
+            context = {}
+            try:
+                _, context_stdout, _ = ssh.exec_command("get system status", timeout=10)
+                context_output = context_stdout.read().decode(errors="ignore")
+                context = _parse_vpn_system_context(context_output)
+                if 'vdom' not in context:
+                    try:
+                        _, vdom_stdout, _ = ssh.exec_command('get system status | grep domain', timeout=10)
+                        context_output += '\n' + vdom_stdout.read().decode(errors="ignore")
+                        context = _parse_vpn_system_context(context_output)
+                    except Exception:
+                        pass
+            except Exception:
+                print("Aviso: contexto de dispositivo/VDOM das VPNs indisponivel.")
+
+            context.update({
+                "device_namespace": f"fortigate_ssh:{self.host}",
+                "vpn_source": "fortigate_ssh",
+            })
             stdin, stdout, stderr = ssh.exec_command(
                 "get vpn ipsec tunnel summary"
             )
 
             output = stdout.read().decode(errors="ignore")
+            collected_at = datetime.now(timezone.utc).isoformat()
+            context["coletado_em"] = collected_at
+            verified_at = datetime.now().strftime("%H:%M:%S")
 
             comments_by_tunnel = {}
             try:
@@ -701,7 +766,6 @@ class GerenciadorFortigate:
                 comments_by_tunnel.update(manager_comments)
             except Exception as comments_error:
                 print(f"Aviso: nao foi possivel obter comentarios das VPNs no FortiManager: {comments_error}")
-            ssh.close()
 
             vpns = []
 
@@ -723,11 +787,12 @@ class GerenciadorFortigate:
                 status = "up" if total > 0 and up == total else "down"
 
                 vpns.append({
+                    **context,
                     "tunel": name,
                     "comentario": comments_by_tunnel.get(name, ""),
                     "interface": "N/A",
                     "status": status,
-                    "ultima_verificacao": datetime.now().strftime("%H:%M:%S")
+                    "ultima_verificacao": verified_at
                 })
 
             return {
@@ -735,7 +800,9 @@ class GerenciadorFortigate:
                 "vpns": vpns,
                 "total": len(vpns),
                 "ativos": sum(1 for v in vpns if v["status"] == "up"),
-                "inativos": sum(1 for v in vpns if v["status"] == "down")
+                "inativos": sum(1 for v in vpns if v["status"] == "down"),
+                "source": "fortigate_ssh",
+                "coletado_em": collected_at,
             }
 
         except Exception as e:
@@ -743,6 +810,12 @@ class GerenciadorFortigate:
                 "success": False,
                 "message": f"Erro SSH Fortigate: {str(e)}"
             }
+        finally:
+            if ssh is not None:
+                try:
+                    ssh.close()
+                except Exception:
+                    pass
 
     def testar_link(self, interface_name, ip_link=None):
         """Testa a conectividade de um link específico através do Fortigate"""

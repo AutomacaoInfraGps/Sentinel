@@ -842,7 +842,7 @@
     </style>
     
     {% block extra_css %}{% endblock %}
-    <link rel="stylesheet" href="{{ url_for('static', filename='theme/theme.css', v='20261105-4') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='theme/theme.css', v='20261118-admins-1') }}">
 </head>
 {% set infrastructure_endpoints = [
     'servidores', 'replicacao_ad', 'antenas_unifi', 'listar_vms',
@@ -1157,6 +1157,7 @@
 
     {% if current_user.is_authenticated %}
         {% include 'components/notification_bell.html' %}
+        <script src="{{ url_for('static', filename='notifications/notifications.js', v='20261204-initial-state') }}"></script>
     {% endif %}
 
     {% if sofia_enabled and current_user.is_authenticated and request.endpoint != 'sofia.page' %}
@@ -1174,9 +1175,6 @@
     <script src="https://code.jquery.com/jquery-3.6.0.min.js"></script>
     {% if sofia_enabled and current_user.is_authenticated %}
         <script src="{{ url_for('static', filename='sofia/sofia.js', v='20261109-async-chat-1') }}"></script>
-    {% endif %}
-    {% if current_user.is_authenticated %}
-        <script src="{{ url_for('static', filename='notifications/notifications.js') }}"></script>
     {% endif %}
     
     <!-- Custom JS -->

@@ -13,7 +13,7 @@ from regional_access import normalize_regional_code
 def load_page_functions(namespace):
     path = Path(__file__).resolve().parents[2] / "web_config.py"
     tree = ast.parse(path.read_text(encoding="utf-8"))
-    names = {"_coletar_links_multiregional", "_ordenar_regionais_links", "listar_links"}
+    names = {"_coletar_links_multiregional", "_ordenar_regionais_links", "listar_links", "_projetar_links_pagina"}
     nodes = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name in names]
     for node in nodes:
         node.decorator_list = []

@@ -12,6 +12,7 @@ import sqlite3
 import time
 
 from flask import current_app, g, jsonify, request
+from services.request_timing import timed_stage
 
 from .audit import registrar_evento_sofia
 
@@ -54,6 +55,7 @@ def _json_error(status_code, message):
     return response
 
 
+@timed_stage('service_audit')
 def _audit(status, detail):
     registrar_evento_sofia(
         usuario="service:n8n",
@@ -109,6 +111,7 @@ def _nonce_database_path():
     return Path(current_app.instance_path) / "sofia_service_nonces.sqlite3"
 
 
+@timed_stage('service_nonce')
 def _register_nonce(key_id, nonce, expires_at):
     path = _nonce_database_path()
     path.parent.mkdir(parents=True, exist_ok=True)

@@ -1,0 +1,49 @@
+{% extends 'base.html' %}
+{% block title %}Servidores | Sentinel{% endblock %}
+{% block extra_css %}
+<link rel="stylesheet" href="{{ url_for('static', filename='servers/inventory.css') }}">
+{% endblock %}
+{% block content %}
+<section id="server-inventory" class="server-inventory" data-feed="{{ url_for('api_inventario_servidores') }}">
+    <header class="inventory-heading">
+        <div><h1><i class="bi bi-hdd-rack" aria-hidden="true"></i> Servidores</h1><p>Infraestrutura / Inventário de servidores</p></div>
+        <button id="inventory-reload" class="btn btn-outline-info" type="button" title="Atualizar leitura do inventário" aria-label="Atualizar leitura do inventário"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i></button>
+    </header>
+    <div class="inventory-totals" role="group" aria-label="Filtrar servidores por estado">
+        <button type="button" data-status-filter="" aria-pressed="true"><span>Total</span><strong id="servers-total">0</strong></button>
+        <button type="button" data-status-filter="online" aria-pressed="false"><span><i class="bi bi-check-circle text-success" aria-hidden="true"></i> Online</span><strong id="servers-online">0</strong></button>
+        <button type="button" data-status-filter="offline" aria-pressed="false"><span><i class="bi bi-x-circle text-danger" aria-hidden="true"></i> Offline</span><strong id="servers-offline">0</strong></button>
+        <button type="button" data-status-filter="paused" aria-pressed="false"><span>Manutenção / Inativos</span><strong id="servers-paused">0</strong></button>
+        <button type="button" data-status-filter="other" aria-pressed="false"><span>Outros estados</span><strong id="servers-other">0</strong></button>
+    </div>
+    <div class="inventory-filters">
+        <label class="inventory-search" for="searchInput">Buscar servidor<input id="searchInput" class="form-control" type="search" placeholder="Nome, IP, sistema ou função" autocomplete="off"></label>
+        <label for="inventory-regional">Regional<select id="inventory-regional" class="form-select"><option value="">Todas as regionais</option></select></label>
+        <label for="inventory-status">Estado<select id="inventory-status" class="form-select"><option value="">Todos os estados</option><option value="online">Online</option><option value="offline">Offline</option><option value="paused">Manutenção / Inativos</option><option value="maintenance">Manutenção</option><option value="inativo">Inativos</option><option value="other">Outros estados</option></select></label>
+    </div>
+    <div class="inventory-meta"><span id="inventory-count" aria-live="polite">0 servidores</span><span id="inventory-updated"></span></div>
+    <div id="inventory-error" class="alert alert-warning" role="alert" hidden></div>
+    <div class="inventory-layout">
+        <div class="inventory-list">
+            <div class="inventory-table-scroll" tabindex="0" aria-label="Inventário de servidores">
+                <table class="table inventory-table"><thead><tr><th>Servidor</th><th>Regional</th><th>Sistema operacional</th><th>Estado</th><th>Verificação</th><th><span class="visually-hidden">Ações</span></th></tr></thead><tbody id="inventory-rows"></tbody></table>
+            </div>
+            <p id="inventory-empty" class="inventory-empty" hidden>Nenhum servidor encontrado.</p>
+        </div>
+        <aside id="server-details" class="inventory-details" aria-label="Detalhes do servidor">
+            <div id="details-empty" class="inventory-empty"><i class="bi bi-hdd-rack" aria-hidden="true"></i><p>Nenhum servidor selecionado.</p></div>
+            <div id="details-selected" hidden>
+                <header class="details-heading"><div><h2 id="details-name"></h2><p id="details-address"></p></div><button id="details-close" class="btn btn-sm btn-outline-secondary" type="button" title="Fechar detalhes" aria-label="Fechar detalhes"><i class="bi bi-x-lg" aria-hidden="true"></i></button></header>
+                <div class="details-actions"><button id="hardware-load" class="btn btn-outline-info btn-sm" type="button"><i class="bi bi-cpu" aria-hidden="true"></i> Consultar hardware</button><button id="server-test" class="btn btn-outline-secondary btn-sm" type="button" title="Verificar conectividade" aria-label="Verificar conectividade"><i class="bi bi-activity" aria-hidden="true"></i></button><a id="details-regional" class="btn btn-link btn-sm">Regional <i class="bi bi-box-arrow-up-right" aria-hidden="true"></i></a></div>
+                <p id="details-status" class="inventory-detail-status" role="status"></p>
+                <dl class="hardware-facts" id="hardware-facts"></dl>
+                <h3>Armazenamento</h3><div id="hardware-disks" class="hardware-disks"></div>
+                <h3>Proteção</h3><div id="hardware-protection"></div>
+                <p id="hardware-received" class="hardware-received"></p>
+            </div>
+        </aside>
+    </div>
+</section>
+<script type="application/json" id="server-inventory-data">{{ inventory|tojson }}</script>
+{% endblock %}
+{% block extra_js %}<script src="{{ url_for('static', filename='servers/inventory.js') }}"></script>{% endblock %}

@@ -8,6 +8,7 @@ from zoneinfo import ZoneInfo
 
 from config import PROJECT_ROOT
 from regional_access import normalize_regional_code
+from services.request_timing import timed_stage
 
 
 MAP_ALERT_CACHE = PROJECT_ROOT / "output" / "mapa_monitoramento_cache.json"
@@ -47,6 +48,7 @@ def _alert_id(regional, alert):
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
 
 
+@timed_stage('map_alert_snapshot')
 def load_map_alert_snapshot(path=None, now=None):
     """Load aggregate alert buckets without exposing the map's device payload."""
     cache_path = Path(path or MAP_ALERT_CACHE)
