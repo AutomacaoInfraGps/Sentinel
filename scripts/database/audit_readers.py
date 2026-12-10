@@ -78,7 +78,7 @@ def summarize_status(status, *, active, surfaces, max_age, now):
                 name for name, item in safe.items() if item['uso_observado']})}
 
 
-def inspect_reader(domain, module_name, now):
+def inspect_reader(domain, module_name, now=None):
     active = None
     try:
         reader = import_module('services.' + module_name)
@@ -89,6 +89,8 @@ def inspect_reader(domain, module_name, now):
         else:
             surfaces, max_age = reader.READ_SURFACES, reader.SNAPSHOT_TTL_SECONDS
         status = json.loads(reader.STATUS_PATH.read_text(encoding='utf-8-sig'))
+        # A worker can publish while imports or earlier status reads are in progress.
+        now = now or datetime.now(timezone.utc)
         return summarize_status(status, active=active, surfaces=surfaces, max_age=max_age, now=now)
     except Exception:
         return {'habilitado': active if type(active) is bool else None,
@@ -97,11 +99,11 @@ def inspect_reader(domain, module_name, now):
 
 
 def audit_readers(now=None):
-    now = now or datetime.now(timezone.utc)
+    started_at = now or datetime.now(timezone.utc)
     domains = {name: inspect_reader(name, module, now) for name, module in READERS.items()}
     pending = [name for name, item in domains.items() if not item['prontidao_confirmada']]
     return {'modo': 'auditoria_consolidada_telemetria_leitores_somente_leitura',
-            'auditado_em_utc': now.isoformat(), 'leitores_verificados': len(domains),
+            'auditado_em_utc': started_at.isoformat(), 'leitores_verificados': len(domains),
             'leitores_prontos': len(domains) - len(pending),
             'todos_leitores_prontos': not pending, 'dominios_a_verificar': pending,
             'leitores': domains, 'postgresql_acessado': False, 'coletor_executado': False,

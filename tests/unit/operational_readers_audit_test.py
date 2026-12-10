@@ -100,6 +100,36 @@ class OperationalReadersAuditTest(unittest.TestCase):
         self.assertEqual(result['dominios_a_verificar'], ['one', 'two'])
         self.assertNotIn('PRIVATE', json.dumps(result))
 
+    def test_worker_publication_during_import_is_measured_after_status_read(self):
+        events = []
+        data = status()
+        data['consultado_em_utc'] = (NOW + timedelta(seconds=0.406)).isoformat()
+        reader = SimpleNamespace(enabled=lambda: True, READ_SURFACES=('mapa',),
+                                 SNAPSHOT_TTL_SECONDS=10, STATUS_PATH=MagicMock())
+
+        def read_status(**kwargs):
+            events.append('read')
+            return json.dumps(data)
+
+        def clock(zone):
+            events.append('clock')
+            return NOW + timedelta(seconds=0.5)
+
+        reader.STATUS_PATH.read_text.side_effect = read_status
+        with patch.object(audit, 'import_module', return_value=reader), patch.object(audit, 'datetime') as date:
+            date.now.side_effect = clock
+            date.fromisoformat.side_effect = datetime.fromisoformat
+            result = audit.inspect_reader('links', 'link_reader')
+        self.assertEqual(events, ['read', 'clock'])
+        self.assertTrue(result['prontidao_confirmada'])
+        self.assertEqual(result['idade_publicacao_segundos'], 0.094)
+
+    def test_consolidation_does_not_pass_start_time_as_domain_clock(self):
+        with patch.object(audit, 'inspect_reader', return_value={'prontidao_confirmada': True}) as inspect:
+            audit.audit_readers()
+        self.assertEqual(len(inspect.call_args_list), 16)
+        self.assertTrue(all(call.args[2] is None for call in inspect.call_args_list))
+
     def test_summary_limits_are_explicit_not_a_new_sql_audit(self):
         ready = {'prontidao_confirmada': True}
         with patch.object(audit, 'inspect_reader', return_value=ready):
