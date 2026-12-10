@@ -94,6 +94,12 @@ def main():
             app.logger.warning('Nao foi possivel iniciar o espelhamento opcional de replicacao AD.')
 
         try:
+            from services.operational_notification_state import start_notification_state_sync_worker
+            start_notification_state_sync_worker(app.logger)
+        except Exception:
+            app.logger.warning('Nao foi possivel iniciar o espelhamento opcional do estado de notificacoes.')
+
+        try:
             from services.operational_switch_firmware import start_firmware_sync_worker
             start_firmware_sync_worker(app.logger)
         except Exception:

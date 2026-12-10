@@ -67,3 +67,60 @@ Esta entrega nao instala sincronizacao, muda o sino, coleta, marca eventos,
 dispensa notificacoes ou cria historico retroativo. O JSON segue como fonte
 operacional. Alteracoes posteriores a copia nao estarao no espelho inicial;
 sincronizacao e troca de leitura/escrita exigem etapas proprias.
+
+## Sincronizacao opt-in preparada
+
+A carga 033 foi confirmada no Rigel: 1 fonte, 9 usuarios, 6.361 marcas,
+digest inicial `e92370c4c1397f97d56766d7be8b058a43de10faa3cd7c20f4d4b04e709e62fb`.
+O bloqueio inicial incompativel com SELECT/INSERT foi corrigido antes da carga;
+nenhum grant adicional foi usado para executar o bootstrap.
+
+034 prepara o sincronismo de sentido unico JSON -> SQL. Preserva os hashes
+iniciais em colunas separadas, nao atualizaveis pelo collector. Usuarios e
+marcas ganham `presente_na_fonte`; ausencias ficam retidas, nao apagadas e nao
+sao usadas como estado atual. Isso nao e trilha completa de eventos/acoes.
+Nao ha politica nova de expurgo; crescimento das linhas retidas exige acompanhamento.
+
+A posicao de uma marca e mutavel: o limite de 2.000 pode deslocar a lista.
+034 remove apenas a PK por posicao das marcas, preservando a UNIQUE existente
+de fonte/usuario/tipo/ID como identidade. Uma UNIQUE parcial protege as posicoes
+da lista atual. O escritor desativa a presenca antes de reordenar, dentro da
+mesma transacao. A PK e o isolamento exato por usuario permanecem no cadastro.
+
+`services/operational_notification_state.py` segue os workers paralelos locais:
+poll a cada 30 segundos, somente no Rigel/producao e com enabled booleano true
+em `instance/operational-postgres-notification-state-shadow.json`. O exemplo
+permanece desabilitado. `initial_digest` deve ser o digest inicial confirmado.
+Nenhum novo segredo, login ou acesso SQL de usuario final e instalado.
+
+O writer usa lock entre processos, advisory lock e ROW EXCLUSIVE. Verifica
+linhagem inicial, hash de todo o conteudo SQL atual e marcador antes de escrever;
+SQL divergente bloqueia o ciclo, nao e reparado silenciosamente. Recibos mais
+antigos nao sobrescrevem capturas novas e conflitos no mesmo instante bloqueiam.
+Os campos atuais e todos os registros presentes sao conferidos antes do commit.
+O JSON e relido antes e depois da atualizacao; alteracao detectada aborta a
+transacao, preservando a escrita nativa. JSON e SQL nao compartilham transacao:
+mudancas posteriores a ultima conferencia serao vistas no proximo ciclo.
+
+`sync_notification_state_catalog.py --current --initial-digest DIGEST` faz
+conferencia SQL somente leitura, sem criar recibo/lock. Apos configurar o
+digest inicial, `--current` dispensa esse argumento. A conferencia exige 034;
+nao executar antes da migracao. `--capture --initial-digest DIGEST` grava apenas
+um recibo com hashes e horario de leitura, nunca usuarios, IDs ou mensagens.
+`--apply --expected-digest DIGEST_DO_RECIBO` exige recibo atual conferido. A
+aplicacao manual continua explicita; nao e necessaria em cada ciclo do worker.
+
+O recibo publicado antes da tentativa nao prova commit; usar o marcador e a
+conferencia do conteudo SQL para confirmar. Datas viewed_at/cleared_at seguem
+textuais, sem fuso inferido; lido_em e sincronizado_em nao sao datas de acoes.
+Nenhuma funcao de notification_center.py nem rota vista/limpeza foi modificada.
+Marcas de usuarios distintos nao se misturam e alertas persistentes continuam
+independentes das marcas. A aplicacao segue lendo e escrevendo no JSON.
+
+Antes de ativar: testes, novo backup restrito do estado pos-033, aplicacao
+controlada de somente 034, conferencia da carga inicial, configuracao opt-in
+e um reinicio do web. Confirmar marcador/conteudo em dois ciclos. Restauracao
+de dados/estrutura foi testada no banco isolado informado pelo operador;
+permissoes/globais e sincronizacao real pos-034 ainda exigem conferencia.
+Se houver problema, desabilitar enabled e preservar arquivos/tabelas; nao
+refazer 033 ou repetir o bootstrap. Nenhuma reversao automatica foi adicionada.
