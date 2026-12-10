@@ -163,3 +163,67 @@ A saida traz somente contagens e diagnosticos fixos, nunca usuarios, IDs ou
 mensagens. O consolidado passa a incluir 17 leitores; este aparece desabilitado
 ou sem telemetria ate a ativacao controlada. Nenhuma navegacao visual adicional
 e exigida para a auditoria de prontidao.
+
+## Escrita SQL exclusiva preparada
+
+Decisao revisada: nao manter JSON ou SQLite como fallback persistente das marcas.
+`services/notification_state_primary.py` prepara leitura e escrita diretas,
+desabilitadas por padrao. Nao ha fila local, replay ou cache de identidades em
+arquivo. Esta decisao e somente para o estado do sino; nao migra outras fontes
+JSON do Sentinel. JSONB dentro do PostgreSQL armazena os campos revisados, nao
+arquivos locais, credenciais ou mensagens dos alertas.
+
+035 cria `estado_sino_usuarios`, com chave textual exata e estado JSONB, e um
+marcador imutavel de carga em `estado_sino_migracao`. As tabelas antigas ficam
+separadas: nenhum writer do espelho pode sobrescrever o estado SQL primario.
+Nao sao concedidos DELETE ou UPDATE do marcador ao collector. PUBLIC, API e
+leitores genericos nao recebem acesso. A atual credencial tecnica continua usada;
+nao e criado acesso SQL direto para usuarios do sino.
+
+Cada escrita cria/bloqueia apenas a linha do usuario autenticado, mescla a lista
+e confirma a transacao antes de retornar sucesso. Conserva ordem, limite de 2000,
+ausencia de campos, identidades exatas e regras de alertas persistentes. Datas
+novas usam UTC explicito; datas legadas sao preservadas sem conversao. Repetir IDs
+nao duplica marcas, mas uma nova tentativa e uma nova observacao de horario.
+Nao ha garantia de exactly-once nem fila de reenvio. Perda da resposta durante
+commit pode deixar resultado incerto; a leitura posterior confirma o estado.
+
+No modo SQL, erro de conexao/commit/conteudo nao consulta nem escreve JSON e as
+rotas retornam 503 sem sucesso. A interface so marca leitura apos resposta OK;
+na falha de atualizacao pode manter alertas ja carregados em memoria da pagina.
+Uma pagina nova pode ficar sem o sino ate a recuperacao do banco. Nao existe
+garantia de disponibilidade durante queda do PostgreSQL. Escrita recupera na
+proxima tentativa; nada e reenviado automaticamente.
+
+Procedimento de ativacao (ainda nao executado; nao basta fazer pull):
+
+1. Testar e criar backup restrito atualizado; aplicar somente 035 com admin.
+2. Garantir espelho atualizado, parar web, monitor e demais escritores nativos.
+3. Executar `migrate_notification_state_primary.py` sem argumentos para obter
+   digest atual; nao usa banco nem altera arquivos. Em seguida executar com
+   `--apply --web-stopped --expected-digest DIGEST`. Exige espelho integralmente
+   igual ao JSON e bloqueia destino previamente preenchido. `--web-stopped` e
+   confirmacao do operador, nao deteccao automatica de processos. Conferir com
+   `--check-database`; nao repetir carga se a confirmacao for incerta.
+4. Sob ACL restrita, configurar `instance/notification-state-storage.json` como
+   `{"backend":"postgresql"}` e criar `instance/notification-state-sql-only.json`
+   com `{"version":1}`. O segundo arquivo nao contem identidades: e uma trava
+   que impede retornar ao JSON se a configuracao sumir ou mudar para legacy.
+   Configuracao invalida tambem bloqueia operacoes, nunca habilita fallback.
+5. Desabilitar as configuracoes shadow/read antigas do estado de notificacoes.
+   O novo poll tambem ignora o espelho no modo SQL. Manter a trava na instancia
+   e em todos os reinicios; nao a apagar como tentativa de rollback.
+6. Com web ainda parado, retirar o JSON operacional de sua pasta de execucao
+   e inventariar copias congeladas/backups conforme politica de retencao. Nao ha
+   exclusao automatica de arquivos nesta entrega; guardar backups com acesso
+   restrito nao equivale a manter fallback em runtime. Iniciar web e conferir
+   API, gravacao/isolamento e falha de banco de forma controlada.
+
+`--check-database` usa somente SQL, valida todos os estados e exporta contagens.
+O antigo leitor validado e sua auditoria medem o espelho, nao o novo backend;
+apos a troca, usar esta conferencia especifica. O consolidado antigo podera
+mostrar esse leitor como desabilitado; nao reativa-lo para tornar o painel verde.
+Rollback nao pode simplesmente ligar JSON antigo: isso perderia acoes SQL novas.
+Exige parada, exportacao revisada do SQL e reconciliacao explicita. Testes locais
+usam modelos transacionais; privilegios e concorrencia real SQL exigem ensaio
+controlado antes da ativacao em producao.

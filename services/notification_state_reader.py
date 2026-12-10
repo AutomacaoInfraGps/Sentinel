@@ -46,6 +46,9 @@ def allowed_runtime():
 
 
 def enabled():
+    from services.notification_state_primary import enabled as primary_enabled
+    if primary_enabled():
+        return False
     if not allowed_runtime():
         return False
     try:

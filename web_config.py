@@ -5709,8 +5709,12 @@ def inject_initial_notifications():
 @app.route('/api/notifications')
 @login_required
 def api_notifications():
-    with notification_timing():
-        return jsonify(_notification_payload())
+    from services.notification_state_primary import NotificationStateUnavailable
+    try:
+        with notification_timing():
+            return jsonify(_notification_payload())
+    except NotificationStateUnavailable:
+        return jsonify({'success': False, 'error': 'notification_state_unavailable'}), 503
 
 
 @app.route('/api/notifications/seen', methods=['POST'])
@@ -5722,7 +5726,11 @@ def api_notifications_seen():
         for notification_id in (payload.get("ids") or [])[:500]
         if isinstance(notification_id, str) and notification_id
     ]
-    mark_notifications_seen(current_user.get_id(), ids)
+    from services.notification_state_primary import NotificationStateUnavailable
+    try:
+        mark_notifications_seen(current_user.get_id(), ids)
+    except NotificationStateUnavailable:
+        return jsonify({'success': False, 'error': 'notification_state_unavailable'}), 503
     return jsonify({"success": True, "seen_count": len(ids)})
 
 
@@ -5735,7 +5743,11 @@ def api_notifications_clear():
         for notification_id in (payload.get("ids") or [])[:500]
         if isinstance(notification_id, str) and notification_id
     ]
-    dismiss_notifications(current_user.get_id(), ids)
+    from services.notification_state_primary import NotificationStateUnavailable
+    try:
+        dismiss_notifications(current_user.get_id(), ids)
+    except NotificationStateUnavailable:
+        return jsonify({'success': False, 'error': 'notification_state_unavailable'}), 503
     return jsonify({"success": True, "cleared_count": len(ids)})
 
 

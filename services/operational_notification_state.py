@@ -242,6 +242,9 @@ def poll_notification_state(logger):
     if not enabled():
         return False
     try:
+        from services.notification_state_primary import enabled as primary_enabled
+        if primary_enabled():
+            return False
         with _InterprocessFileLock(LOCK_PATH, timeout=0.25):
             snapshot = read_current_snapshot()
             save_publication(snapshot, PUBLICATION_PATH)
