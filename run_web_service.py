@@ -136,6 +136,12 @@ def main():
             app.logger.warning('Nao foi possivel iniciar a leitura opcional do cadastro de servidores.')
 
         try:
+            from services.replication_reader import start_reader as start_replication_reader
+            start_replication_reader(app.logger)
+        except Exception:
+            app.logger.warning('Nao foi possivel iniciar a leitura opcional de replicacao; cache local preservado.')
+
+        try:
             from services.fortimanager_vpn_reader import start_reader as start_fortimanager_vpn_reader
             start_fortimanager_vpn_reader(app.logger)
         except Exception:

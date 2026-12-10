@@ -83,6 +83,12 @@ def _date(value, zone, *, required=False):
     return text, _observation(text, zone)
 
 
+def catalog_digest(source_hash, source_timezone, publication_text, publication, totals, rows, errors):
+    canonical = (SOURCE_ID, source_hash, source_timezone, publication_text, publication, totals, rows, errors)
+    return hashlib.sha256(json.dumps(canonical, ensure_ascii=True, separators=(',', ':'),
+                                    default=lambda value: value.isoformat()).encode()).hexdigest()
+
+
 def build_replication_catalog(raw, source_timezone=None):
     zone = None
     if source_timezone is not None:
@@ -133,9 +139,7 @@ def build_replication_catalog(raw, source_timezone=None):
     errors = tuple((order, _text(value, 8000, required=True))
                    for order, value in enumerate(payload['erros_operacionais'], 1))
     source_hash = hashlib.sha256(raw).hexdigest()
-    canonical = (SOURCE_ID, source_hash, source_timezone, publication_text, publication, totals, rows, errors)
-    digest = hashlib.sha256(json.dumps(canonical, ensure_ascii=True, separators=(',', ':'),
-                                      default=lambda value: value.isoformat()).encode()).hexdigest()
+    digest = catalog_digest(source_hash, source_timezone, publication_text, publication, totals, rows, errors)
     return ReplicationCatalog(digest, source_hash, source_timezone, publication_text,
                               publication, totals, tuple(rows), errors)
 

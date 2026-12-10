@@ -142,7 +142,7 @@ def compare_rows(snapshot, source_row, observation_rows, error_rows, marker):
     }
 
 
-def inspect_rows(connection, snapshot):
+def read_rows(connection):
     with connection.cursor() as cursor:
         cursor.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY')
         cursor.execute("SET LOCAL statement_timeout='5s'")
@@ -155,7 +155,11 @@ def inspect_rows(connection, snapshot):
         errors = cursor.fetchall()
         cursor.execute(MARKER_SQL, (SOURCE_ID,))
         marker = cursor.fetchone()
-    return compare_rows(snapshot, source, rows, errors, marker)
+    return source, rows, errors, marker
+
+
+def inspect_rows(connection, snapshot):
+    return compare_rows(snapshot, *read_rows(connection))
 
 
 def main(argv=None):

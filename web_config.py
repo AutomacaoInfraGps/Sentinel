@@ -10613,6 +10613,11 @@ def replicacao_ad():
     local_data = load_data("replicacao")
     public_data = _load_public_replicacao_json()
     replicacao_data = _choose_replicacao_data(local_data, public_data)
+    try:
+        from services.replication_reader import project_payload
+        replicacao_data = project_payload(replicacao_data, audit_surface='replicacao')
+    except Exception:
+        pass
     from services.replication_view import build_replication_view
 
     return render_template('replicacao_simples.html',
@@ -11404,6 +11409,12 @@ def api_public_status_replicacao():
         # Lê o arquivo JSON
         with open(json_path, 'r', encoding='ascii') as f:
             replicacao_data = json.load(f)
+
+        try:
+            from services.replication_reader import project_payload
+            replicacao_data = project_payload(replicacao_data, audit_surface='resumo_publico')
+        except Exception:
+            pass
         
         # Extrai os dados necessários
         total_servidores = replicacao_data.get('total_servidores', 0)
