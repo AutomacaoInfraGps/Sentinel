@@ -46,7 +46,7 @@ function Consultar-Grupo {
             })
         # Grupos de bloqueio são compostos por grupos de suporte; seus membros
         # diretos já são a evidência relevante e evitam expansão redundante.
-        if ($Grupo.Name -notlike 'GGS_Bloqueio_*') {
+        if ($Grupo.Name -notlike 'GGS_Bloqueio_OU_*') {
             $usuarios = @(Get-ADGroupMember -Identity $Grupo.DistinguishedName -Recursive -ErrorAction Stop |
                 Where-Object ObjectClass -eq 'user' | Sort-Object DistinguishedName -Unique)
             foreach ($item in $usuarios) {
@@ -86,7 +86,7 @@ foreach ($nome in $nomesPrincipais) {
     catch { $falhas.Add("Grupo principal ${nome}: $($_.Exception.Message)") }
 }
 try {
-    $regionais = @(Get-ADGroup -LDAPFilter '(|(cn=GGS_Suporte_*)(cn=GGS_Bloqueio_*))' -ErrorAction Stop)
+    $regionais = @(Get-ADGroup -LDAPFilter '(|(cn=GGS_Suporte_*)(cn=GGS_Bloqueio_OU_*))' -ErrorAction Stop)
     foreach ($grupo in $regionais) { $gruposPorDn[$grupo.DistinguishedName] = $grupo }
 }
 catch { $falhas.Add("Busca de grupos regionais: $($_.Exception.Message)") }

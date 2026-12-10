@@ -26,12 +26,12 @@ function Get-EvidenceStyledLines([string]$Text,[int]$Width) {
     }elseif($clean -match '^ATEN[ÇC][ÃA]O:'){
         $parts.Add([pscustomobject]@{Texto=$clean;Cor='Yellow'})
     }else{
-        $labels='Classifica[çc][ãa]o|Dom[íi]nio|Grupo|Coletor|DC|IP|Registros|P[áa]gina|Nome|Login|Tipo|Origem|GrupoOrigem/Caminho|GrupoOrigem|Caminho|DN|Alvo|Local|Lista|Classe|Principal|SIDPrincipal|Herdada|Heran[çc]a|Direitos|Etapa|C[óo]digo|Evid[êe]ncia|SIDGrupo|Regional|Acesso|Situa[çc][ãa]o'
+        $labels='Servidor|Consulta|Classifica[çc][ãa]o|Dom[íi]nio|Grupo|Coletor|DC|IP|Registros|P[áa]gina|Nome|Login|Tipo|Origem|GrupoOrigem/Caminho|GrupoOrigem|Caminho|DN|Alvo|Local|Lista|Classe|Principal|SIDPrincipal|Herdada|Heran[çc]a|Direitos|Etapa|C[óo]digo|Evid[êe]ncia|SIDGrupo|Regional|Acesso|Situa[çc][ãa]o|Conta|NomeCompleto|Estado|Descri[çc][ãa]o|SID|UltimoLogon|SenhaAlteradaEm'
         $pattern='(?:^#[0-9]{4,} |^| \| )(?<Label>'+$labels+'):'
         $offset=0
         foreach($m in [regex]::Matches($clean,$pattern)){
             $label=$m.Groups['Label']
-            $title=$label.Value -in @('Domínio','Dominio','Grupo','Alvo','Coletor','DC','IP','Registros','Local','Lista','Evidência','Evidencia','SIDGrupo','Regional') -or ($m.Index -eq 0 -and $clean.StartsWith('#'))
+            $title=$label.Value -in @('Servidor','Domínio','Dominio','Grupo','Alvo','Coletor','DC','IP','Registros','Local','Lista','Evidência','Evidencia','SIDGrupo','Regional') -or ($m.Index -eq 0 -and $clean.StartsWith('#'))
             $color=if($title){'Green'}else{'Cyan'}
             if($label.Index -gt $offset){
                 $prefix=$clean.Substring($offset,$label.Index-$offset)
@@ -196,11 +196,17 @@ function Get-EvidenceWindowLayout($Area) {
 function Invoke-EvidenceWinArrow($State,[IntPtr]$Handle,[uint16]$Arrow,[string]$Step) {
     $diagnostic=$State.DiagnosticoLayout
     $diagnostic.Atalho=$Step
-    $diagnostic.Enviado=[PilotDesktop]::WinArrow($Handle,$Arrow)
-    $diagnostic.Motivo=[PilotDesktop]::LastHotkeyError
-    $diagnostic.EventosEnviados=[PilotDesktop]::LastInputCount
-    $diagnostic.ErroWin32=[PilotDesktop]::LastInputError
-    $diagnostic.ClasseAlvo=[PilotDesktop]::LastTargetClass
+    for($focusAttempt=1;$focusAttempt -le 5;$focusAttempt++){
+        $diagnostic.TentativaFoco=$focusAttempt
+        $diagnostic.Enviado=[PilotDesktop]::WinArrow($Handle,$Arrow)
+        $diagnostic.Motivo=[PilotDesktop]::LastHotkeyError
+        $diagnostic.EventosEnviados=[PilotDesktop]::LastInputCount
+        $diagnostic.ErroWin32=[PilotDesktop]::LastInputError
+        $diagnostic.ClasseAlvo=[PilotDesktop]::LastTargetClass
+        if($diagnostic.Enviado -or $diagnostic.Motivo -ne 'FOCO_NAO_OBTIDO'){break}
+        # A janela pode estar visivel antes de aceitar foco durante a abertura.
+        if($focusAttempt -lt 5){Start-Sleep -Milliseconds 750}
+    }
     if(-not $diagnostic.Enviado){
         if($diagnostic.Motivo -eq 'FOCO_NAO_OBTIDO'){
             if($Handle -eq $State.Info){throw 'FOCO_DA_JANELA_SISTEMA_NAO_CONFIRMADO'}
@@ -383,11 +389,7 @@ public static class PilotDesktop {
         if ($windows.Count -ne 1) { throw 'TELA_SISTEMA_NAO_IDENTIFICADA' }
         $state.Info=$windows[0]
         Set-EvidenceWindowLayout $state
-        Write-Host 'PREPARACAO: Configuracoes > Sistema > Sobre aberta ao fundo.'
-        Write-Host 'Verifique: sessao desbloqueada, nome do computador e DATA/HORA da barra visiveis.'
-        Write-Host 'Use uma area de trabalho dedicada, sem dados alheios a auditoria.'
-        $answer=Read-Host 'Digite SIM se esses itens estao visiveis e autoriza iniciar as capturas'
-        if ($answer -cne 'SIM') { throw 'PREPARACAO_VISUAL_NAO_CONFIRMADA' }
+        Write-Host 'PREPARACAO: Sistema > Sobre e console posicionados. As capturas seguem automaticamente apos a validacao tecnica do desktop.'
         return $state
     } catch { $_.Exception.Data['EvidenceDesktopState']=$state;[void](Close-EvidenceDesktop $state); throw }
 }
@@ -409,6 +411,16 @@ function Close-EvidenceDesktop($State) {
     $Host.UI.RawUI.WindowTitle=$State.Titulo
     return $closed
 }
+function Test-EvidenceConsoleLayout($State) {
+    $area=$State.Tela.WorkingArea
+    $expected=Get-EvidenceWindowLayout $area
+    $rect=[PilotDesktop+RECT]::new()
+    if(-not [PilotDesktop]::GetWindowRect($State.Janela,[ref]$rect)){throw 'GEOMETRIA_DAS_JANELAS_NAO_DISPONIVEL'}
+    return [Math]::Abs($rect.Left-$expected.Left) -le 16 -and
+        [Math]::Abs($rect.Top-$expected.Top) -le 16 -and
+        [Math]::Abs($rect.Right-($expected.Left+$expected.Width)) -le 16 -and
+        [Math]::Abs($rect.Bottom-($expected.Top+$expected.Height)) -le 16
+}
 function Save-EvidenceScreen($State,[string]$Path) {
     $monitor=[Windows.Forms.Screen]::FromHandle($State.Janela)
     if ($monitor.Bounds -ne $State.Tela.Bounds) { throw 'JANELA_MUDOU_DE_MONITOR' }
@@ -416,6 +428,7 @@ function Save-EvidenceScreen($State,[string]$Path) {
     [void][PilotDesktop]::FocusWindow($State.Janela)
     Start-Sleep -Milliseconds 500
     if ([PilotDesktop]::GetForegroundWindow() -ne $State.Janela) { throw 'OUTRA_JANELA_EM_PRIMEIRO_PLANO' }
+    if(-not (Test-EvidenceConsoleLayout $State)){throw 'CONSOLE_NAO_POSICIONADO_NO_MONITOR'}
     if ($State.Info -eq [IntPtr]::Zero -or -not [PilotDesktop]::IsSettingsWindow($State.Info)) { throw 'INFORMACOES_SISTEMA_FECHADAS' }
     $bounds=$State.Tela.Bounds
     $bitmap=New-Object Drawing.Bitmap($bounds.Width,$bounds.Height)
@@ -439,21 +452,24 @@ function Get-PartialEvidenceImages($ErrorRecord){
     }
     return @()
 }
-function Save-EvidenceWithRetry($State,[string]$Path){
+function Save-EvidenceWithRetry($State,[string]$Path,[scriptblock]$Repaint=$null){
     for($attempt=1;$attempt -le 3;$attempt++){
         try{Save-EvidenceScreen $State $Path;Write-ReviewMetric 'capture_ok';return $attempt}
         catch{
             Write-ReviewMetric 'capture_failed'
-            # Repetir foco transitorio sem alterar a imagem, a paginacao ou o
-            # monitor confirmado. Demais falhas mantem sua justificativa original.
+            if($_.Exception.Message -eq 'CONSOLE_NAO_POSICIONADO_NO_MONITOR' -and $Repaint -and $attempt -lt 3){
+                & $Repaint
+                continue
+            }
+            # Demais falhas mantem sua justificativa original.
             if($_.Exception.Message -ne 'OUTRA_JANELA_EM_PRIMEIRO_PLANO' -or $attempt -eq 3){throw}
             Start-Sleep -Milliseconds 250
         }
     }
 }
-function Add-EvidencePageCapture($State,[string]$Path,$Page,$Images){
+function Add-EvidencePageCapture($State,[string]$Path,$Page,$Images,[scriptblock]$Repaint=$null){
     try{
-        $attempts=Save-EvidenceWithRetry $State $Path
+        $attempts=Save-EvidenceWithRetry $State $Path $Repaint
         [object[]]$indices=if($Page.PSObject.Properties['Registros']){@($Page.Registros)}else{@()}
         $Images.Add([pscustomobject]@{Arquivo=[IO.Path]::GetFileName($Path);Captura=(Get-Date).ToString('o');LinhasDe=$Page.Inicio;LinhasAte=$Page.Fim;RegistrosExibidos=@($indices);Tentativas=$attempts;SHA256=(Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash})
         if($env:SENTINEL_ACCESS_REVIEW_PROGRESS_FILE){
@@ -471,8 +487,25 @@ function Add-EvidencePageCapture($State,[string]$Path,$Page,$Images){
         throw
     }
 }
+function Write-EvidencePageContent($Head,$Page,$Styled,[int]$RecordCount,[int]$Number,[int]$Total,[int]$Width) {
+    [Console]::Clear()
+    foreach($line in $Head){Write-EvidenceStyledLine $line}
+    foreach($line in @(Get-EvidenceStyledLines ('Registros: {0} | Página {1}/{2}' -f $RecordCount,$Number,$Total) $Width)){Write-EvidenceStyledLine $line}
+    if($Page.PSObject.Properties['Registros']){
+        Write-Host ('Índices: #{0:D4} a #{1:D4} (continuações mantêm o índice).' -f [int]$Page.Registros[0],[int]$Page.Registros[-1]) -ForegroundColor White
+    }
+    if($Page.PSObject.Properties['ContinuacaoRegistro']){Write-Host ('Registro #{0:D4} excede uma tela; continuacao.' -f $Page.ContinuacaoRegistro) -ForegroundColor Yellow}
+    Write-Host ('-'*$Width) -ForegroundColor White
+    if($Page.PSObject.Properties['Estilos']){
+        foreach($line in $Page.Estilos){Write-EvidenceStyledLine $line}
+    }elseif($Styled.Count){
+        for($lineIndex=$Page.Inicio-1;$lineIndex -lt $Page.Fim;$lineIndex++){Write-EvidenceStyledLine $Styled[$lineIndex]}
+    }else{foreach($line in $Page.Linhas){Write-Host $line -ForegroundColor White}}
+}
 function Write-Evidence($State,[string]$Folder,[string]$Prefix,[string[]]$Header,[object[]]$Records,[string]$DomainDN='') {
     if (-not $State) { throw 'CAPTURA_INDISPONIVEL_SEM_DESKTOP_VALIDADO' }
+    if(-not (Test-EvidenceConsoleLayout $State)){Set-EvidenceWindowLayout $State}
+    $columns=$Host.UI.RawUI.WindowSize.Width;$rows=$Host.UI.RawUI.WindowSize.Height
     $width=[Math]::Min(160,$Host.UI.RawUI.WindowSize.Width-2)
     if ($width -lt 55) { throw 'CONSOLE_ESTREITO_DEMAIS' }
     $head=@(foreach ($line in $Header) { Get-EvidenceStyledLines $line $width })
@@ -484,21 +517,14 @@ function Write-Evidence($State,[string]$Folder,[string]$Prefix,[string[]]$Header
     }else{$pages=@(Get-EvidenceBlockPages $blocks $capacity)}
     $images=[Collections.Generic.List[object]]::new()
     foreach ($page in $pages) {
-        [Console]::Clear()
-        foreach ($line in $head) { Write-EvidenceStyledLine $line }
-        foreach($line in @(Get-EvidenceStyledLines ('Registros: {0} | Página {1}/{2}' -f $Records.Count,($images.Count+1),$pages.Count) $width)){Write-EvidenceStyledLine $line}
-        if($page.PSObject.Properties['Registros']){
-            Write-Host ('Índices: #{0:D4} a #{1:D4} (continuações mantêm o índice).' -f [int]$page.Registros[0],[int]$page.Registros[-1]) -ForegroundColor White
+        $paint={
+            if(-not (Test-EvidenceConsoleLayout $State)){Set-EvidenceWindowLayout $State}
+            if($Host.UI.RawUI.WindowSize.Width -ne $columns -or $Host.UI.RawUI.WindowSize.Height -ne $rows){throw 'AREA_CONSOLE_INSUFICIENTE'}
+            Write-EvidencePageContent $head $page $styled $Records.Count ($images.Count+1) $pages.Count $width
         }
-        if($page.PSObject.Properties['ContinuacaoRegistro']){Write-Host ('Registro #{0:D4} excede uma tela; continuacao.' -f $page.ContinuacaoRegistro) -ForegroundColor Yellow}
-        Write-Host ('-'*$width) -ForegroundColor White
-        if($page.PSObject.Properties['Estilos']){
-            foreach($line in $page.Estilos){Write-EvidenceStyledLine $line}
-        }elseif($styled.Count){
-            for($lineIndex=$page.Inicio-1;$lineIndex -lt $page.Fim;$lineIndex++){Write-EvidenceStyledLine $styled[$lineIndex]}
-        }else{foreach($line in $page.Linhas){Write-Host $line -ForegroundColor White}}
+        & $paint
         $path=Join-Path $Folder ('{0}-{1:D3}.png' -f $Prefix,($images.Count+1))
-        Add-EvidencePageCapture $State $path $page $images
+        Add-EvidencePageCapture $State $path $page $images $paint
     }
     return @($images)
 }

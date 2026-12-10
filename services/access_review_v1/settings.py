@@ -133,6 +133,8 @@ def load_settings(root=DATA_ROOT):
         ('tentativas', 2, 1, 10), ('intervalo_segundos', 10, 0, 300),
         ('timeout_seconds', 21600, 60, 43200), ('retention_days', 180, 1, 3650),
         ('max_events', 1000, 10, 10000),
+        ('automate_execution_timeout_seconds', 3600, 60, 43200),
+        ('automate_stop_grace_seconds', 60, 5, 300),
     ):
         value = config.get(key, default)
         if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:

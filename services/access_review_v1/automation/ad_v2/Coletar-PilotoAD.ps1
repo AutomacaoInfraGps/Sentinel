@@ -17,6 +17,7 @@ $ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot 'Tabelas-Evidencia.ps1')
 . (Join-Path $PSScriptRoot 'Coleta-Regionais.ps1')
 . (Join-Path $PSScriptRoot 'Exportacao-AD.ps1')
+. (Join-Path $PSScriptRoot 'Coleta-ServidoresLocais.ps1')
 
 function Get-SafeError($ErrorRecord) {
     $known=@('AREA_CONSOLE_INSUFICIENTE','CONSOLE_CLASSICO_NAO_VISIVEL_USE_INICIAR_PILOTO_CMD',
@@ -106,12 +107,25 @@ function Get-ParentGroupSids($Context,[string]$Sid) {
     }
     return $found
 }
+function Resolve-PilotPrincipal($Context,[string]$Sid) {
+    if($Context.Names.ContainsKey($Sid)){return $Context.Names[$Sid].Name}
+    $key='PRINCIPAL:'+ $Sid
+    if(-not $Context.Cache.ContainsKey($key)){
+        $known=@{'S-1-5-9'='Enterprise Domain Controllers';'S-1-5-11'='Authenticated Users';'S-1-5-18'='SYSTEM'}
+        if($known.ContainsKey($Sid)){$Context.Cache[$key]=$known[$Sid]}
+        else{
+            try{$Context.Cache[$key]=([Security.Principal.SecurityIdentifier]::new($Sid)).Translate([Security.Principal.NTAccount]).Value}
+            catch{$Context.Cache[$key]=$Sid}
+        }
+    }
+    return $Context.Cache[$key]
+}
 function Add-PilotAcl($Context,$Object,[string]$Kind) {
     try {
         if ($null -eq $Object.nTSecurityDescriptor) {throw 'ACL_AUSENTE'}
         foreach ($ace in $Object.nTSecurityDescriptor.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])) {
             $sid=$ace.IdentityReference.Value
-            $name=if ($Context.Names.ContainsKey($sid)) {$Context.Names[$sid].Name} else {$sid}
+            $name=Resolve-PilotPrincipal $Context $sid
             $scopeNames=if([string]$ace.ActiveDirectoryRights -match 'ExtendedRight'){$Context.RightNames}else{$Context.SchemaNames}
             $fallbackNames=if([string]$ace.ActiveDirectoryRights -match 'ExtendedRight'){$Context.SchemaNames}else{$Context.RightNames}
             $row=[pscustomobject]@{Alvo=$Object.DistinguishedName;Classe=$Kind;Principal=$name;SIDPrincipal=$sid;

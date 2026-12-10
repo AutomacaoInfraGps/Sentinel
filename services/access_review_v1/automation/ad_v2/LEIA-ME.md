@@ -20,6 +20,39 @@ para consulta/planejamento, não para as fotos deste coletor. Na operação manu
 mantenha a sessão desbloqueada e o RDP sem minimizar; não use o desktop durante
 as capturas. Feche previamente Configurações e dados alheios à auditoria.
 
+## Consultar apenas os servidores locais
+
+```powershell
+.\Coletar-ServidoresLocais.ps1
+```
+
+Consulta o inventário do AD e, por WinRM/Kerberos, usuários locais e membros
+diretos de Administradores de todos os servidores membros ativos identificados.
+Não consulta usuários do domínio, não abre janelas nem gera prints ou DOCX/XLSX.
+Usa a conta Windows atual; não precisa de Python. GroupPolicy atende somente à
+verificação informativa de cobertura e sua ausência não bloqueia o WinRM.
+
+No próprio coletor a consulta é local, sem WinRM para si mesmo. Se a leitura
+de Administradores falhar, uma consulta alternativa via ADSI preserva os membros
+identificados e os SIDs sem nome. Estes aparecem como `Membro não identificado`
+e geram aviso com o SID, sem serem classificados automaticamente como excluídos.
+Entradas ilegíveis mantêm o bloco parcial, com os demais retornos preservados.
+
+Cada servidor informa somente o IPv4 de origem escolhido pela rota ao coletor.
+Interfaces virtuais são aceitas. A seleção usa socket UDP sem enviar/receber
+datagramas e sem consultar CIM; loopback e endereços automáticos são descartados.
+Não enumera os endereços secundários das interfaces. Sem uma origem única confirmada,
+o IP fica não confirmado com aviso, sem impedir a consulta das contas.
+
+Os resultados ficam em `%LOCALAPPDATA%\Revisao-ServidoresLocais\DATA-HORA-ID\`:
+JSON completo, resumo, CSVs de servidores/usuários/administradores/avisos e
+manifesto de hashes. Falha de consulta não aparece como contagem zero válida.
+O inventário inclui os DCs e candidatos para conferência, mas eles não são
+consultados. O comando retorna código 2 em caso de falhas, avisos ou ausência
+de alvos elegíveis; isso não impede a gravação dos retornos disponíveis.
+Use `-PastaSaida` para escolher uma raiz autorizada e `-ServidorAD` para indicar
+o DC. Não compartilhe os resultados sem tratar os dados restritos.
+
 ## Executar a revisão completa
 
 Na pasta extraída, em máquina autorizada do domínio:
@@ -31,6 +64,15 @@ Na pasta extraída, em máquina autorizada do domínio:
 Sem `-ServidorAD`, o domínio é descoberto pelo contexto Windows. Para indicar DC
 e destino, use os parâmetros `-ServidorAD 'dc.exemplo.invalid'` e
 `-PastaSaida 'C:\Coletas\AD'`. Não há descoberta automática de outras florestas.
+
+A preparação visual segue automaticamente, sem pedir confirmação por teclado.
+As validações de sessão, posicionamento e visibilidade continuam obrigatórias;
+se falharem, a coleta registra a pendência em vez de produzir evidência inválida.
+Uma falha de foco ao abrir Sistema > Sobre ou posicionar o console é tentada
+novamente até cinco vezes, com pausa curta, antes de interromper a preparação.
+Antes de salvar cada imagem, o coletor confirma os limites do console. Se ele
+estiver deslocado, reposiciona e redesenha a página, com limite de três tentativas.
+Se a área útil mudar e invalidar a paginação, registra falha em vez de aceitar o corte.
 
 A consulta mínima de usuários prepara as evidências. Quando ela termina, outro
 PowerShell minimizado inicia a consulta completa do XLSX, com a mesma conta e
@@ -94,7 +136,12 @@ Usuários de suporte são deduplicados por identidade, preservando as associaç�
 Referências externas, estado desconhecido ou limite de expansão de 200 grupos
 marcam incompletude. Nos bloqueios, usuários diretos desativados são excluídos.
 
-Não coleta contas locais de servidores, SACL, SYSVOL ou SIDHistory; não calcula
+O bloco visual consulta contas locais e Administradores dos servidores membros
+ativos, por WinRM/Kerberos, sem RDP nos destinos. Falha da GPO não impede a
+tentativa; detalhes e limites estão em [AD V2](../../AD-V2.md). Essa integração
+ainda requer homologação completa no Rigel.
+
+Não coleta SACL, SYSVOL ou SIDHistory; não calcula
 acesso efetivo nem audita florestas externas. O inventário AD é dado técnico:
 nomes fora do padrão não confirmam que um equipamento seja servidor.
 
@@ -173,6 +220,7 @@ Na pasta dos scripts:
 .\Testar-LayoutEvidencia.ps1
 .\Testar-DominioTabelas.ps1
 .\Testar-Regionais.ps1
+.\Testar-ServidoresLocais.ps1
 .\Testar-ExportacaoAD.ps1
 .\Testar-ExportacaoParalela.ps1
 python -I .\Testar-RevisaoAD.py

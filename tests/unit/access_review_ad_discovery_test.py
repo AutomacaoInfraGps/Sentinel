@@ -20,7 +20,7 @@ with patch.dict(os.environ, {'SENTINEL_ACCESS_REVIEW_HOME':tempfile.gettempdir()
 def fixture():
     base='OU=Regionais,DC=example,DC=invalid'
     support='GGS_Suporte_Compartilhado'
-    block='GGS_Bloqueio_Estado'
+    block='GGS_Bloqueio_OU_Estado'
     ous=[]
     def add(name,parent,groups=()):
         dn=f'OU={name},{parent}'
@@ -33,11 +33,11 @@ def fixture():
         dn=add(name,state, [('GGS_Suporte_A','Allow'),('GGS_Suporte_B','Allow')] if name=='Filial A' else [])
         for child in ('Computadores','Grupos','Departamentos','Computador_Monitoramento'):
             add(child,dn)
-    add('Campseg',state,[(support,'Allow'),('GGS_Bloqueio_Campseg','Deny')])
-    add('Sao_Paulo_Matriz',state,[('GGS_Bloqueio_Matriz','Deny')])
-    add('Demitidos',base,[('GGS_Bloqueio_Demitidos','Deny')])
+    add('Campseg',state,[(support,'Allow'),('GGS_Bloqueio_OU_Campseg','Deny')])
+    add('Sao_Paulo_Matriz',state,[('GGS_Bloqueio_OU_Matriz','Deny')])
+    add('Demitidos',base,[('GGS_Bloqueio_OU_Demitidos','Deny')])
     groups=[support,block,'GGS_Suporte_Corporativo','GGS_Suporte_A','GGS_Suporte_B',
-            'GGS_Bloqueio_Campseg','GGS_Bloqueio_Matriz','GGS_Bloqueio_Demitidos','Domain Admins']
+            'GGS_Bloqueio_OU_Campseg','GGS_Bloqueio_OU_Matriz','GGS_Bloqueio_OU_Demitidos','Domain Admins']
     return {'OuRegionais':base,'OUs':ous,'Grupos':[{'Nome':g} for g in groups],'Falhas':[]}
 
 
@@ -58,7 +58,7 @@ def make_model(path):
     paragraph('OU Base.',True)
     paragraph('GGS_Suporte_Base: Grupo com acesso à OU Base.')
     for i in range(3):paragraph('Texto explicativo de suporte' if i else '',image=True)
-    paragraph('GGS_Bloqueio_Base: Bloqueio da OU Base.')
+    paragraph('GGS_Bloqueio_OU_Base: Bloqueio da OU Base.')
     paragraph(image=True);paragraph('Membros Ativos: Definidos para manter o controle de segurança.');paragraph(image=True)
     paragraph('OU Sao_Paulo_Matriz.',True)
     for i in range(7):paragraph('Texto especial Matriz',image=True)
@@ -71,6 +71,14 @@ def make_model(path):
 
 
 class DiscoveryTests(unittest.TestCase):
+    def test_only_standardized_block_prefix_is_classified(self):
+        rules={'Regras':[
+            {'Principal':'EXAMPLE\\GGS_Bloqueio_OU_Filial','Tipo':'Deny','Herdada':False},
+            {'Principal':'EXAMPLE\\GGS_Bloqueio_Filial','Tipo':'Deny','Herdada':False},
+        ]}
+        self.assertEqual(discovery.principals(rules, 'ggs_bloqueio_ou_', 'Deny'),
+                         ['GGS_Bloqueio_OU_Filial'])
+
     def test_structure_exceptions_and_technical_exclusion(self):
         regions,containers=discovery.discover(fixture())
         self.assertEqual({r['nome'] for r in regions},{'Filial A','Filial B','Campseg','Sao_Paulo_Matriz'})
@@ -130,7 +138,7 @@ class DiscoveryTests(unittest.TestCase):
         exec(compile(ast.Module(body=[fn],type_ignores=[]),'<dispatch>', 'exec'),scope)
         region={'secao':'OU Filial','tarefas':[
             {'tipo':'suporte','grupo':'GGS_Suporte_A','ou':'OU=Filial,DC=example','slots':['a','b','c']},
-            {'tipo':'bloqueio','grupo':'GGS_Bloqueio_Estado','ou':'OU=Estado,DC=example','slots':['d','e']} ]}
+            {'tipo':'bloqueio','grupo':'GGS_Bloqueio_OU_Estado','ou':'OU=Estado,DC=example','slots':['d','e']} ]}
         inventory={'slots':[{'slot':x,'secao':'OU Filial'} for x in 'abcde']}
         scope['capture_dynamic'](123,region,inventory,{'Grupos':[]})
         calls=bot.capture_region.call_args_list

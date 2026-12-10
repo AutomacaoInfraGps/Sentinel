@@ -4,13 +4,22 @@ function Get-ExportField($Object,[string]$Name) {
     if($null -ne $Object -and $Object.PSObject.Properties[$Name]){return $Object.$Name}
     return $null
 }
-function Get-ReviewAuthorship([string]$Identity,[ValidateSet('Automatico','Manual','Mensal')][string]$Mode='Automatico',[string]$BotAccount=$env:SENTINEL_AD_BOT_ACCOUNT) {
+function Get-ReviewAuthorship([string]$Identity,[ValidateSet('Automatico','Manual','Mensal')][string]$Mode='Automatico',[string]$BotAccount=$env:SENTINEL_AD_BOT_ACCOUNT,[string]$Requester=$env:SENTINEL_ACCESS_REVIEW_REQUESTER,[string]$Trigger=$env:SENTINEL_ACCESS_REVIEW_TRIGGER) {
     $bot=([string]$BotAccount).Trim()
     if($bot -and $bot -notmatch '^[^\\/\s]+\\[^\\/\s]+$'){throw 'CONTA_BOT_CONFIGURADA_INVALIDA'}
-    if($Mode -eq 'Automatico'){$Mode=if($bot -and $Identity -ieq $bot){'Mensal'}else{'Manual'}}
+    if($Trigger -and $Trigger -notin @('manual','monthly')){throw 'ORIGEM_EXECUCAO_INVALIDA'}
+    if($Mode -eq 'Automatico'){
+        $Mode=if($Trigger -eq 'manual'){'Manual'}elseif($Trigger -eq 'monthly'){'Mensal'}elseif($bot -and $Identity -ieq $bot){'Mensal'}else{'Manual'}
+    }
     if($Mode -eq 'Mensal' -and -not $bot){throw 'CONTA_BOT_NAO_CONFIGURADA'}
     if($Mode -eq 'Mensal' -and $Identity -ine $bot){throw 'EXECUCAO_MENSAL_REQUER_CONTA_BOT_CONFIGURADA'}
-    [pscustomobject]@{Modo=$Mode;Responsavel=$(if($Mode -eq 'Mensal'){($bot -split '\\')[-1]}else{$Identity});IdentidadeReal=$Identity}
+    $Requester=([string]$Requester).Trim()
+    if($Requester.Length -gt 160 -or $Requester -match '[\x00-\x1f\x7f]'){throw 'SOLICITANTE_INVALIDO'}
+    if($Mode -eq 'Mensal' -and $Requester){throw 'AUTORIA_MENSAL_COM_SOLICITANTE'}
+    if($Mode -eq 'Manual' -and $Trigger -eq 'manual' -and -not $Requester){throw 'SOLICITANTE_NAO_IDENTIFICADO'}
+    if($Mode -eq 'Manual' -and $bot -and $Identity -ieq $bot -and (-not $Requester -or $Requester -ieq $bot)){throw 'SOLICITANTE_NAO_IDENTIFICADO'}
+    $author=if($Mode -eq 'Mensal'){'Sentinel'}elseif($Requester){$Requester}else{$Identity}
+    [pscustomobject]@{Modo=$Mode;Responsavel=$author;Solicitante=$(if($Mode -eq 'Manual'){$author}else{$null});IdentidadeReal=$Identity}
 }
 function Invoke-ReviewGeneration([string]$Coleta,[switch]$SomenteUsuarios) {
     $python=Get-Command python -CommandType Application -ErrorAction SilentlyContinue|Select-Object -First 1

@@ -8,7 +8,7 @@ using System.Collections.Generic;
 public static class PilotDesktop {
  public struct RECT {public int Left,Top,Right,Bottom;}
  public static Dictionary<long,RECT> Rects=new Dictionary<long,RECT>();
- public static int Left,Top,Width=1688,Height=847,Moves,InfoDriftReads;
+ public static int Left,Top,Width=1688,Height=847,Moves,InfoDriftReads,FocusFailuresRemaining,FocusAttempts;
  public static List<string> Keys=new List<string>();
  public static bool Blocked,ReadFailed,FocusLost,InfoShifted,SendBlocked,FocusBlocked;
  public static string LastHotkeyError="",LastTargetClass="JanelaSintetica";
@@ -18,7 +18,8 @@ public static class PilotDesktop {
  public static bool MoveWindow(IntPtr h,int x,int y,int w,int t,bool r){Moves++;Rects[h.ToInt64()]=new RECT{Left=x,Top=y,Right=x+w,Bottom=y+t};return true;}
  public static bool WinArrow(IntPtr h,ushort arrow){
   LastInputCount=0;LastInputError=0;LastHotkeyError="";
-  if(FocusBlocked){LastHotkeyError="FOCO_NAO_OBTIDO";return false;}
+  FocusAttempts++;
+  if(FocusBlocked || FocusFailuresRemaining>0){if(FocusFailuresRemaining>0)FocusFailuresRemaining--;LastHotkeyError="FOCO_NAO_OBTIDO";return false;}
   Keys.Add(h.ToInt64()+":"+arrow);
   if(SendBlocked){LastHotkeyError="ENVIO_DE_TECLAS_INCOMPLETO";LastInputError=5;return false;}
   LastInputCount=4;
@@ -45,6 +46,14 @@ Assert ([PilotDesktop]::Rects[2].Left -eq 844) 'Console nao foi encaixado na met
 Assert (([PilotDesktop]::Keys -join ',') -eq '1:38,2:39') 'Nao enviou Win+Cima em Sobre e Win+Direita no console'
 Assert ([PilotDesktop]::Moves -eq 0 -and [PilotDesktop]::Rects[1].Left -eq 0) 'Ainda depende de mover/redimensionar por coordenadas no mesmo monitor'
 Assert ($state.DiagnosticoLayout.Metodo -eq 'Win+Cima / Win+Direita') 'Metodo de posicionamento nao registrado'
+Assert (Test-EvidenceConsoleLayout $state) 'Layout confirmado foi rejeitado'
+$shifted=[PilotDesktop]::Rects[2];$shifted.Top=-48;[PilotDesktop]::Rects[2]=$shifted
+Assert (-not (Test-EvidenceConsoleLayout $state)) 'Console cortado no topo aceito para captura'
+Set-EvidenceWindowLayout $state
+Assert (Test-EvidenceConsoleLayout $state) 'Console deslocado nao recuperado'
+[PilotDesktop]::FocusFailuresRemaining=2;[PilotDesktop]::FocusAttempts=0
+Set-EvidenceWindowLayout $state
+Assert ([PilotDesktop]::FocusFailuresRemaining -eq 0 -and [PilotDesktop]::FocusAttempts -eq 4) 'Falha transitoria de foco abortou antes da recuperacao'
 [PilotDesktop]::InfoDriftReads=2
 Set-EvidenceWindowLayout $state
 Assert ($state.DiagnosticoLayout.Tentativa -eq 2) 'Nao aguardou a geometria real depois do atalho'
@@ -67,6 +76,7 @@ foreach($case in @(
         Assert ((Get-SafeError $_) -eq $case[1]) 'Codigo de posicionamento voltou a ser generico'
         if($case[0] -eq 'FocusBlocked'){
             Assert ($state.DiagnosticoLayout.Motivo -eq 'FOCO_NAO_OBTIDO' -and $state.DiagnosticoLayout.EventosEnviados -eq 0) 'Falha de foco confundida com envio de teclas'
+            Assert ($state.DiagnosticoLayout.TentativaFoco -eq 5) 'Foco permanente nao respeitou limite de tentativas'
         }
         if($case[0] -eq 'SendBlocked'){
             Assert ($state.DiagnosticoLayout.Motivo -eq 'ENVIO_DE_TECLAS_INCOMPLETO' -and $state.DiagnosticoLayout.ErroWin32 -eq 5) 'Erro de envio nao registrado'

@@ -20,6 +20,7 @@ from security_hardening import configure_security
 from services.access_review_v1.automation.src.access_review_credentials import load_credentials
 from services.access_review_v1.persistence import JobStore
 from services.access_review_v1.queue import AccessReviewStorageError
+from services.access_review_v1.errors import MaintenanceBusyError
 from services.access_review_v1.process_guard import ProcessGuard
 from services.access_review_v1.runner import _child_environment
 from services.access_review_v1.settings import configuration_issues
@@ -57,6 +58,7 @@ class AccessReviewHttpSecurityTest(unittest.TestCase):
         self.enqueue = Mock(return_value=1)
         self.queue = Mock()
         self.queue.root = Path(self.temp.name)
+        self.queue.store.manual_policy.return_value = {'blocked': False, 'warning': None}
         self.job = {'id':'job-1', 'kind':'revisao_acessos', 'owner':'same-owner', 'status':'running',
                     'meta':{'_persisted':True, 'events':[{'message':'Linux iniciada'}]},
                     'result':{'private_path':'MUST_NOT_REACH_BROWSER'}}
@@ -74,7 +76,7 @@ class AccessReviewHttpSecurityTest(unittest.TestCase):
                 'OPERATOR_GROUPS','normalize_group_name','can_operate_sentinel'}, namespace)
         extract(ROOT / 'web_config.py', {'_forbidden_response','_OPERATOR_ONLY_ENDPOINTS',
                 '_SELF_SERVICE_UNSAFE_ENDPOINTS','_REGIONAL_OPERATION_ENDPOINTS','enforce_operation_permissions',
-                'revisao_acessos','api_executar_revisao_acessos','api_interromper_revisao_acessos','api_download_revisao_acessos','api_documentos_revisao_acessos','api_logs_revisao_acessos','api_background_job_status'}, namespace)
+                'revisao_acessos','api_execucao_ativa_revisao_acessos','api_executar_revisao_acessos','api_interromper_revisao_acessos','api_download_revisao_acessos','api_documentos_revisao_acessos','api_logs_revisao_acessos','api_background_job_status'}, namespace)
         self.client = self.app.test_client()
 
     def login(self, groups=None):
@@ -119,6 +121,22 @@ class AccessReviewHttpSecurityTest(unittest.TestCase):
         self.assertNotIn(b'MUST_NOT_REACH_BROWSER', response.data)
         self.assertNotIn(b'_persisted', response.data)
         self.assertNotIn('owner', response.get_json()['job'])
+
+    def test_shared_execution_requires_permission_and_hides_private_metadata(self):
+        url = '/api/revisao-acessos/active'
+        self.assertEqual(self.client.get(url).status_code, 401)
+        self.login([])
+        self.assertEqual(self.client.get(url).status_code, 403)
+        self.login()
+        self.job['meta']['attribution'] = {'trigger':'monthly', 'requester':None}
+        self.job['meta']['_external_process'] = {'pid':123, 'created':1}
+        self.queue.store.active.return_value = self.job
+        response = self.client.get(url)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()['job']['meta']['requested_by'], 'Sentinel')
+        self.assertIn('no-store', response.headers['Cache-Control'])
+        self.assertNotIn(b'_external_process', response.data)
+        self.assertNotIn(b'MUST_NOT_REACH_BROWSER', response.data)
 
     def test_cancel_requires_operator_and_csrf_and_marks_only_requested_execution(self):
         from services.access_review_v1.runner import cancellation_path
@@ -227,7 +245,7 @@ class AccessReviewLocalSecurityTest(unittest.TestCase):
             try:
                 JobStore(self.root).enqueue(job, limit=1)
                 return True
-            except Full:
+            except (Full, MaintenanceBusyError):
                 return False
         with ThreadPoolExecutor(max_workers=4) as pool:
             accepted = list(pool.map(attempt, range(8)))

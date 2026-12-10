@@ -6,7 +6,7 @@ A auditoria Windows usa a estrutura e as ACLs coletadas no AD para definir as re
 
 1. Consultar toda a subárvore de `Regionais`, preservando todas as OUs na coleta.
 2. Selecionar OUs com as três sub-OUs diretas `Computadores`, `Grupos` e `Departamentos`. Pastas adicionais são permitidas.
-3. Incluir também OUs com regra Deny explícita para `GGS_Bloqueio_*`, cobrindo exceções estruturais.
+3. Incluir também OUs com regra Deny explícita para `GGS_Bloqueio_OU_*`, cobrindo exceções estruturais.
 4. Excluir OUs técnicas e a raiz. Separar agrupadores que possuem outras regionais candidatas abaixo deles.
 5. Deduplicar pelo DN completo. Associar todos os grupos locais de suporte; quando ausentes, consultar o ancestral mais próximo com delegação. O Corporativo é usado somente como alternativa, não como identificador de filial.
 6. Associar o bloqueio explícito local ou o bloqueio do ancestral mais próximo. Uma regra no agrupador não é apresentada como herdada quando não há herança na filial.

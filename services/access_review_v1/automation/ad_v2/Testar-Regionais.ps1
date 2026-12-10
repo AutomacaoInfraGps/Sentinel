@@ -7,7 +7,7 @@ $script:ous=@(foreach($r in $script:regionals){
     [pscustomobject]@{Name=($r.Split(',')[0].Substring(3));DistinguishedName=$r}
     foreach($n in @('Grupos','Departamentos','Computadores','Computador_Monitoramento')){[pscustomobject]@{Name=$n;DistinguishedName=('OU='+$n+','+$r)}}
 })
-$script:groups=@(foreach($s in @(@('GGS_Suporte_COMPARTILHADO','1100'),@('GGS_Bloqueio_OU_A','1101'),@('GGS_Bloqueio_GR_B','1102'),@('ProjetoNaoRegional','1103'),@('GGS_Suporte_Corporativo','1104'),@('Grupo Auxiliar','1105'))){
+$script:groups=@(foreach($s in @(@('GGS_Suporte_COMPARTILHADO','1100'),@('GGS_Bloqueio_OU_A','1101'),@('GGS_Bloqueio_OU_B','1102'),@('ProjetoNaoRegional','1103'),@('GGS_Suporte_Corporativo','1104'),@('Grupo Auxiliar','1105'))){
     $parent=if($s[1] -eq '1100' -or $s[1] -eq '1101'){'OU=Grupos,'+$script:regionals[0]}elseif($s[1] -eq '1102'){'OU=Grupos,'+$script:regionals[1]}else{'CN=Users,'+$script:dn}
     [pscustomobject]@{Name=$s[0];DistinguishedName=('CN='+$s[0]+','+$parent);SID=[pscustomobject]@{Value=($script:sid+'-'+$s[1])};member=@()}
 })
@@ -62,7 +62,7 @@ function Get-ADGroupMember{[CmdletBinding()]param($Identity,$Server)
             [pscustomobject]@{Name=$aux.Name;SamAccountName=$aux.Name;ObjectClass='group';DistinguishedName=$aux.DistinguishedName}
         }
         'Grupo Auxiliar' {$script:users[0];$script:users[2]}
-        {$_ -like 'GGS_Bloqueio_*'} {
+        {$_ -like 'GGS_Bloqueio_OU_*'} {
             $support=$script:groups|Where-Object Name -eq 'GGS_Suporte_COMPARTILHADO'
             [pscustomobject]@{Name=$support.Name;SamAccountName=$support.Name;ObjectClass='group';DistinguishedName=$support.DistinguishedName}
             $script:users[1]
@@ -75,6 +75,11 @@ function Close-EvidenceDesktop($State){return $true}
 # Delegacao no estado e bloqueio None no estado: nao inventar ACE na OU filha.
 $ancestorContext=New-PilotContext;$ancestorContext.DomainDN=$script:dn
 foreach($g in $script:groups){$ancestorContext.Names[$g.SID.Value]=$g}
+$naming=New-PilotContext
+$naming.Names['novo']=[pscustomobject]@{Name='GGS_Bloqueio_OU_Regional'}
+$naming.Names['antigo']=[pscustomobject]@{Name='GGS_Bloqueio_Regional'}
+Assert (Test-KnownDelegation $naming ([pscustomobject]@{SIDPrincipal='novo';Herdada=$false;Tipo='Deny';Direitos='GenericAll'})) 'Padrao GGS_Bloqueio_OU_ nao reconhecido'
+Assert (-not (Test-KnownDelegation $naming ([pscustomobject]@{SIDPrincipal='antigo';Herdada=$false;Tipo='Deny';Direitos='GenericAll'}))) 'Prefixo antigo ainda classificado como bloqueio de OU'
 $stateDN='OU=Estado,OU=Regionais,'+$script:dn
 $rootDN='OU=Regionais,'+$script:dn
 $threeRegions=@($script:regionals|ForEach-Object{[pscustomobject]@{DN=$_}})+@([pscustomobject]@{DN=('OU=Regional C,OU=OutroEstado,'+$rootDN)})
@@ -148,7 +153,7 @@ try{
     Assert ($review.Execucao.ExportacaoUsuariosEmParalelo -eq $true) 'Modo ambos nao iniciou exportacao em paralelo'
     Assert ($review.Execucao.ResponsavelElaboracao -eq [Security.Principal.WindowsIdentity]::GetCurrent().Name) 'Autoria real nao preservada'
     Assert ($review.Execucao.ElaboracaoEm -eq $review.Execucao.Inicio) 'Data de elaboracao nao corresponde a coleta'
-    Assert ($review.Documento.ColetaLocalServidores -eq 'NAO_IMPLEMENTADA_NESTE_PACOTE') 'Inventario confundido com coleta local'
+    Assert ($review.Documento.ColetaLocalServidores -eq 'PLANEJADO') 'Planejamento confundido com consulta local concluida'
     & {
         function Initialize-EvidenceDesktop{throw 'MODO_SEM_INTERFACE_ABRIU_DESKTOP'}
         function Close-EvidenceDesktop{throw 'MODO_SEM_INTERFACE_TENTOU_FECHAR_DESKTOP'}
@@ -241,7 +246,7 @@ try{
         & {
             function Get-ADGroup{[CmdletBinding()]param($SearchBase,$Filter,$Properties,$Server,$Identity)
                 if($Identity){return & $originalGroup @PSBoundParameters}
-                $pattern=if($caseFamily -eq 'suporte'){'GGS_Suporte_*'}elseif($caseFamily -eq 'bloqueio'){'GGS_Bloqueio_*'}else{'NAO_EXISTE'}
+                $pattern=if($caseFamily -eq 'suporte'){'GGS_Suporte_*'}elseif($caseFamily -eq 'bloqueio'){'GGS_Bloqueio_OU_*'}else{'NAO_EXISTE'}
                 return @($script:groups|Where-Object Name -like $pattern)+@($script:standards)
             }
             function Get-ADGroupMember{[CmdletBinding()]param($Identity,$Server) return @()}

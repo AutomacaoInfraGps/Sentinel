@@ -1,6 +1,13 @@
 ﻿$ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot 'Coletar-PilotoAD.ps1')
 function Assert($Condition,[string]$Message){if(-not $Condition){throw $Message}}
+$principalContext=New-PilotContext
+foreach($pair in @(@('S-1-5-9','Enterprise Domain Controllers'),@('S-1-5-11','Authenticated Users'),@('S-1-5-18','SYSTEM'))){
+    Assert ((Resolve-PilotPrincipal $principalContext $pair[0]) -eq $pair[1]) 'Identidade padrao do Windows sem nome'
+}
+Assert ((Resolve-PilotPrincipal $principalContext 'SID_INVALIDO_TESTE') -eq 'SID_INVALIDO_TESTE') 'Identidade desconhecida perdeu referencia original'
+$principalContext.Names['S-1-5-9']=[pscustomobject]@{Name='Nome do catalogo'}
+Assert ((Resolve-PilotPrincipal $principalContext 'S-1-5-9') -eq 'Nome do catalogo') 'Nome do catalogo foi sobrescrito'
 $windowLayout=Get-EvidenceWindowLayout @{Left=0;Top=0;Width=1686;Height=848}
 Assert ($windowLayout.Left -eq 843 -and $windowLayout.Width -eq 843 -and $windowLayout.Height -eq 848) 'Layout nao corresponde ao encaixe Win+Direita'
 $windowLayout=Get-EvidenceWindowLayout @{Left=-1920;Top=40;Width=1920;Height=1040}
@@ -129,6 +136,28 @@ try{
     & {
         # Testa apenas metadados, usando TXT temporario; nenhuma imagem e criada.
         function Start-Sleep {param($Milliseconds)}
+        & {
+            $script:needsRepair=$false;$script:pagePaints=0;$script:pageRepairs=0;$script:pageCaptures=0
+            function Test-EvidenceConsoleLayout($State){return -not $script:needsRepair}
+            function Set-EvidenceWindowLayout($State){$script:pageRepairs++;$script:needsRepair=$false}
+            function Write-EvidencePageContent{$script:pagePaints++}
+            function Save-EvidenceScreen($State,$Path){
+                $script:pageCaptures++
+                if($script:pageCaptures -eq 1){$script:needsRepair=$true;throw 'CONSOLE_NAO_POSICIONADO_NO_MONITOR'}
+                Set-Content -LiteralPath $Path -Value 'METADADOS DE TESTE; NAO E UMA IMAGEM' -Encoding UTF8
+            }
+            $state=@{Teste=$true}
+            $records=@([pscustomobject]@{Campo='teste'})
+            $images=@(Write-Evidence $state $temp 'pagina-sintetica' @('Cabecalho de teste') $records)
+            Assert ($images.Count -eq 1 -and $images[0].Tentativas -eq 2) 'Deslocamento nao repetiu captura com contagem correta'
+            Assert ($script:pagePaints -eq 2 -and $script:pageRepairs -eq 1) 'Pagina nao foi redesenhada apos reposicionar console'
+            $script:pageCaptures=0
+            function Save-EvidenceScreen($State,$Path){$script:pageCaptures++;$script:needsRepair=$true;throw 'CONSOLE_NAO_POSICIONADO_NO_MONITOR'}
+            try{Write-Evidence $state $temp 'pagina-falha' @('Cabecalho de teste') $records;throw 'CORTE_PERMANENTE_ACEITO'}catch{
+                Assert ($_.Exception.Message -eq 'CONSOLE_NAO_POSICIONADO_NO_MONITOR' -and $script:pageCaptures -eq 3) 'Corte permanente nao respeitou limite'
+            }
+            Assert (-not (Test-Path -LiteralPath (Join-Path $temp 'pagina-falha-001.png'))) 'Corte permanente criou imagem valida'
+        }
         $script:focusAttempts=0
         function Save-EvidenceScreen {param($State,$Path) $script:focusAttempts++;if($script:focusAttempts -lt 3){throw 'OUTRA_JANELA_EM_PRIMEIRO_PLANO'}}
         Assert ((Save-EvidenceWithRetry @{} 'NAO_USADO') -eq 3 -and $script:focusAttempts -eq 3) 'Retry de foco nao limitado a tres'

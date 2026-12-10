@@ -57,13 +57,16 @@ Assert ($ordinary.Registros.Count -eq 2 -and 'Manter' -in $ordinary.Registros.Lo
 $manual=Get-ReviewAuthorship 'TESTE\pessoa' 'Automatico' ''
 Assert ($manual.Modo -eq 'Manual' -and $manual.Responsavel -ceq 'TESTE\pessoa') 'Autor manual substituido'
 $monthly=Get-ReviewAuthorship 'TESTE\bot.exemplo' 'Automatico' 'TESTE\bot.exemplo'
-Assert ($monthly.Modo -eq 'Mensal' -and $monthly.Responsavel -ceq 'bot.exemplo') 'Autor mensal incorreto'
+Assert ($monthly.Modo -eq 'Mensal' -and $monthly.Responsavel -ceq 'Sentinel' -and $null -eq $monthly.Solicitante) 'Autor mensal incorreto'
 $otherDomain=Get-ReviewAuthorship 'OUTRO\bot.exemplo' 'Automatico' 'TESTE\bot.exemplo'
 Assert ($otherDomain.Modo -eq 'Manual' -and $otherDomain.Responsavel -ceq 'OUTRO\bot.exemplo') 'Nome igual em outro dominio assumiu autoria do bot'
 $nullConfig=Get-ReviewAuthorship 'TESTE\pessoa' 'Automatico' $null
 Assert ($nullConfig.Modo -eq 'Manual') 'Conta nao configurada alterou autoria manual'
 $caseInsensitive=Get-ReviewAuthorship 'teste\BOT.EXEMPLO' 'Mensal' 'TESTE\bot.exemplo'
 Assert ($caseInsensitive.Modo -eq 'Mensal' -and $caseInsensitive.IdentidadeReal -ceq 'teste\BOT.EXEMPLO') 'Comparacao alterou identidade real'
+$requested=Get-ReviewAuthorship 'TESTE\bot.exemplo' 'Automatico' 'TESTE\bot.exemplo' 'TESTE\solicitante' 'manual'
+Assert ($requested.Modo -eq 'Manual' -and $requested.Responsavel -eq 'TESTE\solicitante' -and $requested.IdentidadeReal -eq 'TESTE\bot.exemplo') 'Solicitante confundido com executor'
+try{Get-ReviewAuthorship 'TESTE\bot.exemplo' 'Automatico' 'TESTE\bot.exemplo' '' 'manual';throw 'ACEITOU_MANUAL_SEM_SOLICITANTE'}catch{Assert ($_.Exception.Message -eq 'SOLICITANTE_NAO_IDENTIFICADO') 'Conta tecnica exposta como autor manual'}
 try{Get-ReviewAuthorship 'TESTE\pessoa' 'Mensal' 'TESTE\bot.exemplo';throw 'ACEITOU_AUTORIA_FALSA'}catch{Assert ($_.Exception.Message -eq 'EXECUCAO_MENSAL_REQUER_CONTA_BOT_CONFIGURADA') 'Modo mensal aceitou outra identidade'}
 try{Get-ReviewAuthorship 'TESTE\bot.exemplo' 'Mensal' '';throw 'ACEITOU_BOT_NAO_CONFIGURADO'}catch{Assert ($_.Exception.Message -eq 'CONTA_BOT_NAO_CONFIGURADA') 'Modo mensal aceitou conta nao configurada'}
 try{Get-ReviewAuthorship 'TESTE\bot.exemplo' 'Automatico' 'bot.exemplo';throw 'ACEITOU_CONFIG_INVALIDA'}catch{Assert ($_.Exception.Message -eq 'CONTA_BOT_CONFIGURADA_INVALIDA') 'Conta sem dominio foi aceita'}

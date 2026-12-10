@@ -104,7 +104,9 @@ class ReviewLayoutTest(unittest.TestCase):
         metadata = collection_metadata()
         self.assertEqual(metadata['responsavel'],'coletor-teste')
         self.assertEqual(metadata['coletor'],'HOST-TESTE')
-        self.assertEqual(set(metadata),{'responsavel','coletor','ambiente','inicio'})
+        self.assertEqual(set(metadata),{'responsavel','solicitante','acionamento','coletor','ambiente','inicio'})
+        self.assertIsNone(metadata['solicitante'])
+        self.assertEqual(metadata['acionamento'],'manual')
 
 
 if __name__=='__main__':

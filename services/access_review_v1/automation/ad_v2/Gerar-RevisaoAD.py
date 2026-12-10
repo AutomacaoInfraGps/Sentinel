@@ -566,6 +566,9 @@ def regional_section_title(regional, metadata):
 
 
 def evidence_title(control, group_title, metadata):
+    if control.get('ServidorLocal'):
+        server = control['ServidorLocal']
+        return f"{server['Nome']} | {server['IP']} — {control['Titulo']}"
     kind = control.get('TipoEvidencia') or ''
     if kind.endswith('membros-diretos'):
         label = 'Grupos membros'
@@ -605,7 +608,7 @@ def shared_group_explanation(control, bindings, units, metadata):
 def write_docx(report, path, folder):
     meta = report['Execucao']
     body = node(E.Element(f'{{{W}}}document'), W, 'body')
-    author = meta.get('ResponsavelElaboracao') or meta.get('Identidade') or 'Não informado'
+    author = 'Sentinel' if meta.get('ModoExecucao') == 'Mensal' else meta.get('Solicitante') or meta.get('ResponsavelElaboracao') or meta.get('Identidade') or 'Não informado'
     elaboration = date_text(meta.get('ElaboracaoEm') or meta.get('Inicio'), with_time=False)
     domain = meta.get('Dominio', 'Não informado')
     # Mantém a abertura como um único bloco. O Word não deve distribuir
@@ -634,7 +637,9 @@ def write_docx(report, path, folder):
         regional = control.get('Regional') or 'Bloco geral do domínio'
         name = regional_section_title(regional, meta)
         normalized = ''.join(c for c in unicodedata.normalize('NFD', name.casefold()) if not unicodedata.combining(c))
-        return (regional.casefold().startswith('ou='), normalized, regional.casefold())
+        kind = control.get('TipoEvidencia') or ''
+        rank = 3 if kind == 'falhas' else 2 if kind.startswith('servidor-local-') else int(regional.casefold().startswith('ou='))
+        return (rank, normalized, regional.casefold())
     controls.sort(key=section_key)
     numbers = {c.get('Id'): i for i, c in enumerate(controls, 1)}
     controls_by_id = {c.get('Id'): c for c in controls}
@@ -649,22 +654,37 @@ def write_docx(report, path, folder):
     pictures, problems = {}, []
     original_image_bytes = 0
     current_regional = None
+    local_section = False
+    failure_section = False
     for index, control in enumerate(controls, 1):
         regional = control.get('Regional') or 'Bloco geral do domínio'
-        if regional != current_regional:
+        kind = control.get('TipoEvidencia') or ''
+        local = kind.startswith('servidor-local-') and control.get('ServidorLocal')
+        failure = kind == 'falhas'
+        if local:
+            if not local_section:
+                title(body, 'Servidores Locais')
+                local_section = True
+            if regional != current_regional:
+                title(body, f"{local['Nome']} | {local['IP']}", 2)
+                current_regional = regional
+        elif failure:
+            if not failure_section:
+                title(body, 'Falhas da coleta')
+                failure_section = True
+        elif regional != current_regional:
             title(body, regional_section_title(regional, meta))
             current_regional = regional
         group_title = control.get('Grupo')
         if not group_title or group_title in {'NAO_IDENTIFICADO', 'NAO_APLICAVEL'}:
             group_title = 'Grupo não identificado' if group_title == 'NAO_IDENTIFICADO' else 'Falhas da coleta'
-        heading = title(body, f'{index} {evidence_title(control, group_title, meta)}', 2)
+        label = control['Titulo'] if local else 'Evidências das falhas' if failure else evidence_title(control, group_title, meta)
+        heading = title(body, f'{index} {label}', 3 if local else 2)
         node(heading, W, 'bookmarkStart', {f'{{{W}}}id': str(index), f'{{{W}}}name': f'Evidencia_{index}'})
         node(heading, W, 'bookmarkEnd', {f'{{{W}}}id': str(index)})
         explanation = shared_group_explanation(control, bindings, units, meta)
         if control.get('ConsultaParcial'):
-            paragraph(body, 'ATENÇÃO: consulta parcial; conferir as falhas da coleta.', color='C00000', bold=True)
-        if control.get('FalhaCaptura'):
-            paragraph(body, 'Falha na captura: ' + control['FalhaCaptura'], color='C00000')
+            paragraph(body, 'Consulta parcial; consultar Falhas da coleta ao final.', color='C00000', bold=True)
         reused = control.get('ReutilizadaDe')
         if reused:
             if reused not in numbers:
@@ -685,7 +705,7 @@ def write_docx(report, path, folder):
         captures = items(control.get('Capturas'))
         if not captures:
             message = control.get('FalhaCaptura') or ('PLANEJAMENTO_SEM_CAPTURAS' if meta.get('SomentePlanejamento') else 'EVIDENCIA_VISUAL_NAO_DISPONIVEL')
-            paragraph(body, 'Evidência não capturada: ' + message, color='C00000')
+            paragraph(body, 'Evidência não capturada; consultar Falhas da coleta ao final.', color='C00000')
             problems.append({'Controle': control.get('Id'), 'Codigo': message})
         for capture in captures:
             try:
@@ -693,7 +713,7 @@ def write_docx(report, path, folder):
             except (OSError, ValueError) as error:
                 code = str(error) if isinstance(error, ValueError) else 'FALHA_DE_LEITURA_DA_CAPTURA'
                 problems.append({'Controle': control.get('Id'), 'Codigo': code})
-                paragraph(body, 'Evidência indisponível: ' + code, color='C00000')
+                paragraph(body, 'Evidência indisponível; consultar Falhas da coleta ao final.', color='C00000')
                 continue
             number = len(pictures) + 1
             rid = f'rIdImage{number}'
@@ -706,17 +726,25 @@ def write_docx(report, path, folder):
                 image.find(f'{{{W}}}pPr/{{{W}}}keepNext').set(f'{{{W}}}val', '1')
                 caption = paragraph(body, explanation, size=18, color='536775')
                 node(caption.find(f'{{{W}}}pPr'), W, 'keepLines', {f'{{{W}}}val': '1'})
-    if items(report.get('Falhas')):
-        title(body, 'Falhas registradas na coleta', 2)
-        for failure in items(report.get('Falhas')):
-            paragraph(body, ' | '.join(text(failure.get(k)) for k in ['Etapa', 'Alvo', 'Codigo']), size=19)
+    failures = items(report.get('Falhas')) + [dict(Etapa='MONTAGEM', Alvo=p.get('Controle'), Codigo=p.get('Codigo')) for p in problems]
+    if failures:
+        if not failure_section:
+            title(body, 'Falhas da coleta')
+        seen = set()
+        for failure in failures:
+            key = tuple(text(failure.get(k)) for k in ['Etapa', 'Alvo', 'Codigo', 'SID'])
+            if key[1:] in seen:
+                continue
+            seen.add(key[1:])
+            paragraph(body, ' | '.join(value for value in key if value), size=19)
     section = node(body, W, 'sectPr')
     node(section, W, 'footerReference', {f'{{{W}}}type': 'default', f'{{{R}}}id': 'rIdFooter'})
     node(section, W, 'pgSz', {f'{{{W}}}w': str(PAGE_WIDTH), f'{{{W}}}h': str(PAGE_HEIGHT), f'{{{W}}}orient': 'portrait'})
     node(section, W, 'pgMar', {f'{{{W}}}top': '900', f'{{{W}}}right': str(PAGE_MARGIN), f'{{{W}}}bottom': '800', f'{{{W}}}left': str(PAGE_MARGIN), f'{{{W}}}header': '250', f'{{{W}}}footer': '300', f'{{{W}}}gutter': '0'})
     footer_xml = E.Element(f'{{{W}}}ftr')
     collection_time = date_text(meta.get('InicioConsultas') or meta.get('Inicio'))
-    cover_paragraph(footer_xml, 'Gerado por ' + safe_text(author) + ' - Sentinel - ' + collection_time, size=16, color='59666E', after=40, align='center')
+    byline = 'Gerado por Sentinel' if author == 'Sentinel' else 'Gerado por ' + safe_text(author) + ' - Sentinel'
+    cover_paragraph(footer_xml, byline + ' - ' + collection_time, size=16, color='59666E', after=40, align='center')
     pagination = cover_paragraph(footer_xml, 'Classificação: Restrita | Página ', size=14, color='59666E', after=0, align='center')
     for field, cached in [('PAGE', '1'), ('NUMPAGES', '—')]:
         if field == 'NUMPAGES':
@@ -811,12 +839,15 @@ def generate(source, only_users=False, only_evidence=False):
     pending = result['Resultados'].get('docx', {}).get('Detalhes', {}).get('PendenciasMontagem', [])
     user_state = (report.get('ExportacaoUsuarios') or {}).get('Resumo', {}).get('Estado', '')
     partial = any(c.get('ConsultaParcial') or c.get('FalhaCaptura') for c in items(report.get('Controles')))
+    if 'ColetaServidoresLocais' in report and report['ColetaServidoresLocais'].get('Estado') != 'CONCLUIDO':
+        partial = True
     if only_users:
         result['Estado'] = 'EXPORTACAO_COM_PENDENCIAS' if result['Falhas'] or user_state.startswith('INCOMPLETO') or not user_state else 'EXTRACAO_USUARIOS_GERADA'
     elif only_evidence:
         result['Estado'] = 'EVIDENCIAS_AD_COM_PENDENCIAS' if result['Falhas'] or pending or partial or report.get('Falhas') or report['Execucao'].get('SomentePlanejamento') else 'EVIDENCIAS_AD_GERADAS'
     else:
-        result['Estado'] = 'GERADO_COM_PENDENCIAS' if result['Falhas'] or pending or partial or report.get('Falhas') or report['Execucao'].get('SomentePlanejamento') or user_state.startswith('INCOMPLETO') or not user_state else 'GERADO_NO_ESCOPO_AD_SEM_COLETA_LOCAL_DE_SERVIDORES'
+        success = 'GERADO_NO_ESCOPO_AD' if 'ColetaServidoresLocais' in report else 'GERADO_NO_ESCOPO_AD_SEM_COLETA_LOCAL_DE_SERVIDORES'
+        result['Estado'] = 'GERADO_COM_PENDENCIAS' if result['Falhas'] or pending or partial or report.get('Falhas') or report['Execucao'].get('SomentePlanejamento') or user_state.startswith('INCOMPLETO') or not user_state else success
     result['ExtracaoUsuarios'] = (report.get('ExportacaoUsuarios') or {}).get('Resumo', {})
     manifest = 'Exportacao-Usuarios-Gerada.json' if only_users else 'Evidencias-AD-Geradas.json' if only_evidence else 'Documentos-Gerados.json'
     (folder / manifest).write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding='utf-8')

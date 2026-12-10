@@ -172,3 +172,6 @@ instance/
 # Caches locais de autenticacao Microsoft Graph/MSAL
 .auth_cache/
 **/.auth_cache/
+
+# Acompanhamento operacional local; não integra a documentação publicada.
+/services/access_review_v1/TESTES-SESSAO.md

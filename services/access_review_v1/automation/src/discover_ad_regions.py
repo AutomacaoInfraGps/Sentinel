@@ -46,7 +46,7 @@ def discover(collection):
             canonical(part.removeprefix('ou=')) == 'departamentos' for part in re.split(r'(?<!\\),', key)):
             continue
         structural = REQUIRED <= children.get(key, set())
-        if structural or principals(ou, 'ggs_bloqueio_', 'Deny'):
+        if structural or principals(ou, 'ggs_bloqueio_ou_', 'Deny'):
             candidates[key] = dict(ou, estrutural=structural)
     containers = {key for key in candidates if any(k.endswith(',' + key) for k in candidates)}
 
@@ -68,7 +68,7 @@ def discover(collection):
         if key in containers:
             continue
         support = nearest(ou, 'ggs_suporte_', 'Allow') or nearest(ou, 'ggs_suporte_', 'Allow', True)
-        deny = nearest(ou, 'ggs_bloqueio_', 'Deny')
+        deny = nearest(ou, 'ggs_bloqueio_ou_', 'Deny')
         if not support or not deny:
             raise ValueError(f"OU sem associação de suporte/bloqueio confirmada: {ou['DN']}")
         if any(x['grupo'].casefold() not in known for x in support + deny):
@@ -147,7 +147,7 @@ def prepare(model, collection, home):
     by_dn = {o['DN'].casefold():o for o in collection['OUs']}
     for dn in containers:
         ou = by_dn[dn.casefold()]
-        deny = principals(ou, 'ggs_bloqueio_', 'Deny')
+        deny = principals(ou, 'ggs_bloqueio_ou_', 'Deny')
         if deny:
             grouping.append({'dn':dn,'nome':ou['Nome'],'suporte':[],
                              'bloqueio':[{'grupo':g,'ou':dn} for g in deny],

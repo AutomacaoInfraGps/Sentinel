@@ -38,6 +38,57 @@ def png_fixture():
 
 
 class ReportsTest(unittest.TestCase):
+    def test_manual_requester_and_monthly_sentinel_never_use_executor_as_author(self):
+        for mode, requester in (('Manual', 'TESTE\\solicitante'), ('Mensal', None)):
+            report = fixture()
+            report['Execucao'].update(ModoExecucao=mode, Solicitante=requester,
+                                      ResponsavelElaboracao='TESTE\\conta.tecnica', Identidade='TESTE\\conta.tecnica')
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as directory:
+                output = Path(directory) / 'teste.docx'
+                review.write_docx(report, output, Path(directory))
+                with zipfile.ZipFile(output) as package:
+                    body = ''.join(E.fromstring(package.read('word/document.xml')).itertext())
+                    footer = ''.join(E.fromstring(package.read('word/footer.xml')).itertext())
+                self.assertNotIn('TESTE\\conta.tecnica', body + footer)
+                author = requester or 'Sentinel'
+                self.assertIn(author, body)
+                self.assertIn('Gerado por ' + author, footer)
+                self.assertNotIn('Sentinel - Sentinel', footer)
+                self.assertIn('30/10/2026', footer)
+    def test_local_servers_hierarchy_and_single_final_failure_section(self):
+        report = fixture()
+        regional = report['Controles'][0]
+        local = copy.deepcopy(regional)
+        local.update(Id='local-users', TipoEvidencia='servidor-local-usuarios',
+                     Titulo='Usuários locais', Regional='Servidores locais — SRV | 192.0.2.10',
+                     ServidorLocal={'Nome': 'SRV', 'IP': '192.0.2.10'})
+        admins = copy.deepcopy(local)
+        admins.update(Id='local-admins', Titulo='Administradores locais', TipoEvidencia='servidor-local-administradores')
+        failure = copy.deepcopy(regional)
+        failure.update(Id='falhas', TipoEvidencia='falhas', Regional='Falhas da coleta regional', Grupo='Falhas')
+        report['Controles'] = [failure, local, regional, admins]
+        report['Falhas'] = [{'Etapa': 'CAPTURA', 'Alvo': 'regional', 'Codigo': 'TESTE_FALHA'}]
+        original = copy.deepcopy(report)
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / 'teste.docx'
+            review.write_docx(report, output, Path(directory))
+            with zipfile.ZipFile(output) as package:
+                root = E.fromstring(package.read('word/document.xml'))
+            headings = []
+            for p in root.iter(f'{{{review.W}}}p'):
+                level = p.find(f'{{{review.W}}}pPr/{{{review.W}}}outlineLvl')
+                if level is not None:
+                    headings.append((int(level.get(f'{{{review.W}}}val')), ''.join(p.itertext())))
+            self.assertEqual([t for level, t in headings if level == 0],
+                             ['Regional Exemplo', 'Servidores Locais', 'Falhas da coleta'])
+            self.assertEqual(headings.count((1, 'SRV | 192.0.2.10')), 1)
+            self.assertEqual(len([t for level, t in headings if level == 2]), 2)
+            text = ''.join(root.itertext())
+            self.assertNotIn('Falhas da coleta regional', text)
+            self.assertNotIn('Falhas registradas na coleta', text)
+            self.assertGreater(text.index('TESTE_FALHA'), text.index('Falhas da coleta', text.index('Servidores Locais')))
+        self.assertEqual(report, original)
+
     def test_reused_evidence_links_to_existing_bookmark_without_forced_regional_breaks(self):
         report = fixture()
         original = report['Controles'][0]
@@ -285,7 +336,7 @@ class ReportsTest(unittest.TestCase):
                     level = p.find(f'{{{review.W}}}pPr/{{{review.W}}}outlineLvl')
                     if level is not None and level.get(f'{{{review.W}}}val') == '0':
                         section_titles.append(''.join(t.text or '' for t in p.iter(f'{{{review.W}}}t')))
-                self.assertEqual(section_titles, ['Rio de Janeiro / Cristovao', 'Rio de Janeiro / Macae', 'Sao Paulo / ABC', 'Sao Paulo / Araras'])
+                self.assertEqual(section_titles, ['Rio de Janeiro / Cristovao', 'Rio de Janeiro / Macae', 'Sao Paulo / ABC', 'Sao Paulo / Araras', 'Falhas da coleta'])
                 content = ''.join(t.text or '' for t in root.iter(f'{{{review.W}}}t'))
                 self.assertIn('consultar o item 1, na seção Rio de Janeiro / Cristovao.', content)
         self.assertEqual(report, original)

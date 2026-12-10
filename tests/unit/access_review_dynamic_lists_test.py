@@ -229,7 +229,13 @@ class DynamicAuditTests(unittest.TestCase):
                 self.assertEqual(result['posicoes_preenchidas'], 16)
                 with zipfile.ZipFile(path/'result.docx') as archive:
                     xml = ET.fromstring(archive.read('word/document.xml'))
-                    self.assertEqual(len(xml.findall('.//a:blip', render.NS)),16)
+                    relationships = ET.fromstring(archive.read('word/_rels/document.xml.rels'))
+                    targets = {item.get('Id'): item.get('Target', '') for item in relationships}
+                    # A identidade visual também contém imagem; conte somente as evidências.
+                    evidence = [targets.get(item.get(f'{{{r}}}embed'), '') for item in xml.findall('.//a:blip', render.NS)
+                                if targets.get(item.get(f'{{{r}}}embed'), '').startswith('media/auditoria_linux_')]
+                    self.assertEqual(len(evidence), 16)
+                    self.assertEqual(set(evidence), {f'media/auditoria_linux_{slot}.png' for slot in result['capturas']})
             finally:
                 render.update_user_table = original
 

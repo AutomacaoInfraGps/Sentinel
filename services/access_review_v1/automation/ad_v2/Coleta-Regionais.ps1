@@ -27,7 +27,7 @@ function Test-KnownDelegation($Context,$Rule){
     if(-not $Context.Names.ContainsKey($Rule.SIDPrincipal)){return $false}
     $name=$Context.Names[$Rule.SIDPrincipal].Name
     if($Rule.Herdada){return $false}
-    if($name -like 'GGS_Bloqueio_*'){return $Rule.Tipo -eq 'Deny'}
+    if($name -like 'GGS_Bloqueio_OU_*'){return $Rule.Tipo -eq 'Deny'}
     return ($name -like 'GGS_Suporte_*' -or $name -ieq 'GGS_Computadores_Dominio') -and $Rule.Tipo -eq 'Allow' -and
         $Rule.Direitos -match 'GenericAll|GenericWrite|WriteProperty|WriteDacl|WriteOwner|CreateChild|DeleteChild|ExtendedRight|\bDelete\b'
 }
@@ -51,7 +51,7 @@ function Find-RegionalAncestorGroups($Context,[string]$RegionalDN,[string]$Famil
             -not $_.Herdada -and $Context.Names.ContainsKey($_.SIDPrincipal) -and
             $(if($Family -eq 'suporte'){
                 $_.Tipo -eq 'Allow' -and $inherited.ContainsKey($_.SIDPrincipal) -and $Context.Names[$_.SIDPrincipal].Name -like 'GGS_Suporte_*'
-            }else{$_.Tipo -eq 'Deny' -and $Context.Names[$_.SIDPrincipal].Name -like 'GGS_Bloqueio_*'})
+            }else{$_.Tipo -eq 'Deny' -and $Context.Names[$_.SIDPrincipal].Name -like 'GGS_Bloqueio_OU_*'})
         })
         if($matches.Count){
             foreach($sid in @($matches|Select-Object -ExpandProperty SIDPrincipal -Unique)){
@@ -107,6 +107,15 @@ function Get-RegionalMembers($Context,$Group,[bool]$DirectOnly) {
     [pscustomobject]@{Registros=@($result.ToArray()|Sort-Object Tipo,Nome,DN);Parcial=($partial -or $Context.Issues.Count -gt $before)}
 }
 function Get-RegionalHeader($Metadata,$Control) {
+    if($Control.PSObject.Properties['ServidorLocal']){
+        'Classificação: RESTRITA'
+        'Domínio: '+$Metadata.Dominio
+        'Servidor: '+$Control.ServidorLocal.Nome+' | IP: '+$Control.ServidorLocal.IP
+        'Coletor: '+$Metadata.Coletor+' | Evidência: '+$Control.Titulo
+        'Consulta: '+$(if($Control.ServidorLocal.ConsultadoEm){[DateTimeOffset]::Parse($Control.ServidorLocal.ConsultadoEm).ToString('dd/MM/yyyy HH:mm:ss zzz')}else{'Não concluída'})
+        if($Control.ConsultaParcial){'ATENÇÃO: consulta indisponível ou parcial; conferir as falhas.'}
+        return
+    }
     if($Control.TipoEvidencia -eq 'acl-geral-permissoes'){
         foreach($line in @(Get-CompactEvidenceHeader $Metadata.Dominio $Control.GrupoDN $Metadata.Coletor $Metadata.ServidorConsultado $Control.Id $Control.ConsultaParcial $Metadata.IPServidorConsultado)){
             if($line.StartsWith('Grupo:')){'Alvo: '+$Control.GrupoDN+' | Permissões'}else{$line}
@@ -144,7 +153,7 @@ function Add-GeneralDelegationControls($Context,[string[]]$Roots,$Cache,$Control
     $groupSids=@{};foreach($rule in $rules){if(Test-KnownDelegation $Context $rule){$groupSids[$rule.SIDPrincipal]=$true}}
     foreach($g in $computerGroups){$groupSids[$g.SID.Value]=$true}
     foreach($g in @($Context.Catalog.Values|Where-Object{$groupSids.ContainsKey($_.SID.Value)}|Sort-Object Name,DistinguishedName)){
-        $sid=$g.SID.Value;$code='G-'+$sid;$block=$g.Name -like 'GGS_Bloqueio_*';$computer=$g.Name -ieq 'GGS_Computadores_Dominio'
+        $sid=$g.SID.Value;$code='G-'+$sid;$block=$g.Name -like 'GGS_Bloqueio_OU_*';$computer=$g.Name -ieq 'GGS_Computadores_Dominio'
         $groupRules=@($rules|Where-Object SIDPrincipal -eq $sid)
         $partial=[bool]@($Roots|Where-Object{$Context.AclFailures.ContainsKey($_) -and $Context.AclFailures[$_]}).Count
         $target=(@($groupRules|Select-Object -ExpandProperty Alvo|Sort-Object -Unique) -join ' / ');if(-not $target){$target=$Roots -join ' / '}
@@ -179,10 +188,10 @@ function Invoke-RegionalCollection([string]$ServidorAD,[string]$PastaSaida,[bool
     $exportUsers=$ExportReview -and $Saida -ne 'evidencias'
     $exportDocument=$ExportReview -and $Saida -ne 'xlsx'
     $authorship=$null
-    if($exportDocument){$authorship=Get-ReviewAuthorship ([Security.Principal.WindowsIdentity]::GetCurrent().Name) $ModoExecucao}
+    if($ExportReview){$authorship=Get-ReviewAuthorship ([Security.Principal.WindowsIdentity]::GetCurrent().Name) $ModoExecucao}
     $ctx=New-PilotContext;$ctx.Users=@{}
     $state=$null;$controls=[Collections.Generic.List[object]]::new();$memberCache=@{};$captureCache=@{};$ancestorCache=@{}
-    $usersExport=$null;$usersTask=$null;$serversExport=@()
+    $usersExport=$null;$usersTask=$null;$serversExport=@();$localReview=$null;$serverInventoryComplete=$false
     $optionalOmissions=[Collections.Generic.List[object]]::new()
     if(-not $PastaSaida){$PastaSaida=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Piloto-AD-V2'}
     $runId=[guid]::NewGuid().ToString('N')
@@ -192,7 +201,7 @@ function Invoke-RegionalCollection([string]$ServidorAD,[string]$PastaSaida,[bool
         Identidade=[Security.Principal.WindowsIdentity]::GetCurrent().Name;SomentePlanejamento=$Planejar;
         Escopo='Até cinco tipos de evidência por OU compatível, quando os grupos opcionais existem e têm vínculo: suporte/vínculo, usuários ativos do suporte, delegações do suporte, bloqueio/vínculo e membros diretos do bloqueio. Ausências opcionais são omitidas. Sem GPOs, ACLs de subpastas ou descoberta ampla de privilégios.'}
     if($IncludeStandards){$meta.Modo='AD_FOCADO';$meta.Escopo+=' Inclui grupos administrativos padrao: permissoes apenas na raiz/objeto do proprio grupo e seus membros, sem repetir as mesmas regras em todas as OUs.'}
-    if($exportDocument){$meta.ModoExecucao=$authorship.Modo;$meta.ResponsavelElaboracao=$authorship.Responsavel;$meta.ElaboracaoEm=$meta.Inicio}
+    if($ExportReview){$meta.ModoExecucao=$authorship.Modo;$meta.ResponsavelElaboracao=$authorship.Responsavel;$meta.Solicitante=$authorship.Solicitante;$meta.ElaboracaoEm=$meta.Inicio}
     if($SemInterface){
         $meta.Modalidade='CONSULTA_ESTRUTURADA_SEM_INTERFACE';$meta.SomentePlanejamento=$false
         $meta.FusoHorario=[TimeZoneInfo]::Local.Id
@@ -207,7 +216,7 @@ function Invoke-RegionalCollection([string]$ServidorAD,[string]$PastaSaida,[bool
         $initial=@{ErrorAction='Stop'};if($ServidorAD){$initial.Server=$ServidorAD}
         $domain=Get-ADDomain @initial
         if(-not $ServidorAD){$ServidorAD=$domain.PDCEmulator}
-        $ctx.DomainDN=$domain.DistinguishedName;$ctx.DomainSID=$domain.DomainSID.Value;$ctx.Server=$ServidorAD
+        $ctx.DomainDN=$domain.DistinguishedName;$ctx.DomainSID=$domain.DomainSID.Value;$ctx.Server=$ServidorAD;$ctx.DomainName=$domain.DNSRoot
         $meta.Dominio=$domain.DNSRoot;$meta.ServidorConsultado=$ServidorAD;$meta.IPServidorConsultado=Resolve-EvidenceDCAddress $ServidorAD
         $q=@{Server=$ServidorAD;ErrorAction='Stop'}
         Write-Host 'Descobrindo regionais e grupos; nenhuma captura de subpastas sera gerada.' -ForegroundColor Cyan
@@ -233,7 +242,7 @@ function Invoke-RegionalCollection([string]$ServidorAD,[string]$PastaSaida,[bool
             }catch{$ctx.Issues.Add([pscustomobject]@{Etapa='EXPORTACAO_USUARIOS';Alvo=$meta.Dominio;Codigo=(Get-SafeError $_)})}
         }
         if($exportDocument){
-            try{$serversExport=@(Get-ReviewServers $ctx)}catch{$ctx.Issues.Add([pscustomobject]@{Etapa='INVENTARIO_SERVIDORES';Alvo=$meta.Dominio;Codigo=(Get-SafeError $_)})}
+            try{$serversExport=@(Get-ReviewServers $ctx);$serverInventoryComplete=$true}catch{$ctx.Issues.Add([pscustomobject]@{Etapa='INVENTARIO_SERVIDORES';Alvo=$meta.Dominio;Codigo=(Get-SafeError $_)})}
         }
         if($Saida -ne 'xlsx'){
         if($IncludeStandards){
@@ -258,7 +267,7 @@ function Invoke-RegionalCollection([string]$ServidorAD,[string]$PastaSaida,[bool
             }
             $meta.AlvosGlobaisACLConsultados=@($globalTargets.ToArray()|Sort-Object -Unique)
         }
-        $optionalGroups=@($ctx.Catalog.Values|Where-Object{$_.Name -like 'GGS_Suporte_*' -or $_.Name -like 'GGS_Bloqueio_*' -or $_.Name -ieq 'GGS_Computadores_Dominio'})
+        $optionalGroups=@($ctx.Catalog.Values|Where-Object{$_.Name -like 'GGS_Suporte_*' -or $_.Name -like 'GGS_Bloqueio_OU_*' -or $_.Name -ieq 'GGS_Computadores_Dominio'})
         $meta.QuantidadeGruposOpcionais=$optionalGroups.Count
         $ous=@()
         if($optionalGroups.Count){$ous=@(Get-ADOrganizationalUnit -SearchBase $ctx.DomainDN -SearchScope Subtree -Filter * @q)}
@@ -304,19 +313,19 @@ function Invoke-RegionalCollection([string]$ServidorAD,[string]$PastaSaida,[bool
             $aclPartial=$ctx.AclFailures.ContainsKey($regionalDn) -and $ctx.AclFailures[$regionalDn]
             $explicit=@{};foreach($rule in $localRules){if(-not $rule.Herdada){$explicit[$rule.SIDPrincipal]=$true}}
             $candidates=@($ctx.Catalog.Values|Where-Object{
-                ($_.Name -like 'GGS_Suporte_*' -or $_.Name -like 'GGS_Bloqueio_*') -and
+                ($_.Name -like 'GGS_Suporte_*' -or $_.Name -like 'GGS_Bloqueio_OU_*') -and
                 (($locations.ContainsKey($_.SID.Value) -and $locations[$_.SID.Value] -eq $regionalDn) -or $explicit.ContainsKey($_.SID.Value))
             }|Sort-Object Name,DistinguishedName)
             $supportNames=@($candidates|Where-Object Name -like 'GGS_Suporte_*'|Select-Object -ExpandProperty Name)
             $sources=@{}
             foreach($family in @('suporte','bloqueio')){
-                $pattern=if($family -eq 'suporte'){'GGS_Suporte_*'}else{'GGS_Bloqueio_*'}
+                $pattern=if($family -eq 'suporte'){'GGS_Suporte_*'}else{'GGS_Bloqueio_OU_*'}
                 if(-not @($optionalGroups|Where-Object Name -like $pattern).Count){
                     $optionalOmissions.Add([pscustomobject]@{Alvo=$regionalDn;Familia=$family;Motivo='SEM_GRUPOS_DESTA_FAMILIA_NO_DOMINIO'})
                     continue
                 }
                 $beforeFamily=$ctx.Issues.Count
-                $groups=@($candidates|Where-Object{$_.Name -like $(if($family -eq 'suporte'){'GGS_Suporte_*'}else{'GGS_Bloqueio_*'})})
+                $groups=@($candidates|Where-Object{$_.Name -like $(if($family -eq 'suporte'){'GGS_Suporte_*'}else{'GGS_Bloqueio_OU_*'})})
                 if(-not $groups.Count){$groups=@(Find-RegionalAncestorGroups $ctx $regionalDn $family $localRules $boundary $ancestorCache $sources|Sort-Object Name,DistinguishedName)}
                 if($family -eq 'suporte'){$supportNames=@($groups|Select-Object -ExpandProperty Name)}
                 if(-not $groups.Count){
@@ -373,6 +382,11 @@ function Invoke-RegionalCollection([string]$ServidorAD,[string]$PastaSaida,[bool
                     $controls.Add((New-RegionalControl ($regionalCode+'-DomainAdmins-permissoes') 'complementar-padrao-permissoes' 'Permissões de Domain Admins na OU complementar' $regionalDn $admin $adminRules $aclPartial))
                 }
             }
+        }
+        if($exportDocument -and -not $SemInterface -and $serverInventoryComplete){
+            $localReview=Add-LocalServerControls $ctx $serversExport $controls $PastaSaida $Planejar
+            foreach($warning in $localReview.Avisos){$ctx.Issues.Add($warning)}
+            $meta.Escopo+=' Inclui usuários locais e membros diretos de Administradores dos servidores membros ativos; GPO verificada apenas como cobertura informativa.'
         }
         $meta.AlvosACLConsultados=@($alvos.ToArray());$meta.QuantidadeRegionais=$regionals.Count
         $meta.AlvosSuperioresACLConsultados=@($ancestorCache.Keys|Where-Object{$_ -ne $ctx.DomainDN -and $_ -notin $regionals.DN}|Sort-Object)
@@ -445,7 +459,8 @@ function Invoke-RegionalCollection([string]$ServidorAD,[string]$PastaSaida,[bool
         if($ExportReview){
             if($exportUsers){$result.ExportacaoUsuarios=$usersExport}
             if($exportDocument){$result.InventarioServidores=$serversExport}
-            $result.Documento=[pscustomobject]@{Estado='PENDENTE_MONTAGEM';ColetaLocalServidores='NAO_IMPLEMENTADA_NESTE_PACOTE'}
+            $result.Documento=[pscustomobject]@{Estado='PENDENTE_MONTAGEM';ColetaLocalServidores=$(if($localReview){$localReview.Estado}else{'NAO_SOLICITADA'})}
+            if($localReview){$result.ColetaServidoresLocais=$localReview}
         }
         $result|ConvertTo-Json -Depth 18|Set-Content -LiteralPath (Join-Path $folder 'Coleta-Piloto.json') -Encoding UTF8
         $desktopClosed=$true

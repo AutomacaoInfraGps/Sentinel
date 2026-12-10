@@ -67,7 +67,8 @@ def add_generation_footer(path: Path, *, system=None, report=None, metadata=None
     generated = paragraph()
     from document_layout import clean, date_text
     author = clean((metadata or {}).get('responsavel'))
-    text_run(generated, "Gerado por " + author + " - Sentinel - " + date_text((metadata or {}).get('inicio')))
+    byline = 'Gerado por Sentinel' if author == 'Sentinel' else 'Gerado por ' + author + ' - Sentinel'
+    text_run(generated, byline + ' - ' + date_text((metadata or {}).get('inicio')))
     pagination = paragraph()
     text_run(pagination, "Classificação: Restrita | Página ")
     for field, cached in (("PAGE", "1"), ("NUMPAGES", "—")):

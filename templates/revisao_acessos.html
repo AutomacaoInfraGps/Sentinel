@@ -101,6 +101,11 @@
     #progressBar.is-running::after { content: ''; position: absolute; top: 0; bottom: 0; left: -35%; width: 35%; background: linear-gradient(90deg, transparent, rgba(255,255,255,.3), transparent); animation: review-progress-flow 2.2s linear infinite; }
     #progressBar.is-failed { background: #cf354c; }
     #progressBar.is-completed { background: #209b60; }
+    #progressBar.is-warning { background: #c28a00; }
+    .execution-badge.warning, .history-status.warning { color: #725400; background: #fff3cd; }
+    .execution-badge.cancelled,.execution-badge.interrupted { color:#53616c;background:#e6ebef; }
+    .history-status.cancelled,.history-status.interrupted { color:#53616c;background:#e6ebef; }
+    #progressBar.is-stopped { background:#74838e;animation:none; }
     @keyframes review-progress-flow { from { transform: translateX(0); } to { transform: translateX(400%); } }
     @media (prefers-reduced-motion: reduce) { #progressBar { transition: none; } #progressBar.is-running::after { animation: none; } }
     .execution-event { border-left: 4px solid #27a7c1; padding: .38rem .55rem; margin-bottom: .3rem; color: #314a56; background: #f8fbfc; }
@@ -543,6 +548,7 @@
                             <div id="executionStateIcon" class="execution-state-icon"><i class="bi bi-hourglass" aria-hidden="true"></i></div>
                             <div class="execution-identity"><strong id="progressTitle">Nenhuma execução em andamento</strong><span id="executionBadge" class="execution-badge waiting">Aguardando</span></div>
                             <p id="progressDetail">Selecione as áreas e inicie uma revisão para acompanhar o progresso.</p>
+                            <p id="executionRequester" class="small text-muted mb-1">Solicitante: —</p>
                             <div class="execution-progress-line"><div class="progress" role="progressbar" aria-label="Progresso da revisão" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div id="progressBar" class="progress-bar" style="width:0%"></div></div><strong id="progressPercent">0%</strong></div>
                         </div>
                         <div class="execution-metrics">
@@ -559,7 +565,7 @@
         </section>
         <section class="card review-operation-card">
             <div class="card-header review-operation-header">
-                <div class="review-heading"><i class="bi bi-folder-check" aria-hidden="true"></i><div><h2>Documentos das revisões</h2><p class="review-header-subtitle">Baixe os documentos DOCX finais gerados por execução.</p></div></div>
+                <div class="review-heading"><i class="bi bi-folder-check" aria-hidden="true"></i><div><h2>Documentos das revisões</h2><p class="review-header-subtitle">Manuais disponíveis por 45 dias após o encerramento. Mensais preservadas no histórico.</p></div></div>
                 <button type="button" id="refreshDocumentExecutions" class="document-refresh" aria-label="Atualizar lista de documentos" title="Atualizar lista de documentos"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i></button>
             </div>
             <div class="card-body review-operation-body">
@@ -628,6 +634,10 @@
 {% block extra_js %}
 <script>
 (() => {
+    function reviewFetch(url, options={}) {
+        const milliseconds = String(url).includes('/documents.zip') ? 60000 : 15000;
+        return fetch(url, {...options, signal:AbortSignal.timeout(milliseconds)});
+    }
     const button = document.getElementById('runButton');
     if (!button) return;
     const capabilities = {{ access_review_capabilities|tojson }};
@@ -701,7 +711,7 @@
         if (logsLoading || document.hidden) return;
         logsLoading = true;
         try {
-            const response = await fetch('/api/revisao-acessos/logs', {cache: 'no-store'});
+            const response = await reviewFetch('/api/revisao-acessos/logs', {cache: 'no-store'});
             const data = await response.json();
             if (!response.ok || !data.success || !Array.isArray(data.logs)) throw new Error();
             executionHistory = data.logs;
@@ -729,6 +739,12 @@
                     fileIcon.className = 'bi bi-file-earmark-text history-file-icon';
                     fileIcon.setAttribute('aria-hidden','true');
                     name.append(fileIcon,label);
+                    if (item.requested_by) {
+                        const author = document.createElement('small');
+                        author.className = 'text-muted d-block';
+                        author.textContent = item.attribution?.trigger === 'monthly' ? 'Execução mensal · Sentinel' : 'Solicitado por: ' + item.requested_by;
+                        name.appendChild(author);
+                    }
                     if (item.source_execution_id) {
                         const origin = document.createElement('small');
                         origin.className = 'text-muted d-block';
@@ -783,8 +799,10 @@
                     option.textContent = reviews.some(review=>review.id==='windows') ? ({evidencias:'Evidências do AD',xlsx:'Extração do XLSX',ambos:'Ambos'}[item.windows_output] || 'Não registrado') : '—';
                     const state = document.createElement('span');
                     const success = reviews.length > 0 && reviews.every(review=>review.state==='success');
-                    state.className = 'history-status ' + (success ? 'success' : 'failed');
-                    state.textContent = success ? '✓ Concluído' : '✕ Com pendências';
+                    const warning = item.severity === 'warning';
+                    const stopped = ['cancelled','interrupted'].includes(item.outcome);
+                    state.className = 'history-status ' + (stopped ? item.outcome : success ? 'success' : warning ? 'warning' : 'failed');
+                    state.textContent = stopped ? (item.outcome==='cancelled' ? 'Cancelada' : 'Interrompida') : success ? '✓ Concluído' : warning ? '⚠ Concluído com alertas' : '✕ Falha';
                     const started = document.createElement('span');
                     const timestamp = new Date(item.started_at || item.occurred_at);
                     started.textContent = Number.isNaN(timestamp.getTime()) ? '—' : timestamp.toLocaleString('pt-BR',{timeZone:'America/Sao_Paulo'});
@@ -848,7 +866,7 @@
                             const selected = checks.filter(check => !check.disabled && check.checked).map(check => check.value);
                             recoverySelections.set(sourceId,selected);
                             submit.textContent = 'Gerar ' + selected.length + ' documento(s)';
-                            submit.disabled = !selected.length || jobActive;
+                            submit.disabled = !selected.length || jobActive || !sharedStateKnown;
                         };
                         checks.forEach(check => check.addEventListener('change',update));
                         update();
@@ -857,15 +875,16 @@
                         recovery.addEventListener('submit', async event => {
                             event.preventDefault();
                             const audits = checks.filter(check => !check.disabled && check.checked).map(check => check.value);
-                            if (!audits.length || jobActive) return;
+                            if (!audits.length || jobActive || !sharedStateKnown) return;
                             submit.disabled = true;
                             message.textContent = 'Validando as evidências da execução original...';
                             try {
-                                const response = await fetch('/api/revisao-acessos/executions', {
+                                const response = await reviewFetch('/api/revisao-acessos/executions', {
                                     method:'POST', headers:{'Content-Type':'application/json'},
                                     body:JSON.stringify({mode:'somente_montagem',audits,source_execution_id:sourceId})
                                 });
                                 const data = await response.json();
+                                if (data.code === 'REVIEW_BUSY') { await discoverActiveReview(); throw new Error(data.message); }
                                 if (!response.ok || !data.success) throw new Error(data.message || 'Não foi possível gerar os documentos.');
                                 jobActive = true;
                                 stopButton.disabled = false;
@@ -939,7 +958,7 @@
         documentExecution.disabled = true;
         downloadButton.disabled = true;
         try {
-            const response = await fetch('/api/revisao-acessos/documents', {cache: 'no-store'});
+            const response = await reviewFetch('/api/revisao-acessos/documents', {cache: 'no-store'});
             const data = await response.json();
             if (!response.ok || !data.success) throw new Error();
             documentExecutions = data.executions || [];
@@ -972,7 +991,7 @@
         try {
             const query = new URLSearchParams({execution_id: executionId});
             areas.forEach(area => query.append('area', area));
-            const response = await fetch(`/api/revisao-acessos/documents.zip?${query}`, {cache: 'no-store'});
+            const response = await reviewFetch(`/api/revisao-acessos/documents.zip?${query}`, {cache: 'no-store'});
             if (!response.ok || !(response.headers.get('Content-Type') || '').includes('application/zip')) {
                 const data = await response.json().catch(() => ({}));
                 throw new Error(data.message || 'Não foi possível baixar os documentos. Confirme sua sessão e tente novamente.');
@@ -1000,7 +1019,7 @@
         if (!displayedJobId) return;
         stopButton.disabled = true;
         try {
-            const response = await fetch(`/api/revisao-acessos/executions/${encodeURIComponent(displayedJobId)}/cancel`, {method: 'POST'});
+            const response = await reviewFetch(`/api/revisao-acessos/executions/${encodeURIComponent(displayedJobId)}/cancel`, {method: 'POST'});
             const data = await response.json();
             detail.textContent = data.message || 'Não foi possível interromper.';
             if (!response.ok) stopButton.disabled = false;
@@ -1024,7 +1043,7 @@
         logSummary.textContent = 'Carregando log...';
         logEntries.textContent = '';
         try {
-            const response = await fetch(`/api/background-jobs/${encodeURIComponent(logJobId)}`, {cache: 'no-store'});
+            const response = await reviewFetch(`/api/background-jobs/${encodeURIComponent(logJobId)}`, {cache: 'no-store'});
             if (!response.ok) throw new Error();
             const data = await response.json();
             if (version !== logRequestVersion) return;
@@ -1390,7 +1409,17 @@
             row.textContent = `${item.message} ${item.action}`;
             statusIssues.appendChild(row);
         });
-        button.disabled = jobActive || !available || audits.length === 0;
+        button.disabled = !sharedStateKnown || jobActive || manualWindow.blocked || !available || audits.length === 0;
+        if (!sharedStateKnown) {
+            statusSummary.textContent = 'Verificando se há uma revisão em andamento. Novas solicitações ficam bloqueadas até confirmar.';
+        } else if (jobActive) {
+            statusSummary.textContent = 'Uma revisão está em andamento. Acompanhe o progresso e o solicitante ao lado.';
+        } else if (manualWindow.blocked || manualWindow.warning) {
+            statusSummary.textContent = manualWindow.message;
+        }
+        document.querySelectorAll('.review-recovery button[type="submit"]').forEach(node => {
+            node.disabled = !sharedStateKnown || jobActive || manualWindow.blocked || !node.form.querySelector('input:checked:not(:disabled)');
+        });
         positionStatusHelp();
     }
 
@@ -1426,39 +1455,47 @@
         panel.classList.remove('d-none');
         bar.style.width = `${safeValue}%`;
         bar.parentElement.setAttribute('aria-valuenow', String(safeValue));
+        const stopped = ['cancelled','interrupted'].includes(timedJob?.meta?.outcome);
+        failed = failed && !stopped;
         bar.classList.toggle('is-failed', failed);
-        bar.classList.toggle('is-completed', safeValue === 100 && !failed);
-        bar.classList.toggle('is-running', safeValue < 100 && !failed);
+        bar.classList.toggle('is-completed', safeValue === 100 && !failed && !stopped);
+        bar.classList.toggle('is-running', safeValue < 100 && !failed && !stopped);
+        bar.classList.toggle('is-stopped', stopped);
+        bar.classList.toggle('is-warning', timedJob?.meta?.outcome === 'warning');
         percent.textContent = `${Math.round(safeValue)}%`;
         const started = Number(timedJob?.meta?.execution_started_at);
         title.textContent = started ? 'RevAcc_' + new Date(started*1000).toLocaleString('sv-SE',{timeZone:'America/Sao_Paulo'}).replace(' ','_') : timedJob ? 'RevAcc_' + timedJob.id.slice(0,8) : message || 'Preparando revisão';
         document.getElementById('executionStage').textContent = message || '—';
         const executionBadge = document.getElementById('executionBadge');
-        const state = failed ? 'failed' : timedJob?.status || 'queued';
+        const state = stopped ? timedJob.meta.outcome : failed ? 'failed' : timedJob?.meta?.outcome === 'warning' ? 'warning' : timedJob?.status || 'queued';
         executionBadge.className = 'execution-badge ' + state;
-        executionBadge.textContent = ({running:'Em execução',queued:'Na fila',completed:'Concluído',failed:'Falha'})[state] || 'Aguardando';
+        executionBadge.textContent = ({running:'Em execução',queued:'Na fila',completed:'Concluído',warning:'Concluído com alertas',failed:'Falha',cancelled:'Cancelada',interrupted:'Interrompida'})[state] || 'Aguardando';
         const stateIcon = document.getElementById('executionStateIcon');
         if (stateIcon.dataset.state !== state) {
             stateIcon.dataset.state = state;
             stateIcon.innerHTML = state === 'running'
                 ? '<span class="execution-gears" aria-hidden="true"><i class="bi bi-gear execution-gear-large"></i><i class="bi bi-gear execution-gear-small"></i></span>'
-                : '<i class="bi ' + (state==='completed' ? 'bi-check-circle' : state==='failed' ? 'bi-x-circle' : 'bi-hourglass') + '" aria-hidden="true"></i>';
+                : '<i class="bi ' + (state==='completed' ? 'bi-check-circle' : state==='warning' ? 'bi-exclamation-triangle' : state==='failed' ? 'bi-x-circle' : 'bi-hourglass') + '" aria-hidden="true"></i>';
         }
         const audits = timedJob?.meta?.audits || selectedAudits();
         const output = timedJob?.meta?.windows_output || windowsOutput.value;
         detail.textContent = 'Áreas: ' + audits.map(area=>area==='windows' ? 'Windows (' + ({ambos:'Ambos',evidencias:'Evidências do AD',xlsx:'XLSX'}[output] || output) + ')' : processLabels[area] || area).join(', ');
+        document.getElementById('executionRequester').textContent = 'Solicitante: ' + (timedJob?.meta?.requested_by || '—') + (timedJob?.meta?.trigger === 'monthly' ? ' · Agendamento mensal' : '');
         const latestArea = [...(timedJob?.meta?.events || [])].reverse().find(item=>audits.includes(item.audit_id));
         const areaIndex = latestArea ? audits.indexOf(latestArea.audit_id) : -1;
-        document.getElementById('executionStage').textContent = areaIndex>=0
+        document.getElementById('executionStage').textContent = stopped
+            ? state==='cancelled' ? 'Cancelada pelo operador' : 'Executor interrompido'
+            : areaIndex>=0
             ? `${processLabels[audits[areaIndex]] || audits[areaIndex]} (${areaIndex+1}/${audits.length})`
-            : state==='completed' ? 'Concluído' : state==='failed' ? 'Interrompido' : 'Preparando';
+            : state==='cancelled' ? 'Cancelada pelo operador' : state==='interrupted' ? 'Executor interrompido' : state==='completed' ? 'Concluído' : state==='warning' ? 'Concluído com alertas' : state==='failed' ? 'Interrompido' : 'Preparando';
         stopButton.disabled = !timedJob || !['queued','running'].includes(timedJob.status);
     }
 
     async function poll(jobId) {
         displayedJobId = jobId;
         try {
-            const response = await fetch(`/api/background-jobs/${encodeURIComponent(jobId)}`, {cache: 'no-store'});
+            const response = await reviewFetch(`/api/background-jobs/${encodeURIComponent(jobId)}`, {cache: 'no-store'});
+            if (displayedJobId !== jobId) return;
             if (response.status === 401) {
                 window.location.assign('/login?next=/revisao-acessos');
                 return;
@@ -1471,6 +1508,7 @@
                 return;
             }
             const data = await response.json();
+            if (displayedJobId !== jobId) return;
             if (!response.ok || !data.success) throw new Error(data.message || 'Não foi possível consultar a execução.');
             const job = data.job;
             timedJob = job;
@@ -1494,14 +1532,17 @@
                 updateAvailability();
                 return;
             }
-            setTimeout(() => poll(jobId), 2000);
+            setTimeout(() => { if (displayedJobId === jobId) poll(jobId); }, 2000);
         } catch (error) {
-            renderProgress(parseFloat(bar.style.width) || 0, 'Reconectando ao Sentinel...', 'A execução continua em segundo plano.');
-            setTimeout(() => poll(jobId), 4000);
+            sharedStateKnown = false;
+            updateAvailability();
+            renderProgress(parseFloat(bar.style.width) || 0, 'Sem confirmação do executor. Tentando reconectar...', 'Novas revisões ficam bloqueadas até confirmar o estado; a ausência de resposta não comprova o encerramento.');
+            setTimeout(() => { if (displayedJobId === jobId) poll(jobId); }, 4000);
         }
     }
 
     button.addEventListener('click', async () => {
+        if (jobActive || !sharedStateKnown || manualWindow.blocked) return;
         jobActive = true;
         stopButton.disabled = false;
         button.disabled = true;
@@ -1518,7 +1559,7 @@
         updateDuration();
         renderProgress(0, 'Solicitando início...', 'Validando a configuração da Revisão de Acessos.');
         try {
-            const response = await fetch('/api/revisao-acessos/executions', {
+            const response = await reviewFetch('/api/revisao-acessos/executions', {
                 method: 'POST',
                 headers: {'Content-Type': 'application/json'},
                 body: JSON.stringify({mode: currentMode(), audits, windows_output: audits.includes('windows') ? windowsOutput.value : 'ambos'})
@@ -1526,6 +1567,14 @@
             let data = {};
             try { data = await response.json(); } catch (_) { /* resposta sem JSON */ }
             if (!response.ok || !data.success) {
+                if (data.code === 'REVIEW_BUSY') { await discoverActiveReview(); return; }
+                if (data.code === 'REVIEW_MONTHLY_PRIORITY') {
+                    jobActive = false;
+                    manualWindow = {blocked:true,message:data.message};
+                    renderProgress(0, data.message, 'Aguarde a revisão mensal.');
+                    await discoverActiveReview();
+                    return;
+                }
                 const fallback = response.status === 429
                     ? 'A fila está cheia no momento. Aguarde uma execução terminar e tente novamente.'
                     : response.status === 503
@@ -1541,13 +1590,45 @@
         } catch (error) {
             renderProgress(0, 'Não foi possível iniciar', error.message, true);
             jobActive = false;
+            sharedStateKnown = false;
             updateAvailability();
         }
     });
     const requestedJob = new URLSearchParams(window.location.search).get('execucao');
+    let sharedStateKnown = false;
+    let manualWindow = {blocked:false, message:''};
+    let discovering = false;
+    async function discoverActiveReview() {
+        if (discovering) return;
+        discovering = true;
+        try {
+            const response = await reviewFetch('/api/revisao-acessos/active', {cache:'no-store'});
+            if (response.status === 401) { window.location.assign('/login?next=/revisao-acessos'); return; }
+            const data = await response.json();
+            if (!response.ok || !data.success) throw new Error('Estado indisponível');
+            sharedStateKnown = true;
+            manualWindow = data.manual_policy || {blocked:false, message:''};
+            if (data.job) {
+                jobActive = true;
+                if (displayedJobId !== data.job.id) {
+                    localStorage.setItem(activeJobKey, data.job.id);
+                    poll(data.job.id);
+                }
+            } else if (!displayedJobId || !jobActive) {
+                jobActive = false;
+            }
+        } catch (_) {
+            sharedStateKnown = false;
+        } finally {
+            discovering = false;
+            updateAvailability();
+        }
+    }
     refreshRecentLogs();
     const activeJob = requestedJob || localStorage.getItem(activeJobKey);
     updateAvailability();
+    discoverActiveReview();
+    setInterval(discoverActiveReview, 3000);
     if (activeJob) {
         jobActive = true;
         updateAvailability();

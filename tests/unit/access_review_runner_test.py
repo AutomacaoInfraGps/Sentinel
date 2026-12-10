@@ -69,6 +69,24 @@ class AccessReviewRunnerTest(unittest.TestCase):
         initialize(self.root)
         self.assertEqual(json.loads(target.read_text())['zabbix_url'], 'custom')
 
+    def test_manual_remount_uses_isolated_home_and_keeps_source_documents(self):
+        root=self.root
+        produced=[]
+        def spawn(command,**options):
+            home=Path(options['env']['SENTINEL_ACCESS_REVIEW_HOME'])
+            produced.append(home)
+            class Process:
+                def wait(self,timeout):
+                    document(home/'dados/execucoes/ADManager/Revisao-admanager-20261020-123456-789.docx')
+                    return 0
+            return Process()
+        result=run_access_review('somente_montagem',audit_ids=['admanager'],root=root,
+            attribution={'trigger':'manual','requester':'pessoa'},popen_factory=spawn)
+        self.assertTrue(result['success'])
+        self.assertIn('RevisoesManuais',produced[0].parts)
+        self.assertTrue((root/'dados/documentos/RevisoesManuais'/result['execution_id']/'manifest.json').is_file())
+        self.assertFalse((root/'dados/documentos'/result['execution_id']).exists())
+
     def test_missing_configuration_is_friendly_and_does_not_expose_values(self):
         status = runner_status(root=self.root, selected=['linux'])
         self.assertFalse(status['available'])
@@ -269,10 +287,24 @@ class AccessReviewRunnerTest(unittest.TestCase):
         offset = _drain_details(path, 0, lambda *args: events.append(args), 'windows')
         self.assertEqual(len(events), 1)
         self.assertIn('OU Exemplo', events[0][2])
-        self.assertIn('TimeoutError', events[0][2])
+        self.assertIn('[COLLECTION_TIMEOUT]', events[0][2])
         self.assertNotIn('SECRET_NEVER_DISPLAY', events[0][2])
         _drain_details(path, offset, lambda *args: events.append(args), 'windows')
         self.assertEqual(len(events), 1)
+
+    def test_startup_failure_has_friendly_code_and_technical_location_without_raw_error(self):
+        path = self.root / 'dados/execucoes/ServidoresWindows/Falha-Executor-AD.json'
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({'Codigo':'INPUT_FILE_MISSING', 'Etapa':'INICIALIZACAO_COLETOR_AD',
+            'TipoExcecao':'ItemNotFoundException', 'IdErro':'PathNotFound', 'Script':'Descoberta-Dominio.ps1',
+            'Linha':4, 'Mensagem':'SECRET_NEVER_DISPLAY'}), encoding='utf-8-sig')
+        with self.assertLogs('services.access_review_v1.runner', level='WARNING') as captured:
+            message = _windows_failure_message(self.root, 0, False)
+        self.assertIn('[INPUT_FILE_MISSING]', message)
+        self.assertIn('Descoberta-Dominio.ps1', ''.join(captured.output))
+        self.assertIn('line=4', ''.join(captured.output))
+        self.assertNotIn('SECRET_NEVER_DISPLAY', message + ''.join(captured.output))
+        self.assertNotIn('[INPUT_FILE_MISSING]', _windows_failure_message(self.root, time.time_ns()+1_000_000_000, False))
 
     def test_failure_continues_next_area_and_does_not_accept_old_document(self):
         root = self.root
@@ -333,26 +365,27 @@ class AccessReviewRunnerTest(unittest.TestCase):
         self.assertEqual(store.get('interrupted')['status'], 'failed')
         self.assertEqual(store.get('pending')['status'], 'completed')
 
-    def test_queue_is_fifo_and_never_overlaps(self):
+    def test_queue_refuses_another_request_until_current_execution_finishes(self):
+        from services.access_review_v1.errors import ReviewBusyError
         queue = AccessReviewQueue(root=self.root)
-        order = []
-        active = 0
-        guard = threading.Lock()
+        release = threading.Event()
+        started = threading.Event()
         finished = threading.Event()
         def handler(job, mode, areas):
-            nonlocal active
-            with guard:
-                active += 1
-                self.assertEqual(active, 1)
-                order.append(job)
-                active -= 1
-            if job == '3':
-                finished.set()
-        for job in ('1','2','3'):
-            queue.enqueue(job, 'completa', ['linux'], handler)
-        self.assertTrue(finished.wait(5))
-        self.assertEqual(order, ['1','2','3'])
-        queue.close()
+            started.set()
+            release.wait(5)
+            finished.set()
+        try:
+            queue.enqueue('1', 'completa', ['linux'], handler)
+            self.assertTrue(started.wait(5))
+            with self.assertRaises(ReviewBusyError):
+                queue.enqueue('2', 'completa', ['linux'], handler)
+            self.assertIsNone(queue.store.get('2'))
+            release.set()
+            self.assertTrue(finished.wait(5))
+        finally:
+            release.set()
+            queue.close()
 
 
 if __name__ == '__main__':

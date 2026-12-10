@@ -1,4 +1,4 @@
-"""Identifica a coleta real sem usar o usuario web nem guardar credenciais."""
+"""Separa autoria recebida do back da identidade tecnica da coleta."""
 import ctypes
 from datetime import datetime
 import getpass
@@ -16,6 +16,12 @@ def collection_metadata():
             identity = value.value
     else:
         identity = getpass.getuser()
-    return {'responsavel':identity,'coletor':socket.gethostname(),
+    trigger = os.environ.get('SENTINEL_ACCESS_REVIEW_TRIGGER')
+    requester = os.environ.get('SENTINEL_ACCESS_REVIEW_REQUESTER', '').strip()
+    if trigger not in (None, '', 'manual', 'monthly') or (trigger == 'manual' and not requester):
+        raise ValueError('Contexto de autoria indisponivel.')
+    author = 'Sentinel' if trigger == 'monthly' else requester or identity
+    return {'responsavel':author,'solicitante':requester if trigger == 'manual' else None,
+            'acionamento':trigger or 'manual','coletor':socket.gethostname(),
             'ambiente':os.environ.get('USERDNSDOMAIN') or os.environ.get('USERDOMAIN'),
             'inicio':datetime.now().astimezone().isoformat(timespec='seconds')}

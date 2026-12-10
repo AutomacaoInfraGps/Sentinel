@@ -25,9 +25,11 @@ class AdV2IntegrationTest(unittest.TestCase):
     def test_bot_account_is_forwarded_without_forwarding_service_secrets(self):
         from services.access_review_v1.runner import _child_environment
         with patch.dict(os.environ, {'SENTINEL_AD_BOT_ACCOUNT': r'TESTE\bot.exemplo',
+                                    'SENTINEL_AD_LOCAL_GPO_ID': '11111111-1111-1111-1111-111111111111',
                                     'SECRET_KEY': 'test-only-not-forwarded'}, clear=True):
             environment = _child_environment(Path('instancia-sintetica'))
         self.assertEqual(environment['SENTINEL_AD_BOT_ACCOUNT'], r'TESTE\bot.exemplo')
+        self.assertEqual(environment['SENTINEL_AD_LOCAL_GPO_ID'], '11111111-1111-1111-1111-111111111111')
         self.assertNotIn('SECRET_KEY', environment)
 
     def setUp(self):
@@ -107,6 +109,70 @@ class AdV2IntegrationTest(unittest.TestCase):
     def test_runner_full_execution_and_download(self):
         self.assertTrue(self.run_fake()['success'])
 
+    def test_runner_isolates_ad_before_resuming_the_native_process(self):
+        from services.access_review_v1 import runner
+        from unittest.mock import Mock
+        from services.access_review_v1.attribution import manual_attribution
+        events = []
+        case = self
+        class Process:
+            context_path = None
+            work_root = None
+            def resume(self):
+                events.append('resume')
+            def wait(self, timeout):
+                ad_v2.publish(self.work_root, case.collection(root=self.work_root), 'ambos')
+                return 0
+        def spawn(command, **options):
+            process = Process()
+            process.work_root = Path(options['env']['SENTINEL_ACCESS_REVIEW_HOME'])
+            return process
+        native = Mock(side_effect=spawn)
+        guard = Mock(side_effect=lambda process: events.append('guard') or Mock())
+        # O argumento explícito aponta para o mesmo Popen reconhecido no runner.
+        # Nenhum logon ou processo externo é iniciado neste teste.
+        with patch.object(runner, 'start_ad_service_process', native), \
+             patch.object(runner, 'ProcessGuard', guard):
+            result = runner.run_access_review('completa', audit_ids=['windows'], root=self.root,
+                popen_factory=runner.subprocess.Popen, attribution=manual_attribution('TESTE\\pessoa'))
+        self.assertTrue(result['success'])
+        native.assert_called_once()
+        self.assertEqual(events, ['guard', 'resume'])
+        self.assertEqual(native.call_args.kwargs['env']['SENTINEL_ACCESS_REVIEW_REQUESTER'], 'TESTE\\pessoa')
+
+    def test_local_servers_document_identity_summary_and_pending_state(self):
+        for pending in (False, True):
+            with self.subTest(pending=pending):
+                source = self.collection()
+                report = json.loads(source.read_text(encoding='utf-8'))
+                control = report['Controles'][0]
+                control.update(TipoEvidencia='servidor-local-usuarios', Titulo='Usuários locais',
+                               Regional='Servidores locais — SRV-EXEMPLO | 192.0.2.10',
+                               ServidorLocal={'Nome': 'SRV-EXEMPLO', 'IP': '192.0.2.10'})
+                report['ColetaServidoresLocais'] = {
+                    'Estado': 'COM_PENDENCIAS' if pending else 'CONCLUIDO',
+                    'Servidores': [{'Estado': 'CONSULTADO_COM_AVISOS' if pending else 'CONSULTADO'}],
+                    'Avisos': [{'Etapa': 'WINRM_SERVIDORES', 'Alvo': 'SRV-EXEMPLO',
+                                'Codigo': 'ADMINISTRADOR_NAO_IDENTIFICADO',
+                                'SID': 'S-1-5-21-1-2-3-1100'}] if pending else [],
+                    'Comparacao': {'PossuiReferencia': False, 'Adicionados': [], 'Removidos': []},
+                }
+                report['Falhas'] = report['ColetaServidoresLocais']['Avisos']
+                source.write_text(json.dumps(report), encoding='utf-8')
+                result = ad_v2.publish(self.root, source)
+                self.assertEqual(result['Estado'], 'GERADO_COM_PENDENCIAS' if pending else 'GERADO_NO_ESCOPO_AD')
+                self.assertEqual(result['ResumoServidoresLocais']['consultados'], 1)
+                self.assertEqual(result['ResumoServidoresLocais']['avisos'], int(pending))
+                if pending:
+                    self.assertEqual(result['FalhasColeta'][0]['SID'], 'S-1-5-21-1-2-3-1100')
+                self.assertEqual(ad_v2.is_success(result['Estado'], 'ambos'), not pending)
+                with ZipFile(ad_v2.output_dir(self.root) / ad_v2.OUTPUTS['docx']) as package:
+                    from xml.etree import ElementTree as ET
+                    text = ''.join(ET.fromstring(package.read('word/document.xml')).itertext())
+                self.assertIn('Servidores Locais', text)
+                self.assertIn('SRV-EXEMPLO | 192.0.2.10', text)
+                self.assertIn('Usuários locais', text)
+
     def test_runner_can_collect_evidence_or_xlsx_separately(self):
         for output in ('evidencias', 'xlsx'):
             with self.subTest(output=output):
@@ -147,7 +213,55 @@ class AdV2IntegrationTest(unittest.TestCase):
     def test_partial_delivers_documents_without_approval_or_cleanup(self):
         result = self.run_fake(partial=True)
         self.assertFalse(result['success'])
+        self.assertEqual(result['outcome'], 'warning')
         self.assertTrue(any(p.suffix == '.png' for p in ad_v2.evidence_files(self.root)))
+
+    def test_seven_server_warnings_persist_without_payload_error_or_document_failure(self):
+        import sqlite3
+        from services.access_review_v1.runner import _windows_failure_message
+        from services.access_review_v1.notifications import MAX_FAILURE_MESSAGE_LENGTH
+        case = self
+        messages = []
+        failures = [
+            {'Etapa':'WINRM_SERVIDORES','Alvo':target,'Codigo':'FALHA_PSRemotingTransportException'}
+            for target in ('ALCIONE','ALHENA','LOG-FJ3TZ02','NASHIRA')]
+        failures += [{'Etapa':'GPO_SERVIDORES','Alvo':target,'Codigo':'FORA_DOS_VINCULOS_DA_GPO'}
+                     for target in ('LOG-FJ3TZ02','NASHIRA')]
+        failures.append({'Etapa':'WINRM_SERVIDORES','Alvo':'REGULUS','Codigo':'ADMINISTRADOR_NAO_IDENTIFICADO'})
+        class Process:
+            def wait(self, timeout):
+                source = case.collection(partial=True)
+                data = json.loads(source.read_text(encoding='utf-8'))
+                data['Falhas'] = failures
+                source.write_text(json.dumps(data), encoding='utf-8')
+                ad_v2.publish(case.root, source)
+                self.long_message = _windows_failure_message(case.root, 0, False)
+                case.assertGreater(len(self.long_message), MAX_FAILURE_MESSAGE_LENGTH)
+                return 2
+        def spawn(*args, **kwargs):
+            marker = Path(kwargs['env']['SENTINEL_ACCESS_REVIEW_PROGRESS_FILE'] + '.collected')
+            marker.write_text('OK', encoding='ascii')
+            return Process()
+        with self.assertLogs('services.access_review_v1.runner', level='WARNING') as logs:
+            result = run_access_review('completa', audit_ids=['windows'], root=self.root,
+                popen_factory=spawn, event=lambda *event:messages.append(event[2]))
+        self.assertFalse(result['success'])
+        db = sqlite3.connect(self.root / 'executions.sqlite3')
+        try:
+            payload = json.loads(db.execute('SELECT payload_json FROM audit_execution').fetchone()[0])
+        finally:
+            db.close()
+        audit = payload['resumo']['auditorias'][0]
+        self.assertEqual(result['outcome'], 'warning')
+        self.assertEqual(payload['severidade'], 'aviso')
+        self.assertEqual(audit['failure_stage'], 'collection')
+        self.assertLessEqual(len(audit['erro_amigavel']), MAX_FAILURE_MESSAGE_LENGTH)
+        self.assertIn('7 falha(s) de coleta', audit['erro_amigavel'])
+        self.assertTrue(any('detail=AD V2:' in line for line in logs.output))
+        self.assertTrue(any('coleta processada com pendências' in message for message in messages))
+        self.assertFalse(any('falha posterior na montagem' in message for message in messages))
+        self.assertEqual(len(ad_v2.final_documents(self.root)[0]), 2)
+        self.assertTrue(any(path.suffix == '.png' for path in ad_v2.evidence_files(self.root)))
 
     def test_rejects_path_escape_and_bad_archive(self):
         source = self.collection()

@@ -14,6 +14,10 @@ SUCCESS_BY_OUTPUT = {'evidencias': 'EVIDENCIAS_AD_GERADAS', 'xlsx': 'EXTRACAO_US
 POINTER = 'Resultado-AD-V2.json'
 
 
+def is_success(state, output):
+    return state == SUCCESS_BY_OUTPUT[output] or (output == 'ambos' and state == 'GERADO_NO_ESCOPO_AD')
+
+
 def output_dir(root):
     root = Path(root)
     path = root / 'dados/execucoes/ServidoresWindows'
@@ -144,9 +148,16 @@ def publish(root, source, output='ambos'):
         item['Arquivo'] = target.name
     result['Coleta'] = relative
     result['FalhasColeta'] = [
-        {key: str(failure.get(key, ''))[:160] for key in ('Etapa', 'Alvo', 'Codigo')}
+        {key: str(failure.get(key, ''))[:160] for key in ('Etapa', 'Alvo', 'Codigo', 'SID')}
         for failure in review.items(report.get('Falhas'))
     ]
+    local = report.get('ColetaServidoresLocais') or {}
+    result['ResumoServidoresLocais'] = {
+        'total': len(local.get('Servidores', [])),
+        'consultados': sum(s.get('Estado') in {'CONSULTADO', 'CONSULTADO_COM_AVISOS'} for s in local.get('Servidores', [])),
+        'avisos': len(local.get('Avisos', [])),
+        'comparacao': local.get('Comparacao'),
+    } if local else None
     result['ControlesComFalha'] = [
         str(control.get('Id', ''))[:160] for control in review.items(report.get('Controles'))
         if control.get('FalhaCaptura') or control.get('ConsultaParcial')
@@ -176,6 +187,6 @@ if __name__ == '__main__':
                 output = 'ambos' if extensions == {'docx', 'xlsx'} else 'evidencias' if extensions == {'docx'} else 'xlsx'
             result = publish(args.root, args.source, output)
             print(result['Estado'])
-            raise SystemExit(0 if result['Estado'] == SUCCESS_BY_OUTPUT[output] else 2)
+            raise SystemExit(0 if is_success(result['Estado'], output) else 2)
     except (OSError, ValueError, KeyError, TypeError):
         raise SystemExit('Falha na integracao AD V2; dados brutos omitidos.')

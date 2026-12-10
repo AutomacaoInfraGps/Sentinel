@@ -369,6 +369,7 @@ _OPERATOR_ONLY_ENDPOINTS = {
     "executar_completo",
     "revisao_acessos",
     "api_executar_revisao_acessos",
+    "api_execucao_ativa_revisao_acessos",
     "api_interromper_revisao_acessos",
     "api_download_revisao_acessos",
     "api_documentos_revisao_acessos",
@@ -536,7 +537,7 @@ def _cleanup_background_jobs():
 
 def _create_background_job(kind, total=0, message=None, detail=None, meta=None):
     _cleanup_background_jobs()
-    job_id = uuid4().hex
+    job_id = str(uuid4()) if kind == 'revisao_acessos' else uuid4().hex
     now = time.time()
     with _background_jobs_lock:
         _background_jobs[job_id] = {
@@ -650,6 +651,9 @@ def _get_background_job(job_id):
             stored = access_review_queue.store.get(job_id)
             if stored:
                 return stored
+            if job and job.get('kind') == 'revisao_acessos' and job.get('meta', {}).get('_persisted'):
+                _background_jobs.pop(job_id,None)
+                return None  # Não ressuscita uma revisão removida pela retenção.
         return dict(job) if job else None
 
 
@@ -1041,6 +1045,8 @@ def _run_links_sync_job(job_id):
 
 def _run_access_review_job(job_id, mode, audit_ids):
     """Executa o projeto sem trazer saida, caminhos ou dados sensiveis ao Sentinel."""
+    from services.access_review_v1.errors import ReviewBusyError
+    import traceback
     try:
         def update_progress(percent, message):
             _update_background_job(
@@ -1054,17 +1060,39 @@ def _run_access_review_job(job_id, mode, audit_ids):
                                message='Preparando a Revisão de Acessos...',
                                meta={'execution_started_at': time.time()})
         _append_background_job_event(job_id, 'queue', 'running', 'Item removido da fila e iniciado.')
-        result = run_access_review(
-            mode,
-            audit_ids=audit_ids,
-            windows_output=(_get_background_job(job_id).get('meta') or {}).get('windows_output', 'ambos'),
-            execution_id=job_id,
-            source_execution_id=(_get_background_job(job_id).get('meta') or {}).get('source_execution_id'),
-            progress=update_progress,
-            event=lambda audit_id, status, message: _append_background_job_event(
-                job_id, audit_id, status, message
-            ),
-        )
+        from services.access_review_v1.automate import enabled as automate_enabled, dispatch
+        if automate_enabled() and 'windows' in audit_ids and mode == 'completa':
+            if audit_ids != ['windows']:
+                raise AccessReviewRunnerError('Execute AD/servidores separadamente das demais áreas pelo Power Automate.')
+            from services.access_review_v1.runner import cancellation_path
+            result = dispatch(job_id, access_review_queue.root, update_progress,
+                              lambda: cancellation_path(access_review_queue.root, job_id).exists(),
+                              notify=lambda stage: _update_background_job(job_id, meta={'session_stage': stage}))
+            _restore_access_review_job(access_review_queue.store.get(job_id))
+        else:
+            result = run_access_review(
+                mode,
+                audit_ids=audit_ids,
+                windows_output=(_get_background_job(job_id).get('meta') or {}).get('windows_output', 'ambos'),
+                execution_id=job_id,
+                source_execution_id=(_get_background_job(job_id).get('meta') or {}).get('source_execution_id'),
+                attribution=(_get_background_job(job_id).get('meta') or {}).get('attribution'),
+                progress=update_progress,
+                event=lambda audit_id, status, message: _append_background_job_event(
+                    job_id, audit_id, status, message
+                ),
+            )
+        if result.get('outcome') in ('cancelled', 'interrupted'):
+            _update_background_job(job_id, status='failed', result=result, message=result['message'],
+                                   detail='Execução encerrada sem aprovação. As evidências disponíveis foram preservadas.',
+                                   meta={'outcome': result['outcome'], 'execution_finished_at': time.time()})
+            _append_background_job_event(job_id, 'queue', 'warning', result['message'])
+            return
+        if result.get('outcome') == 'warning':
+            _update_background_job(job_id, meta={'outcome': 'warning'})
+            _complete_background_job(job_id, result=result, message=result['message'],
+                                     detail='Documentos disponíveis com pendências; revisão não aprovada.')
+            return
         if not result['success']:
             _update_background_job(job_id, percent=100)
             _fail_background_job(job_id, 'Uma ou mais áreas não foram concluídas.', message=result['message'],
@@ -1076,6 +1104,14 @@ def _run_access_review_job(job_id, mode, audit_ids):
             message="Revisao de acessos concluida.",
             detail="Documentos validados. Resultado registrado no historico e no sino.",
         )
+    except ReviewBusyError as exc:
+        _fail_background_job(job_id, str(exc), message=f'[{exc.code}] {exc}')
+    except OSError as exc:
+        from services.access_review_v1.errors import MESSAGES
+        code = getattr(exc, 'code', 'REVIEW_INTERNAL')
+        app.logger.error('code=%s execution=%s exception_type=%s winerror=%s',
+                         code, job_id, type(exc).__name__, getattr(exc, 'winerror', None))
+        _fail_background_job(job_id, code, message=f"[{code}] {MESSAGES.get(code, MESSAGES['REVIEW_INTERNAL'])}")
     except AccessReviewRunnerError as exc:
         app.logger.warning(
             "Falha na revisao de acessos; job=%s reason=%s",
@@ -1090,7 +1126,8 @@ def _run_access_review_job(job_id, mode, audit_ids):
             detail=str(exc),
         )
     except Exception as exc:
-        app.logger.error('Falha inesperada na revisao de acessos; job=%s reason=%s', job_id, type(exc).__name__)
+        app.logger.error('code=REVIEW_INTERNAL job=%s exception_type=%s location=%s', job_id, type(exc).__name__,
+                         traceback.format_list(traceback.extract_tb(exc.__traceback__)))
         _update_background_job(job_id, percent=100)
         _fail_background_job(
             job_id,
@@ -8040,12 +8077,8 @@ def api_background_job_status(job_id):
     public_job = dict(job)
     public_job.pop('owner', None)
     if job.get('kind') == 'revisao_acessos':
-        public_job = {key: job.get(key) for key in (
-            'id', 'kind', 'status', 'percent', 'message', 'detail', 'created_at', 'updated_at'
-        )}
-        metadata = job.get('meta') or {}
-        public_job['meta'] = {key: metadata.get(key) for key in ('execution_started_at', 'execution_finished_at', 'audits', 'windows_output', 'mode', 'event_count')}
-        public_job['meta']['events'] = metadata.get('events') or []
+        from services.access_review_v1.persistence import public_job as public_review_job
+        public_job = public_review_job(job)
     return jsonify({
         'success': True,
         'job': public_job
@@ -11449,11 +11482,19 @@ def executar_completo():
     return render_template('executar_completo.html')
 
 
+@app.before_request
+def _ensure_access_review_maintenance():
+    from services.access_review_v1.maintenance import start_maintenance
+    start_maintenance(access_review_queue.root)
+
+
 @app.route('/revisao-acessos')
 @login_required
 def revisao_acessos():
     """Painel operacional das auditorias mensais de revisao de acessos."""
     access_review_queue.start(_run_access_review_job, _restore_access_review_job)
+    from services.access_review_v1.maintenance import start_maintenance
+    start_maintenance(access_review_queue.root)
     capabilities = {
         area: {
             mode: access_review_runner_status(selected=[area], mode=mode)
@@ -11542,6 +11583,9 @@ def api_interromper_revisao_acessos(job_id):
 @app.post('/api/revisao-acessos/executions')
 @login_required
 def api_executar_revisao_acessos():
+    from services.access_review_v1.attribution import manual_attribution
+    from services.access_review_v1.service_account import is_service_requester, ServiceAccountError
+    from services.access_review_v1.errors import ReviewBusyError
     request.max_content_length = 8193
     if request.content_length is not None and request.content_length > 8192:
         return jsonify({'success': False, 'message': 'Pedido de execucao excede o limite permitido.'}), 413
@@ -11590,18 +11634,36 @@ def api_executar_revisao_acessos():
             'message': 'A seleção ainda não pode ser executada. Abra a ajuda do status e siga a orientação apresentada.',
             'issues': status['diagnostics'],
         }), 503
+    try:
+        attribution = manual_attribution(current_user.get_id())
+    except ValueError:
+        return jsonify(success=False, message='Solicitante autenticado indisponível. Entre novamente no Sentinel.'), 403
+    if 'windows' in normalized_audits and mode == 'completa':
+        try:
+            if is_service_requester(attribution['requester']):
+                return jsonify(success=False, message='Utilize uma conta pessoal para solicitar a revisão.'), 403
+        except ServiceAccountError:
+            return jsonify(success=False, message='Conta técnica AD indisponível no cofre do executor.'), 503
+    if access_review_queue.store.manual_policy()['blocked']:
+        from services.access_review_v1.errors import MonthlyPriorityError
+        priority = MonthlyPriorityError()
+        return jsonify(success=False, code=priority.code, message=str(priority)), 409
     job_id = _create_background_job(
         kind='revisao_acessos',
         total=1,
         message='Preparando revisao de acessos...',
         detail='Aguardando a conclusão das revisões anteriores.',
         meta={'mode': mode, 'audits': normalized_audits, 'events': [], 'source_execution_id': source_id,
-              'windows_output': windows_output},
+              'windows_output': windows_output, 'attribution': attribution},
     )
     _update_background_job(job_id, status='queued', message='Revisao adicionada a fila.')
     _append_background_job_event(job_id, 'queue', 'queued', 'Execucao adicionada a fila.')
     try:
         position = _enqueue_access_review(job_id, mode, normalized_audits)
+    except ReviewBusyError as exc:
+        # O pedido recusado nunca deve reaparecer como item pendente na fila.
+        _fail_background_job(job_id, str(exc), message=str(exc))
+        return jsonify(success=False, code=exc.code, message=str(exc)), 409
     except Full:
         _fail_background_job(job_id, 'Fila cheia.', message='Fila cheia. Tente novamente mais tarde.')
         return jsonify({'success': False, 'message': 'Fila cheia. Tente novamente mais tarde.'}), 429
@@ -11617,6 +11679,20 @@ def api_executar_revisao_acessos():
         'queue_position': position,
         'message': 'Revisao de acessos adicionada a fila.',
     }), 202
+
+
+@app.get('/api/revisao-acessos/active')
+@login_required
+def api_execucao_ativa_revisao_acessos():
+    from services.access_review_v1.persistence import public_job
+    import sqlite3
+    try:
+        job = public_job(access_review_queue.store.active())
+    except (OSError, sqlite3.Error):
+        return jsonify(success=False, code='REVIEW_STORAGE', message='Não foi possível verificar a execução em andamento.'), 503
+    response = jsonify(success=True, job=job, manual_policy=access_review_queue.store.manual_policy())
+    response.headers['Cache-Control'] = 'no-store'
+    return response
 
 @app.route('/dashboard/hierarquico')
 @login_required
