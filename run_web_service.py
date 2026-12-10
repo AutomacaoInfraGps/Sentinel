@@ -148,6 +148,12 @@ def main():
             app.logger.warning('Nao foi possivel iniciar a leitura opcional de admins; cache local preservado.')
 
         try:
+            from services.regional_metadata_reader import start_reader as start_regional_metadata_reader
+            start_regional_metadata_reader(app.logger)
+        except Exception:
+            app.logger.warning('Nao foi possivel iniciar a leitura opcional de metadados regionais; cadastro local preservado.')
+
+        try:
             from services.fortimanager_vpn_reader import start_reader as start_fortimanager_vpn_reader
             start_fortimanager_vpn_reader(app.logger)
         except Exception:

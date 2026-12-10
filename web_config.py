@@ -261,6 +261,14 @@ gerenciador_fortigate = GerenciadorFortigate()
 gerenciador_contatos_email = GerenciadorContatosEmail()
 
 
+def _regional_metadata_leitura_sql(record, *, audit_surface):
+    try:
+        from services.regional_metadata_reader import project_record
+        return project_record(record, audit_surface=audit_surface)
+    except Exception:
+        return record
+
+
 def _display_regional_catalog():
     # Reutilizacao limitada a uma leitura HTTP; nunca entre usuarios/requisicoes.
     reuse = has_request_context() and request.method in {'GET', 'HEAD'}
@@ -5171,6 +5179,11 @@ def _mapa_filtrar_payload_leitura(payload, *, audit_surface='mapa'):
     available_regionals = _available_regional_codes()
     filtered = filter_map_payload(payload, groups, available_regionals)
     try:
+        filtered['regionais'] = [_regional_metadata_leitura_sql(item, audit_surface=audit_surface)
+                                 for item in filtered.get('regionais') or []]
+    except Exception:
+        pass
+    try:
         from services.server_catalog_reader import project_record
         for regional in filtered.get('regionais') or []:
             if (not regional.get('codigo') or regional.get('ativo') is False
@@ -6086,6 +6099,12 @@ def listar_regionais():
                 })
 
         try:
+            regionais_dados = [_regional_metadata_leitura_sql(item, audit_surface='regionais')
+                              for item in regionais_dados]
+        except Exception:
+            pass
+
+        try:
             regionais_por_codigo = {
                 regional['codigo']: regional
                 for regional in regionais_dados
@@ -6501,6 +6520,10 @@ def detalhar_regional(codigo_regional):
             'switches_regional_nome': switches_regional_nome
         }
 
+        try:
+            regional_completa = _regional_metadata_leitura_sql(regional_completa, audit_surface='detalhe_regional')
+        except Exception:
+            pass
         response = render_template('regional_detalhes.html', regional=regional_completa)
         log_stage("template")
         return response
