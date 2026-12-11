@@ -20,6 +20,6 @@ CREATE TABLE operacional.vm_runtime_ativacao (
     ativado_em timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 REVOKE ALL ON operacional.vm_runtime_ativacao FROM PUBLIC, sentinel_reader, sentinel_api;
-GRANT SELECT ON operacional.vm_runtime_ativacao TO sentinel_collector;
+GRANT SELECT, INSERT ON operacional.vm_runtime_ativacao TO sentinel_collector;
 -- No activation row: only a reviewed atomic migration may authorize the backend.
 COMMIT;

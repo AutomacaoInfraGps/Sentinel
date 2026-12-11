@@ -98,9 +98,10 @@ apresentada como criptografia real. PostgreSQL/privilegios e DPAPI reais ainda
 precisam de ensaio controlado. Nao foi simulado como comprovado um teste SQL real
 de concorrencia entre processos.
 
-Faltam preparar a carga atomica revisada com credenciais protegidas, auditoria
-de runtime/conta e roteiro de corte/recuperacao. O JSON de VMs ainda e a fonte
-ativa no Rigel. Nenhuma migracao deve ser aplicada por causa desta entrega.
+A carga atomica e sua auditoria foram preparadas em migrate_vm_runtime.py.
+Faltam os ensaios reais de runtime/conta e a execucao aprovada do roteiro de
+corte/recuperacao. O JSON de VMs ainda e a fonte ativa no Rigel. Nenhuma migracao
+deve ser aplicada por causa desta entrega.
 
 ## Adaptadores preparados, nao ativados
 
@@ -113,9 +114,9 @@ agora. A conta Windows e o contexto Rigel/producao continuam obrigatorios.
 
 037 propoe vm_runtime_ativacao, inicialmente VAZIA. Cada transacao de runtime
 SQL exige seu marcador. Criar tabelas vazias e mudar uma flag NAO habilita uma
-lista vazia como cadastro valido. Collector recebe apenas SELECT no marcador;
-o futuro roteiro de carga/ativacao precisara de autorizacao especifica para
-grava-lo apos validar a carga. Nenhum adaptador cria esse marcador.
+lista vazia como cadastro valido. A proposta 037 agora concede SELECT e INSERT
+no marcador ao collector para a carga inicial atomica, sem UPDATE ou DELETE.
+O importador grava o marcador por ultimo; nenhum adaptador de runtime o cria.
 
 - Web: listagens/cadastro/exclusao/declaracoes usam repositorio. Erro SQL/config
   retorna success false e HTTP 503; conflito retorna 409, dados invalidos 400 e
@@ -152,3 +153,72 @@ modelado, PowerShell simulado e acesso ao arquivo legado proibido. Exercitam
 falha de commit sem replay, configuracao incompleta, HTTP de erro, revisao
 obsoleta, troca de IP/exclusao durante verificacao e ausencia de senha em
 scripts/argv. Nao equivalem a ensaio em producao.
+
+## Importador e auditoria preparados
+
+`scripts/database/migrate_vm_runtime.py` nao escreve configuracao, copia JSON,
+gera recibos em disco, altera 018 ou executa coleta. Sem flags, simula a partir
+do cadastro local, sem banco e sem DPAPI. Pode receber --source para uma copia
+congelada e restrita. A carga permanece limitada ao vinculo RJ ja revisado;
+campos desconhecidos, JSON com chaves duplicadas, IDs/IPs repetidos e credenciais
+parciais sao recusados. Nao funde VMs com servidores nem descarta silenciosamente
+campos tecnicos. Datas sem fuso, nulos, ausencias, IDs e senha sao preservados;
+declaracoes recebem origem legado_json, nao comprovacao de medicao.
+
+O digest mostrado confirma somente cadastro, declaracoes e presenca de acesso.
+NAO inclui valores de conta/senha, nao e aprovacao de uma senha especifica e nao
+publica um hash da fonte que pudesse servir para testar senhas offline. Um hash
+integral privado em memoria verifica se qualquer byte da origem mudou, inclusive
+somente a senha, durante a operacao. Esse hash nao aparece no relatorio.
+
+--apply exige Rigel/producao, backend ainda legado, --writers-stopped,
+--runtime-account-confirmed e --expected-digest igual a simulacao revisada.
+Recusa listener ativo na porta 5000 e resultado de sondagem inconclusivo.
+Essas confirmacoes NAO substituem parar o monitor/tarefa, CLI e coletor; ausencia
+de listener nao comprova ausencia de todos os escritores. Nao existe trava SQL
+capaz de impedir um processo legado de escrever JSON. Todos devem permanecer
+parados ate finalizar configuracao, retirada da fonte ativa e inicio em SQL.
+
+Antes de conectar, protege e testa o roundtrip de todas as credenciais com DPAPI.
+Uma unica transacao adquire advisory lock do importador e exige as quatro tabelas
+runtime vazias. Insere cadastro, declaracoes e blobs, confere o retorno e decifra
+os blobs para comparar em memoria. Reconfere a origem antes de gravar o marcador
+e antes de sair da transacao. Concorrencia entre importadores e serializada pelo
+advisory lock; isso nao protege contra SQL manual que ignore esse protocolo.
+
+Sucesso so sai depois do commit. Destino parcial/preenchido ou marcador existente
+bloqueiam nova carga: nao ha UPSERT, limpeza, reimportacao nem replay automatico.
+Falha/queda durante commit exige conferencia antes de qualquer nova gravacao.
+A carga so habilita a prontidao SQL; NAO altera o backend ativo da aplicacao.
+
+--check-database faz auditoria SQL somente leitura, inclusive depois da retirada
+do JSON, sem inicializar DPAPI por padrao. --check-database --check-credentials
+tambem decifra cada acesso existente, reportando apenas contagens. Executar essa
+conferencia sob as contas Windows REAIS do web e dos demais executores antes de
+ativar. A flag --runtime-account-confirmed e uma declaracao do operador, nao uma
+verificacao automatica da identidade da tarefa agendada ou garantia de recuperacao
+das chaves. Um teste em outra conta pode ler metadados e falhar no acesso, como
+esperado com DPAPI CurrentUser. A auditoria nao afirma equivalencia com o arquivo
+legado mais recente: confere estado SQL e marcador, sem abrir o arquivo.
+
+## Sequencia de corte ainda nao executada
+
+1. Conferir conta/perfil dos executores, transporte PowerShell real com dados
+   sinteticos e recuperacao DPAPI; criar backup restrito e ensaiar restauracao.
+2. Aplicar 036 e a versao atual de 037, conferindo tabelas runtime vazias e grants.
+   Ambas continuam propostas nao aplicadas; nao repetir DDL em destino existente.
+3. Parar tarefa, monitor e TODOS os escritores de VMs. Congelar a fonte final
+   com ACL restrita e revisar a simulacao/digest. Nao exportar seu conteudo.
+4. Fazer a carga uma vez sob a conta Windows adequada; conferir SQL e acesso
+   sob as contas reais. Falha exige manter escritores parados e investigar.
+5. Selecionar backend SQL com trava permanente, desabilitar o leitor antigo e
+   retirar data/vms.json da area operacional para arquivo de backup restrito.
+   Confirmar que flags e usuarios tecnicos nao admitem retorno silencioso a JSON.
+6. Iniciar web/coletor, aguardar healthcheck e conferir operacoes SQL. Testar
+   indisponibilidade em ambiente controlado, sem derrubar o PostgreSQL produtivo.
+
+Depois de escritas SQL, restaurar o JSON antigo nao e rollback valido: perderia
+alteracoes. Recuperacao usa backup/estado SQL atual e chaves DPAPI da conta;
+arquivos legados restritos sao backup de migracao, nunca fallback operacional.
+Nao retirar os meios de recuperacao antes do ensaio. Nenhuma dessas etapas foi
+executada pelos testes locais, que usam SQL modelado e protetor em memoria.
