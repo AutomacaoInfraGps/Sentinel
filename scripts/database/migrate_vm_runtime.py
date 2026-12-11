@@ -116,7 +116,7 @@ def initialize(repo, snapshot, verify_source):
                                (vm_id, repository._json(item.declarations), 'legado_json', catalog['ip']))
             if blob is not None:
                 cursor.execute('INSERT INTO operacional.vm_runtime_acesso (vm_id,mecanismo,credencial) VALUES (%s,%s,%s)',
-                               (vm_id, 'windows-dpapi-current-user-v1', blob))
+                               (vm_id, repo._mechanism(), blob))
             stored = repo._read(cursor, vm_id)
             if (stored.catalog != catalog or stored.revision != 1 or stored.declarations != item.declarations
                     or stored.credential_available != (blob is not None)):

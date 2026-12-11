@@ -190,9 +190,12 @@ class VMRepository:
 
     def _codec(self):
         if self._protector is None:
-            from core.secret_store import DpapiCurrentUserProtector
-            self._protector = DpapiCurrentUserProtector()
+            from services.vm_key import runtime_protector
+            self._protector = runtime_protector()
         return self._protector
+
+    def _mechanism(self):
+        return getattr(self._codec(), 'mechanism', 'windows-dpapi-current-user-v1')
 
     @contextmanager
     def _cursor(self, *, write=False):
@@ -275,7 +278,7 @@ class VMRepository:
                            (record['id'], record['ip'], regional_code, _json(record)))
             if protected is not None:
                 cursor.execute('INSERT INTO operacional.vm_runtime_acesso (vm_id,mecanismo,credencial) VALUES (%s,%s,%s)',
-                               (record['id'], 'windows-dpapi-current-user-v1', protected))
+                               (record['id'], self._mechanism(), protected))
             result = self._read(cursor, record['id'])
         return result
 
@@ -318,7 +321,7 @@ class VMRepository:
             self._revision(old, expected_revision)
             cursor.execute('INSERT INTO operacional.vm_runtime_acesso (vm_id,mecanismo,credencial) VALUES (%s,%s,%s) '
                            'ON CONFLICT(vm_id) DO UPDATE SET mecanismo=EXCLUDED.mecanismo,credencial=EXCLUDED.credencial,'
-                           'atualizado_em=CURRENT_TIMESTAMP', (vm_id, 'windows-dpapi-current-user-v1', protected))
+                           'atualizado_em=CURRENT_TIMESTAMP', (vm_id, self._mechanism(), protected))
             cursor.execute('UPDATE operacional.vm_runtime_cadastro SET revisao=revisao+1,atualizado_em=CURRENT_TIMESTAMP WHERE id=%s', (vm_id,))
             result = self._read(cursor, vm_id)
         return result
@@ -343,7 +346,7 @@ class VMRepository:
 
     def _unseal(self, vm_id, row):
         try:
-            if row is None or row[0] != 'windows-dpapi-current-user-v1':
+            if row is None or row[0] != self._mechanism():
                 raise ValueError()
             value = json.loads(self._codec().unprotect(bytes(row[1])))
             if (not isinstance(value, dict) or set(value) != {'version', 'vm_id', 'username', 'password'}

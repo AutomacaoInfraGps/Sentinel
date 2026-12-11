@@ -1,5 +1,10 @@
 # Repositorio SQL de VMs preparado
 
+Atualizacao de recuperacao: 036/037 foram aplicadas no Rigel com destino vazio.
+A protecao padrao agora exige chave recuperavel e a proposta 038, ainda nao
+aplicada. Ver [recuperacao de VMs](SENTINEL_POSTGRESQL_VMS_RECUPERACAO.md).
+Nao repetir 036/037 nem carregar VMs antes de preparar e testar a chave.
+
 ## Escopo desta entrega
 
 `services/vm_repository.py` implementa o contrato comum para listagem, consulta,
@@ -8,9 +13,9 @@ Os consumidores web, CLI, vm_manager e executar_tudo agora possuem adaptadores
 opt-in em services/vm_storage.py. Permanecem DESATIVADOS por padrao. Nao cria
 configuracao, worker, arquivo de VM, recibo com dados ou fallback. Nao altera o sino.
 
-036 e 037 sao propostas de esquema: NAO foram aplicadas no Rigel. Nao executar DDL
-ou retirar data/vms.json nesta etapa. Agrupar a integracao dos consumidores e o
-importador antes da proxima parada evita novos ciclos parciais de deploy.
+036 e 037 ja foram aplicadas e conferidas vazias no Rigel. 038 ainda nao foi
+aplicada. Nao executar DDL ou retirar data/vms.json nesta etapa. Preparar e testar
+a chave antes da proxima parada evita um corte sem recuperacao de acesso.
 
 O modulo so conecta quando uma operacao explicita e chamada. A conexao padrao
 exige Rigel/producao e usa a credencial tecnica existente; testes injetam modelo
@@ -66,22 +71,24 @@ ausencias e valores nulos sao preservados sem inventar um horario de coleta.
 
 ## Credenciais no banco, protecao Windows
 
-O repositorio reutiliza `DpapiCurrentUserProtector`, sem implementar criptografia
-propria. Conta e senha sao protegidas juntas; o envelope inclui versao e ID da VM.
+O repositorio usa Fernet da biblioteca cryptography para proteger conta/senha.
+DpapiCurrentUserProtector protege apenas a copia local da chave independente
+guardada no cofre. O envelope cifrado inclui versao e ID da VM.
 Trocar blobs entre VMs e rejeitado ao decifrar. Listar/consultar cadastro nao le o
 blob nem inicializa DPAPI. Descriptografia e uma chamada explicita separada para
 o futuro adaptador autorizado de conexao. Objetos de registro/acesso omitem dados
 no repr; isso nao torna seguro imprimir seus atributos ou serializar credenciais.
 
-Whitespace de senha e significativo. Nao ha cache de segredos ou persistencia de
+Whitespace de senha e significativo. Nao ha cache persistente de VMs ou copia de
 credenciais em JSON/SQLite. A credencial tecnica de acesso ao PostgreSQL continua
 no cofre criptografado ja existente, sem alteracao por este modulo.
 
 DPAPI CurrentUser depende da conta Windows e suas chaves/perfil. pg_dump SOZINHO
-nao garante recuperar esses segredos em outra maquina/conta. Antes da ativacao:
-ensaiar protect/unprotect sob a conta REAL do web e dos demais executores,
-restauracao do banco e recuperacao das chaves DPAPI; definir troca de conta e
-reprotecao. Sem isso, NAO apagar o cadastro antigo nem anunciar recuperacao plena.
+nao recupera o acesso. A nova recuperacao usa a chave independente e o bundle
+protegido guardados no cofre: permite instalar a mesma chave em outro perfil,
+sem precisar decifrar o DPAPI antigo. Antes de ativar, ensaiar uso sob as contas
+reais, conferencia da chave retirada do cofre e restauracao SQL/acesso.
+Sem isso, NAO apagar o cadastro antigo nem anunciar recuperacao plena.
 Usuario privilegiado executando como a conta da aplicacao pode descriptografar;
 proteger a conta, permissao do processo e backups continua necessario.
 
@@ -206,7 +213,8 @@ legado mais recente: confere estado SQL e marcador, sem abrir o arquivo.
 1. Conferir conta/perfil dos executores, transporte PowerShell real com dados
    sinteticos e recuperacao DPAPI; criar backup restrito e ensaiar restauracao.
 2. Aplicar 036 e a versao atual de 037, conferindo tabelas runtime vazias e grants.
-   Ambas continuam propostas nao aplicadas; nao repetir DDL em destino existente.
+   Ambas ja foram aplicadas e estao vazias; nao repetir DDL. Preparar a chave e
+   aplicar 038 sob controle antes da carga; ver roteiro de recuperacao.
 3. Parar tarefa, monitor e TODOS os escritores de VMs. Congelar a fonte final
    com ACL restrita e revisar a simulacao/digest. Nao exportar seu conteudo.
 4. Fazer a carga uma vez sob a conta Windows adequada; conferir SQL e acesso
