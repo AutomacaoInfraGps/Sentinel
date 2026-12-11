@@ -27,6 +27,12 @@ Usar o Python do ambiente, a partir da raiz da instalacao:
 python -B tools/manual/validate_pr_batch.py
 ```
 
+O comando exporta o commit HEAD com git archive e executa a partir de uma copia
+temporaria do codigo, sem instance, cofres, dados, caches ou configuracao real da
+instalacao. Alteracoes nao commitadas da aplicacao nao fazem parte dessa copia.
+O proprio validador em execucao pode conter a correcao de isolamento ainda nao
+publicada. O hash do codigo validado e informado no inicio.
+
 O comando usa dados sinteticos e diretorios temporarios. Nao inicia o worker
 produtivo, nao consulta AD/equipamentos, nao envia mensagens e nao executa DDL ou
 migracao. Testes nativos Windows exercitam apenas processos/arquivos sinteticos.
