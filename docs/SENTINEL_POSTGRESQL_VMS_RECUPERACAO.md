@@ -27,8 +27,11 @@ verifica formato, nao pode comprovar entropia nem que o cofre foi guardado.
 
 Guardar no cofre uma entrada exclusiva para a chave de VMs. NAO colocar a chave
 em SQL, JSON em claro, variavel de ambiente, argumento, chat ou log. O utilitario
-so recebe a chave em prompt oculto, duas vezes, e recusa entrada redirecionada ou
-fallback de getpass que pudesse exibi-la. Nao gera nem imprime a chave.
+so recebe a chave em prompt protegido e recusa entrada redirecionada ou fallback
+que pudesse exibi-la. No Windows mostra um asterisco por caractere, com Backspace
+e colagem explicita por Ctrl+V. So consulta a area de transferencia quando Ctrl+V
+e pressionado; o conteudo fica em memoria, nunca em argumentos/log. Valida o
+formato antes de pedir confirmacao. Nao gera nem imprime a chave.
 
 No Rigel, instance/vm-key/key.json contem SOMENTE a copia DPAPI-protegida da chave
 e um token sintetico de conferencia Fernet. Nao contem registros/credenciais de
@@ -56,6 +59,10 @@ Nao enviar captura de tela do prompt ou conteudo do cofre.
   bundle por criacao exclusiva, sem overwrite. Nao acessa SQL nem muda backend.
 - manage_vm_key.py --status: testa a copia protegida no perfil atual. Nao pede ou
   exibe chave, nao consulta VM ou banco.
+- manage_vm_key.py --validate-input: testa apenas entrada e confirmacao, sem
+  arquivo, DPAPI ou SQL. Nao instala a chave. Formato invalido e confirmacao
+  divergente possuem codigos distintos; demais falhas indicam a etapa sem incluir
+  valores digitados ou mensagens do driver/SO. Nao apagar artefatos para repetir.
 - manage_vm_key.py --check-recovery: pede a chave retirada do cofre e confere o
   token portatil do bundle, SEM usar DPAPI e SEM gravar. Aceita --bundle com uma
   copia de backup; nao equivale ainda a restaurar um servidor inteiro.

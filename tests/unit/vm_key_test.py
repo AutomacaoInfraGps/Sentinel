@@ -186,8 +186,64 @@ class VMKeyTest(unittest.TestCase):
         with patch('sys.stdin.isatty', return_value=False), self.assertRaises(vm_key.VMKeyError):
             cli.read_key()
         with patch('sys.stdin.isatty', return_value=True), patch('sys.stderr.isatty', return_value=True), \
-                patch.object(cli.getpass, 'getpass', side_effect=[self.key, 'wrong']), self.assertRaises(vm_key.VMKeyError):
+                patch.object(cli, '_prompt', side_effect=[self.key, 'wrong']), self.assertRaises(vm_key.VMKeyError):
             cli.read_key()
+
+    def test_masked_typing_and_paste_never_echo_key(self):
+        for events, paste in ((list(self.key + '\r'), lambda: ''), (['\x16', '\r'], lambda: self.key)):
+            output = io.StringIO()
+            sequence = iter(events)
+            value = cli.masked_input('Prompt: ', lambda: next(sequence), paste, output.write)
+            self.assertEqual(value, self.key)
+            self.assertEqual(output.getvalue(), 'Prompt: ' + '*' * 64 + '\n')
+            self.assertNotIn(self.key, output.getvalue())
+
+    def test_masked_backspace_and_extended_keys(self):
+        sequence = iter(['x', '\b', '\x00', 'K', 'a', '\r'])
+        output = io.StringIO()
+        value = cli.masked_input('', lambda: next(sequence), lambda: '', output.write)
+        self.assertEqual(value, 'a')
+        self.assertEqual(output.getvalue(), '*\b \b*\n')
+
+    def test_masked_cancel_and_oversized_paste_have_safe_errors(self):
+        for events, paste in ((['\x03'], lambda: ''), (['\x16'], lambda: self.key * 3)):
+            sequence = iter(events)
+            with self.assertRaises(cli.SetupError) as caught:
+                cli.masked_input('', lambda: next(sequence), paste, lambda text: None)
+            self.assertNotIn(self.key, str(caught.exception))
+
+    def test_invalid_format_reports_reason_before_second_prompt(self):
+        with patch('sys.stdin.isatty', return_value=True), patch('sys.stderr.isatty', return_value=True), \
+                patch.object(cli, '_prompt', return_value='ordinary_PASSWORD') as prompt:
+            with self.assertRaises(cli.SetupError) as caught:
+                cli.read_key()
+        self.assertEqual(caught.exception.code, 'formato_invalido')
+        self.assertNotIn('ordinary_PASSWORD', str(caught.exception))
+        prompt.assert_called_once()
+
+    def test_valid_input_only_mode_never_reads_or_writes_files_or_uses_dpapi(self):
+        with patch.object(cli, 'read_key', return_value=self.key), \
+                patch.object(vm_key, 'read_bundle', side_effect=AssertionError('File forbidden')), \
+                patch.object(cli, 'install', side_effect=AssertionError('Write forbidden')), \
+                patch('core.secret_store.DpapiCurrentUserProtector', side_effect=AssertionError('DPAPI forbidden')), \
+                patch('sys.stdout', new_callable=io.StringIO) as stream:
+            self.assertEqual(cli.main(['--validate-input']), 0)
+        self.assertEqual(json.loads(stream.getvalue())['modo'], 'formato_e_confirmacao_validos')
+
+    def test_cli_reports_specific_input_reason_without_secret_or_raw_exception(self):
+        with patch.object(cli, 'read_key', side_effect=cli.SetupError('confirmacao_divergente')), \
+                patch('sys.stdout', new_callable=io.StringIO) as stream:
+            self.assertEqual(cli.main(['--validate-input']), 1)
+        report = json.loads(stream.getvalue())
+        self.assertEqual(report['codigo'], 'confirmacao_divergente')
+        self.assertEqual(report['etapa'], 'entrada_chave')
+
+    def test_unexpected_error_is_sanitized_but_retains_stage(self):
+        with patch.object(cli, 'read_key', side_effect=RuntimeError('PRIVATE_exception')), \
+                patch('sys.stdout', new_callable=io.StringIO) as stream:
+            self.assertEqual(cli.main(['--validate-input']), 1)
+        self.assertNotIn('PRIVATE', stream.getvalue())
+        self.assertEqual(json.loads(stream.getvalue())['etapa'], 'entrada_chave')
 
     def test_schema_change_requires_empty_tables_and_does_not_expand_grants(self):
         sql = (cli.ROOT / 'scripts/database/sql/038_vm_recoverable_access.sql').read_text()
