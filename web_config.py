@@ -9694,7 +9694,7 @@ def listar_vms():
             if "regional" in vm and vm["regional"]:
                 regionais.add(vm["regional"])
         
-        return render_template('vms.html', vms=vms, regionais=sorted(regionais))
+        return render_template('vms.html', vms=[_sanitize_vm(vm) for vm in vms], regionais=sorted(regionais))
     except Exception as e:
         flash(f"Erro ao carregar página de VMs: {str(e)}", "error")
         return render_template('vms.html', vms=[], regionais=[])
@@ -9719,7 +9719,7 @@ def vm_relatorio(vm_id):
             return redirect(url_for('listar_vms'))
         
         vm = _vms_cadastro_leitura_sql([vm], audit_surface='relatorio_vm')[0]
-        return render_template('vm_relatorio_simples.html', vm=vm, vm_id=vm_id)
+        return render_template('vm_relatorio_simples.html', vm=_sanitize_vm(vm), vm_id=vm_id)
     except Exception as e:
         flash(f"Erro ao carregar relatório da VM: {str(e)}", "danger")
         return redirect(url_for('listar_vms'))
@@ -9966,19 +9966,21 @@ def carregar_vms_cadastradas():
 def _sanitize_vm(vm: dict) -> dict:
     """Remove dados sensiveis antes de retornar ao cliente."""
     if not isinstance(vm, dict):
-        if resolved and not resolved.get("fortimanager_inventory_available", True):
-            return {
-                "success": False,
-                "message": "Inventário do FortiManager indisponível",
-                "status": "fortimanager_inventory_unavailable",
-                "resolved": resolved,
-                "interfaces": []
-            }
-
         return {}
-    clean = dict(vm)
-    clean.pop("password", None)
-    return clean
+    private_fields = {
+        'password', 'senha', 'secret', 'client_secret', 'token', 'access_token',
+        'refresh_token', 'credential_ref', 'credentials', 'authorization', 'private_key',
+    }
+
+    def clean(value):
+        if isinstance(value, dict):
+            return {key: clean(item) for key, item in value.items()
+                    if not isinstance(key, str) or key.casefold() not in private_fields}
+        if isinstance(value, list):
+            return [clean(item) for item in value]
+        return value
+
+    return clean(vm)
 
 def _ensure_trusted_host(ip: str):
     """Garante que o IP esteja em TrustedHosts (WinRM)."""
@@ -10528,7 +10530,7 @@ def api_verificar_vm(vm_id):
     try:
         # Verifica a VM usando o novo módulo
         resultado = verificar_vm_completo(vm_id)
-        return jsonify(resultado)
+        return jsonify(_sanitize_vm(resultado))
     except Exception as e:
         return jsonify({"success": False, "message": f"Erro ao verificar VM: {str(e)}"})
 
@@ -10607,7 +10609,7 @@ def api_cadastrar_vm():
             data.get('descricao', '')
         )
         
-        return jsonify(resultado)
+        return jsonify(_sanitize_vm(resultado))
     except Exception as e:
         return jsonify({"success": False, "message": f"Erro ao cadastrar VM: {str(e)}"})
 

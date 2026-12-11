@@ -34,7 +34,7 @@ class VMCatalogViewsReaderTest(unittest.TestCase):
                 patch.object(reader, 'fetch_snapshot') as fetch:
             result = page()
             response = api()
-        self.assertEqual(result, {'vms': [vm()], 'regionais': ['Rio de Janeiro']})
+        self.assertEqual(result, {'vms': [namespace['_sanitize_vm'](vm())], 'regionais': ['Rio de Janeiro']})
         self.assertEqual(response['vms'][0]['status'], 'Unknown')
         self.assertIsNone(response['vms'][0]['last_check'])
         self.assertNotIn('password', response['vms'][0])
@@ -61,7 +61,7 @@ class VMCatalogViewsReaderTest(unittest.TestCase):
         namespace = self.namespace([record])
         function = load_function('vm_relatorio', namespace)
         result = function(record['id'])
-        self.assertEqual(result, {'vm': record, 'vm_id': record['id']})
+        self.assertEqual(result, {'vm': namespace['_sanitize_vm'](record), 'vm_id': record['id']})
         with patch.object(reader, 'project_records') as project:
             self.assertEqual(function('MISSING'), 'listar_vms')
         project.assert_not_called()
