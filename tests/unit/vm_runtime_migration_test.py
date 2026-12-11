@@ -110,6 +110,88 @@ class VMRuntimeMigrationTest(unittest.TestCase):
             migration.initialize(self.repo, snapshot, self.verify)
         self.factory.assert_not_called()
 
+    def rollback_database(self):
+        before = deepcopy((self.db.rows, self.db.declarations, self.db.access, self.db.marker, self.db.activation))
+        def restore():
+            self.db.rows, self.db.declarations, self.db.access, self.db.marker, self.db.activation = deepcopy(before)
+        self.db.autocommit = False
+        self.db.rollback = MagicMock(side_effect=restore)
+        self.db.close = MagicMock()
+        self.db.commit = MagicMock(side_effect=AssertionError('Commit forbidden'))
+        return migration.build_snapshot(b'[]', allow_empty=True)
+
+    def test_diagnostic_exercises_marker_then_rolls_back_without_entering_connection(self):
+        snapshot = self.rollback_database()
+        with patch.object(Database, '__enter__', side_effect=AssertionError('Committing context forbidden')), \
+                patch.object(VMRepository, '_codec', side_effect=AssertionError('No key required')):
+            report = migration.diagnose_empty(snapshot, self.verify, connection_factory=self.factory)
+        self.assertTrue(report['rollback_confirmado'])
+        self.assertFalse(report['commit_executado'])
+        self.assertIsNone(self.db.marker)
+        self.db.commit.assert_not_called()
+        self.db.rollback.assert_called_once()
+        self.db.close.assert_called_once()
+        mutations = [sql for sql, _ in self.db.queries if sql.startswith(('INSERT', 'UPDATE', 'DELETE'))]
+        self.assertEqual(len(mutations), 1)
+        self.assertTrue(mutations[0].startswith('INSERT INTO operacional.vm_runtime_ativacao'))
+
+    def test_diagnostic_refuses_nonempty_source_before_connecting(self):
+        with self.assertRaises(VMRepositoryError):
+            migration.diagnose_empty(self.snapshot, self.verify, connection_factory=self.factory)
+        self.factory.assert_not_called()
+
+    def test_diagnostic_rejects_autocommit_before_sql_and_closes_connection(self):
+        snapshot = self.rollback_database()
+        self.db.autocommit = True
+        with self.assertRaises(VMRepositoryError):
+            migration.diagnose_empty(snapshot, self.verify, connection_factory=self.factory)
+        self.assertEqual(self.db.queries, [])
+        self.db.close.assert_called_once()
+        self.db.commit.assert_not_called()
+
+    def test_diagnostic_preserves_existing_destination_and_never_repairs_it(self):
+        self.db.marker = (1, self.snapshot.digest)
+        snapshot = self.rollback_database()
+        with self.assertRaises(VMRepositoryError):
+            migration.diagnose_empty(snapshot, self.verify, connection_factory=self.factory)
+        self.assertEqual(self.db.marker, (1, self.snapshot.digest))
+        self.assertFalse(any(sql.startswith(('INSERT', 'UPDATE', 'DELETE')) for sql, _ in self.db.queries))
+        self.db.close.assert_called_once()
+
+    def test_diagnostic_rolls_back_on_source_change_or_sql_error(self):
+        for changed in (False, True):
+            with self.subTest(changed=changed):
+                snapshot = self.rollback_database()
+                self.db.fail_marker = not changed
+                self.verify.side_effect = [None, None, VMRepositoryError('conflito')] if changed else None
+                with self.assertRaises(VMRepositoryError):
+                    migration.diagnose_empty(snapshot, self.verify, connection_factory=self.factory)
+                self.assertIsNone(self.db.marker)
+                self.db.rollback.assert_called_once()
+                self.db.close.assert_called_once()
+
+    def test_diagnostic_cannot_confirm_when_rollback_fails(self):
+        snapshot = self.rollback_database()
+        self.db.rollback.side_effect = OSError('PRIVATE rollback failure')
+        with self.assertRaises(VMRepositoryError):
+            migration.diagnose_empty(snapshot, self.verify, connection_factory=self.factory)
+        self.db.close.assert_called_once()
+        self.db.commit.assert_not_called()
+
+    def test_failure_details_preserve_only_stage_code_and_valid_sqlstate(self):
+        original = PermissionError('PRIVATE user password SQL values')
+        original.sqlstate = '42501'
+        cursor = MagicMock()
+        cursor.execute.side_effect = original
+        try:
+            migration._execute_initialization(cursor, 'gravar_marcador', 'PRIVATE SQL', ('PRIVATE',))
+        except VMRepositoryError as exc:
+            report = migration.failure_details(exc, 'inicializacao_sql')
+        self.assertEqual(report, {'etapa': 'gravar_marcador', 'codigo': 'indisponivel', 'sqlstate': '42501'})
+        self.assertNotIn('PRIVATE', json.dumps(report))
+        original.sqlstate = 'PRIVATE'
+        self.assertIsNone(migration.failure_details(original, 'inicializacao_sql')['sqlstate'])
+
     def test_empty_initialization_only_inserts_marker_without_parent_or_key(self):
         snapshot = migration.build_snapshot(b'[]', allow_empty=True)
         with patch.object(self.repo, '_regional', side_effect=AssertionError('No inferred parent')), \
@@ -314,6 +396,30 @@ class VMRuntimeMigrationTest(unittest.TestCase):
                 self.assertEqual(code, 1)
                 self.assertNotIn('PRIVATE', json.dumps(report))
         self.factory.assert_not_called()
+
+    def test_cli_diagnostic_uses_rollback_without_stopping_web_or_changing_flags(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / 'synthetic.json'
+            path.write_bytes(b'[]')
+            with patch.object(migration, 'diagnose_empty', return_value={
+                    'rollback_confirmado': True, 'commit_executado': False}) as diagnostic:
+                code, report, stopped = self.run_cli(['--source', str(path), '--diagnose-empty'])
+        self.assertEqual(code, 0)
+        self.assertEqual(report['modo'], 'ensaio_sql_vazio_revertido')
+        self.assertFalse(report['configuracao_alterada'])
+        self.assertTrue(report['rollback_confirmado'])
+        diagnostic.assert_called_once()
+        stopped.assert_not_called()
+        self.factory.assert_not_called()
+
+    def test_cli_error_before_sql_does_not_claim_uncertain_commit(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / 'synthetic.json'
+            path.write_bytes(b'[]')
+            code, report, _ = self.run_cli(['--source', str(path), '--initialize-empty', '--apply'])
+        self.assertEqual(code, 1)
+        self.assertEqual(report['etapa'], 'validacao_confirmacoes')
+        self.assertFalse(report['resultado_de_commit_incerto_possivel'])
 
     def test_cli_empty_simulation_and_apply_require_explicit_empty_source(self):
         with tempfile.TemporaryDirectory() as root:

@@ -39,6 +39,33 @@ SQL e reconhece o backend exclusivo, inclusive com zero VMs. Falha SQL ou
 telemetria vencida nao e apresentada como prontidao. As contagens nao comprovam
 CRUD no navegador, conectividade ou monitoramento de hipervisores.
 
+### Diagnostico sem nova parada
+
+Em 11/12 o operador confirmou cadastro legado vazio, as quatro tabelas runtime
+vazias, permissao de INSERT no marcador e EXECUTE no advisory lock. A tentativa
+anterior nao foi confirmada; o web foi religado com HTTP 200. Esses fatos nao
+identificam a causa da falha e nao justificam alterar chaves ou ampliar grants.
+
+`migrate_vm_runtime.py --diagnose-empty` testa o caminho SQL da inicializacao
+vazia em transacao obrigatoriamente revertida. NAO e somente leitura: tenta
+inserir o marcador privado, mas nao chama commit nem seleciona backend. Exige
+Rigel/producao, backend ainda legado, fonte valida sem registros e destino
+inteiramente vazio; recusa autocommit. Nao cria VMs, acessa credenciais ou altera
+flags. Mantem os mesmos locks, limites de tempo e conferencias de origem.
+Este modo nao exige parar o web porque nenhuma alteracao SQL pode ser confirmada
+e o runtime ainda nao usa essas tabelas. Nao substitui os requisitos da ativacao.
+
+A conexao e aberta fora de um contexto que confirme commit; rollback e close
+executam tanto no sucesso quanto na falha. Falha de rollback ou close impede
+relatorio de sucesso. Destino previamente preenchido e recusado sem limpeza.
+Os testes locais usam modelo transacional, nao provam execucao no PostgreSQL real.
+
+Erros agora mostram somente etapa fixa, codigo da aplicacao e SQLSTATE validado,
+inclusive quando o erro SQL original foi encapsulado. Mensagens livres, comandos,
+parametros e valores do driver continuam omitidos. Falha antes da inicializacao
+SQL nao e mais rotulada como possivel commit. Falha de carga real continua
+exigindo conferencia antes de repetir, independentemente do ensaio com rollback.
+
 ## Escopo desta entrega
 
 `services/vm_repository.py` implementa o contrato comum para listagem, consulta,

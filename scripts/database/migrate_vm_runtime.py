@@ -1,6 +1,7 @@
 """Prepare the reviewed VM cutover. Default: local simulation, no SQL or writes."""
 
 import argparse
+from contextlib import contextmanager
 from dataclasses import dataclass
 import errno
 import hashlib
@@ -8,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import socket
+import re
 import sys
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -21,6 +23,35 @@ from services import vm_storage
 SOURCE_PATH = ROOT / 'data/vms.json'
 LOCK = (0x564D5254, 37)
 TABLES = ('vm_runtime_ativacao', 'vm_runtime_cadastro', 'vm_runtime_declaracoes', 'vm_runtime_acesso')
+FAILURE_STAGES = frozenset({'validacao_contexto', 'configuracao_backend', 'leitura_origem',
+    'validacao_confirmacoes', 'verificacao_web_parada', 'inicializacao_sql', 'conferencia_sql',
+    'ensaio_rollback', 'bloqueio_importacao', 'contagens_destino', 'gravar_marcador', 'conferir_marcador'})
+
+
+def failure_details(exc, stage):
+    result = {'etapa': stage, 'codigo': exc.code if isinstance(exc, repository.VMRepositoryError)
+              else 'indisponivel', 'sqlstate': None}
+    visited = set()
+    while exc is not None and id(exc) not in visited and len(visited) < 16:
+        visited.add(id(exc))
+        nested_stage = getattr(exc, 'initialization_stage', None)
+        if isinstance(nested_stage, str) and nested_stage in FAILURE_STAGES:
+            result['etapa'] = nested_stage
+        state = getattr(exc, 'sqlstate', None)
+        if isinstance(state, str) and re.fullmatch('[0-9A-Z]{5}', state):
+            result['sqlstate'] = state
+        exc = exc.__cause__ or exc.__context__
+    return result
+
+
+def _execute_initialization(cursor, stage, sql, params=None):
+    try:
+        return cursor.execute(sql, params)
+    except Exception as exc:
+        error = repository.VMRepositoryError('conflito' if getattr(exc, 'sqlstate', None) == '23505'
+                                             else 'indisponivel')
+        error.initialization_stage = stage
+        raise error from exc
 
 
 @dataclass(frozen=True, repr=False)
@@ -99,11 +130,11 @@ def initialize(repo, snapshot, verify_source, *, allow_empty=False):
                  for item in snapshot.records]
     verify_source()
     with repo._cursor(write=True) as cursor:
-        cursor.execute('SELECT pg_try_advisory_xact_lock(%s,%s)', LOCK)
+        _execute_initialization(cursor, 'bloqueio_importacao', 'SELECT pg_try_advisory_xact_lock(%s,%s)', LOCK)
         if cursor.fetchone() != (True,):
             raise repository.VMRepositoryError('conflito')
         for table in TABLES:
-            cursor.execute('SELECT count(*) FROM operacional.' + table)
+            _execute_initialization(cursor, 'contagens_destino', 'SELECT count(*) FROM operacional.' + table)
             if cursor.fetchone() != (0,):
                 raise repository.VMRepositoryError('conflito')
         if snapshot.records:
@@ -128,12 +159,39 @@ def initialize(repo, snapshot, verify_source, *, allow_empty=False):
                 if repo._unseal(vm_id, cursor.fetchone()) != item.credentials:
                     raise repository.VMRepositoryError('credencial_indisponivel')
         verify_source()
-        cursor.execute('INSERT INTO operacional.vm_runtime_ativacao (id,version,digest_inicial) VALUES (1,1,%s)', (snapshot.digest,))
-        cursor.execute('SELECT version,digest_inicial FROM operacional.vm_runtime_ativacao WHERE id=1')
+        _execute_initialization(cursor, 'gravar_marcador',
+                                'INSERT INTO operacional.vm_runtime_ativacao (id,version,digest_inicial) VALUES (1,1,%s)',
+                                (snapshot.digest,))
+        _execute_initialization(cursor, 'conferir_marcador',
+                                'SELECT version,digest_inicial FROM operacional.vm_runtime_ativacao WHERE id=1')
         if cursor.fetchone() != (1, snapshot.digest):
             raise repository.VMRepositoryError('conflito')
         verify_source()
     return snapshot.summary()
+
+
+def diagnose_empty(snapshot, verify_source, *, connection_factory=None):
+    """Exercise only empty initialization; always roll back, never enter a committing context."""
+    if not isinstance(snapshot, Snapshot) or snapshot.records:
+        raise repository.VMRepositoryError('dados_invalidos')
+    factory = connection_factory or repository._default_connection
+
+    @contextmanager
+    def rollback_connection(*, read_only=False):
+        connection = factory(read_only=read_only)
+        try:
+            if connection.autocommit is not False:
+                raise repository.VMRepositoryError('conflito')
+            yield connection
+        finally:
+            try:
+                connection.rollback()
+            finally:
+                connection.close()
+
+    repo = repository.VMRepository(connection_factory=rollback_connection)
+    initialize(repo, snapshot, verify_source, allow_empty=True)
+    return {**snapshot.summary(), 'rollback_confirmado': True, 'commit_executado': False}
 
 
 def inspect(repo, *, check_credentials=False):
@@ -177,6 +235,8 @@ def main(argv=None):
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--apply', action='store_true')
     mode.add_argument('--check-database', action='store_true')
+    mode.add_argument('--diagnose-empty', action='store_true',
+                      help='Exercise empty SQL initialization with mandatory rollback, without stopping web.')
     parser.add_argument('--check-credentials', action='store_true')
     parser.add_argument('--source', type=Path, default=SOURCE_PATH)
     parser.add_argument('--expected-digest')
@@ -185,26 +245,39 @@ def main(argv=None):
     parser.add_argument('--initialize-empty', action='store_true',
                         help='Confirm an explicitly empty source list; never import records in this mode.')
     args = parser.parse_args(argv)
+    stage = 'validacao_contexto'
     try:
         if (args.check_credentials and not args.check_database) or (args.initialize_empty and args.check_database):
             raise repository.VMRepositoryError('dados_invalidos')
-        if (args.apply or args.check_database) and not allowed_runtime():
+        if args.diagnose_empty and (args.initialize_empty or args.check_credentials):
+            raise repository.VMRepositoryError('dados_invalidos')
+        if (args.apply or args.check_database or args.diagnose_empty) and not allowed_runtime():
             raise repository.VMRepositoryError()
         if args.check_database:
+            stage = 'conferencia_sql'
             report = {'modo': 'conferencia_sql_somente_leitura', 'postgresql_acessado': True,
                       **inspect(repository.VMRepository(), check_credentials=args.check_credentials)}
         else:
+            stage = 'configuracao_backend'
             if vm_storage.enabled():
                 raise repository.VMRepositoryError('conflito')
-            snapshot = build_snapshot(args.source.read_bytes(), allow_empty=args.initialize_empty)
-            if args.initialize_empty and snapshot.records:
+            stage = 'leitura_origem'
+            snapshot = build_snapshot(args.source.read_bytes(), allow_empty=args.initialize_empty or args.diagnose_empty)
+            if (args.initialize_empty or args.diagnose_empty) and snapshot.records:
                 raise repository.VMRepositoryError('dados_invalidos')
             report = {'modo': 'simulacao_sem_banco', 'postgresql_acessado': False, **snapshot.summary()}
+            if args.diagnose_empty:
+                stage = 'ensaio_rollback'
+                report.update(diagnose_empty(snapshot, lambda: verify_current(args.source, snapshot)))
+                report.update(modo='ensaio_sql_vazio_revertido', postgresql_acessado=True)
             if args.apply:
+                stage = 'validacao_confirmacoes'
                 if (not args.writers_stopped or not args.runtime_account_confirmed
                         or args.expected_digest != snapshot.digest):
                     raise repository.VMRepositoryError('conflito')
+                stage = 'verificacao_web_parada'
                 require_stopped_web()
+                stage = 'inicializacao_sql'
                 initialize(repository.VMRepository(), snapshot, lambda: verify_current(args.source, snapshot),
                            allow_empty=args.initialize_empty)
                 report.update(modo='inicializacao_sql_vazia_confirmada' if args.initialize_empty else
@@ -214,10 +287,11 @@ def main(argv=None):
                           'equipamentos_consultados': False, 'coletor_executado': False,
                           'declaracoes_nao_comprovam_medicao_real': True}, indent=2))
         return 0
-    except Exception:
+    except Exception as exc:
         print(json.dumps({'modo': 'operacao_nao_confirmada',
                           'erro': 'Confira contexto, privilegios, conta Windows, origem e estado SQL. Nao repetir carga sem conferencia.',
-                          'resultado_de_commit_incerto_possivel': True}))
+                          **failure_details(exc, stage),
+                          'resultado_de_commit_incerto_possivel': stage == 'inicializacao_sql'}))
         return 1
 
 
