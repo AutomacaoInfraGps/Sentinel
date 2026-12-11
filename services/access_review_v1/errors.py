@@ -1,6 +1,6 @@
 """Códigos estáveis para a interface; contexto técnico permanece nos logs."""
 MESSAGES = {
-    'REVIEW_MONTHLY_PRIORITY': 'Novas revisões manuais estão bloqueadas pela janela da revisão mensal (dia 5, a partir das 04h30, Brasília).',
+    'REVIEW_MONTHLY_PRIORITY': 'Novas revisões manuais estão bloqueadas pela janela da revisão mensal (dia 1, a partir das 04h30, Brasília).',
     'MONTHLY_PRIORITY_STOP': 'A revisão manual foi interrompida para liberar o executor antes da revisão mensal.',
     'REVIEW_MAINTENANCE_BUSY': 'A manutenção dos arquivos está em andamento. Tente solicitar a revisão novamente em instantes.',
     'RETENTION_CLEANUP_FAILED': 'Não foi possível remover todos os arquivos vencidos. Os registros pendentes serão preservados para nova tentativa.',

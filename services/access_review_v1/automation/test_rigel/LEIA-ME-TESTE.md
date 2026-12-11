@@ -24,13 +24,13 @@ entrada **ExecutionId**. Na ação Executar aplicativo, acrescentar `-Origem "%O
 
 O cloud HTTP atual passa **Origem = Manual** e mantém o ExecutionId recebido.
 A origem não deve vir do JSON da URL. Criar um cloud de recorrência mensal:
-dia 5, 06h, fuso Brasília; **Compor** com `guid()` uma vez; chamar o mesmo desktop
+dia 1, 06h, fuso Brasília; **Compor** com `guid()` uma vez; chamar o mesmo desktop
 não assistido com **Origem = Mensal** e **ExecutionId = saída do Compor**.
 A mensal reserva a execução localmente, usa autoria Sentinel e não lê a URL SAS.
 Se houver revisão ativa, retorna ocupado sem iniciar outra coleta.
 Não alterar a conexão técnica nem cadastrar a URL no código do fluxo.
 
-Manuais ficam bloqueadas a partir das 04h30 do dia 5. A mensal ativa mantém
+Manuais ficam bloqueadas a partir das 04h30 do dia 1. A mensal ativa mantém
 o bloqueio; se não iniciar até 06h30, novas manuais são liberadas. A API e o banco
 aplicam a regra independentemente da página estar aberta. O watchdog limita
 manuais anteriores para deixar margem de encerramento antes das 06h.
