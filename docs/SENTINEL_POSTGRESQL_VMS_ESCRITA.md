@@ -83,3 +83,8 @@ depois da migracao integral dos consumidores e das credenciais.
 
 Nao ha migracao SQL exclusiva de VMs nem nova carga para executar nesta entrega.
 Testes usam AST, respostas Flask isoladas e dados sinteticos, sem consultar VMs.
+
+A base de repositorio comum esta descrita em
+`SENTINEL_POSTGRESQL_VMS_REPOSITORIO.md`: CRUD transacional, declaracoes separadas
+e blob de credenciais protegido por DPAPI no proprio banco. Ainda sem hooks ou
+ativacao; 036 nao foi aplicada. Agrupar consumidores/importador antes do deploy.
