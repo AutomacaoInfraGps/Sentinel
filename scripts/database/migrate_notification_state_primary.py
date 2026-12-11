@@ -53,18 +53,7 @@ def initialize(connection, snapshot):
 
 
 def inspect(connection):
-    with connection.cursor() as cursor:
-        cursor.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY')
-        cursor.execute("SET LOCAL statement_timeout='5s'")
-        shadow._identity(cursor)
-        primary._require_activation(cursor)
-        cursor.execute('SELECT usuario,estado FROM operacional.estado_sino_usuarios')
-        states = cursor.fetchall()
-        for username, state in states:
-            primary._validate(username, state)
-    return {'usuarios': len(states),
-            'marcas_vistas': sum(len(state.get('seen_ids', [])) for _, state in states),
-            'marcas_dispensadas': sum(len(state.get('dismissed_ids', [])) for _, state in states)}
+    return primary.inspect_database(connection)
 
 
 def main(argv=None):

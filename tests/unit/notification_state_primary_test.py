@@ -78,6 +78,8 @@ class NotificationStatePrimaryTest(unittest.TestCase):
         self.database = Database()
         for p in (patch.object(primary, 'CONFIG_PATH', self.root / 'storage.json'),
                   patch.object(primary, 'REQUIRED_PATH', self.root / 'sql-only.json'),
+                  patch.object(primary, '_operations', {name: {'confirmadas': 0, 'falhas': 0,
+                               'ultima_confirmacao_em_utc': None} for name in ('leitura', 'vista', 'dispensa')}),
                   patch.dict(os.environ, {'COMPUTERNAME': 'RIGEL', 'SENTINEL_RUNTIME_MODE': 'production'}),
                   patch('services.operational_postgres.connect_collector', return_value=self.database)):
             p.start()
@@ -148,6 +150,26 @@ class NotificationStatePrimaryTest(unittest.TestCase):
             primary.record('NewUser', 'seen', ['PRIVATE'])
         self.assertEqual(self.database.states, before)
         self.assertNotIn('PRIVATE', str(caught.exception))
+        self.assertEqual(primary.read_audit_snapshot()['operacoes_sql']['vista']['confirmadas'], 0)
+        self.assertEqual(primary.read_audit_snapshot()['operacoes_sql']['vista']['falhas'], 1)
+
+    def test_audit_counts_backend_operations_only_after_commit_without_private_values(self):
+        self.activate()
+        primary.user_state('PRIVATE_USER')
+        primary.record('PRIVATE_USER', 'seen', ['PRIVATE_EVENT'])
+        primary.record('private_user', 'dismiss', ['PRIVATE_EVENT'])
+        report = primary.read_audit_snapshot()
+        self.assertNotIn('PRIVATE', json.dumps(report))
+        for name in ('leitura', 'vista', 'dispensa'):
+            self.assertEqual(report['operacoes_sql'][name]['confirmadas'], 1)
+        report['operacoes_sql']['vista']['confirmadas'] = 900
+        self.assertEqual(primary.read_audit_snapshot()['operacoes_sql']['vista']['confirmadas'], 1)
+
+    def test_health_validation_is_read_only_and_does_not_count_user_operation(self):
+        self.activate()
+        self.assertEqual(primary.check_database()['usuarios'], 2)
+        self.assertTrue(all(entry['confirmadas'] == 0 for entry in primary.read_audit_snapshot()['operacoes_sql'].values()))
+        self.assertFalse(any(query.startswith(('INSERT', 'UPDATE')) for query in self.database.queries))
 
     def test_uninitialized_sql_and_database_outage_do_not_fallback(self):
         self.activate()

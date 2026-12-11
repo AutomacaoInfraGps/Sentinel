@@ -1,7 +1,9 @@
 # Auditoria consolidada dos leitores
 
 O comando `scripts/database/audit_readers.py` verifica as configuracoes e os
-arquivos de telemetria dos 17 leitores opcionais preparados ate dezembro de 2026.
+arquivos de telemetria dos 17 dominios preparados ate dezembro de 2026.
+O dominio do sino pode representar o antigo leitor opcional ou a persistencia
+SQL exclusiva, conforme a configuracao de backend, sem contar ambos.
 Executar no Rigel, no perfil de producao, com o Python do Sentinel:
 
 ```powershell
@@ -34,3 +36,33 @@ telemetria de hipervisores/hardware, transmissoes WLAN e interferencia derivada,
 associacoes nao aprovadas e fontes restritas. VM e certificados ainda nao
 ganham sincronizacao automatica por este comando. Os arquivos de status sao
 lidos sequencialmente, sem captura atomica entre leitores.
+
+## Sino com persistencia SQL exclusiva
+
+No modo `postgresql`, a configuracao desabilitada do antigo leitor e esperada.
+O worker ja instalado verifica periodicamente o backend primario em transacao
+SQL somente leitura e publica `persistencia_sql_preparada` no mesmo arquivo de
+telemetria agregada. Essa verificacao nao le JSON operacional, nao grava marcas
+e nao conta como acao de usuario. O consolidado apenas le esse status: continua
+sem consultar SQL, sem iniciar worker e sem gravar arquivos.
+
+O adaptador exige o novo modo, status recente e ausencia de diagnostico; status
+do espelho antigo nao comprova prontidao do backend primario. Exibe
+`backend: postgresql_exclusivo`, `fallback_local_permitido: false` e contadores
+de operacoes `leitura`, `vista` e `dispensa`, confirmadas e falhas. Os contadores
+sao somente da instancia/processo que publica o status e reiniciam com ela.
+Nao somar processos ou tratar uma queda dos contadores como perda de marcas.
+
+Confirmacoes de escrita sao contadas somente depois de sair do contexto de
+conexao com commit confirmado. Nao contar probe com rollback, healthcheck,
+simulacao ou auditoria como escrita. Uma falha/resultado incerto de commit nao
+incrementa sucesso. `escrita_backend_observada: false` e normal sem novas acoes;
+nao exige clicar no sino apenas para tornar a auditoria verde. Nem mesmo true
+comprova interacao HTTP/navegador: chamadas internas tambem usam esse backend.
+Falhas historicas nao invalidam sozinhas uma verificacao de saude recuperada.
+
+`audit_notification_state_reader.py` seleciona automaticamente o novo backend.
+Sem argumentos, consulta apenas configuracao e status. `--check-database`
+valida o SQL atual sem criar eventos, acessar JSON legado ou alterar contadores
+de acoes. As saidas e o arquivo de status nao incluem usuarios, IDs, mensagens
+ou conteudo de estados; somente indicadores, contagens e horarios agregados.

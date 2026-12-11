@@ -4,12 +4,56 @@ from copy import deepcopy
 from datetime import datetime, timezone
 import json
 from pathlib import Path
+import threading
 
 from scripts.database.import_notification_state_catalog import build_notification_state_catalog
 from services import operational_notification_state as shadow
 
 CONFIG_PATH = Path(__file__).resolve().parents[1] / 'instance/notification-state-storage.json'
 REQUIRED_PATH = CONFIG_PATH.with_name('notification-state-sql-only.json')
+_audit_lock = threading.Lock()
+_started_at = datetime.now(timezone.utc).isoformat()
+_operations = {name: {'confirmadas': 0, 'falhas': 0, 'ultima_confirmacao_em_utc': None}
+               for name in ('leitura', 'vista', 'dispensa')}
+
+
+def _observe(operation, success):
+    with _audit_lock:
+        item = _operations[operation]
+        item['confirmadas' if success else 'falhas'] += 1
+        if success:
+            item['ultima_confirmacao_em_utc'] = datetime.now(timezone.utc).isoformat()
+
+
+def read_audit_snapshot():
+    with _audit_lock:
+        return {'desde_inicio_processo_em_utc': _started_at, 'por_superficie': {},
+                'operacoes_sql': deepcopy(_operations),
+                'contagens_sao_operacoes_backend_nao_requisicoes_http': True}
+
+
+def inspect_database(connection):
+    """Read-only validation, deliberately excluded from user-operation counters."""
+    with connection.cursor() as cursor:
+        cursor.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY')
+        cursor.execute("SET LOCAL statement_timeout='5s'")
+        shadow._identity(cursor)
+        _require_activation(cursor)
+        cursor.execute('SELECT usuario,estado FROM operacional.estado_sino_usuarios')
+        states = cursor.fetchall()
+        for username, state in states:
+            _validate(username, state)
+    return {'usuarios': len(states),
+            'marcas_vistas': sum(len(state.get('seen_ids', [])) for _, state in states),
+            'marcas_dispensadas': sum(len(state.get('dismissed_ids', [])) for _, state in states)}
+
+
+def check_database():
+    if not enabled():
+        raise NotificationStateUnavailable()
+    from services.operational_postgres import connect_collector
+    with connect_collector(read_only=True) as connection:
+        return inspect_database(connection)
 
 
 class NotificationStateUnavailable(RuntimeError):
@@ -103,12 +147,16 @@ def user_state(username):
         _validate(username, {})
         from services.operational_postgres import connect_collector
         with connect_collector(read_only=True) as connection:
-            return _transaction(connection, username)
+            result = _transaction(connection, username)
+        _observe('leitura', True)
+        return result
     except Exception:
+        _observe('leitura', False)
         raise NotificationStateUnavailable() from None
 
 
 def record(username, kind, ids):
+    operation = 'vista' if kind == 'seen' else 'dispensa' if kind == 'dismiss' else None
     try:
         if not enabled():
             raise NotificationStateUnavailable()
@@ -119,6 +167,9 @@ def record(username, kind, ids):
         with connect_collector() as connection:
             result = _transaction(connection, username, kind=kind, ids=ids)
         # Connection context commits before a successful result can leave this function.
+        _observe(operation, True)
         return result
     except Exception:
+        if operation is not None:
+            _observe(operation, False)
         raise NotificationStateUnavailable() from None

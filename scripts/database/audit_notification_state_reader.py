@@ -11,6 +11,34 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from services import notification_state_reader as reader
+from services import notification_state_primary as primary
+
+
+def audit_primary(check_database):
+    from scripts.database.audit_readers import summarize_primary_status
+    report = {'modo': 'auditoria_persistencia_sql_exclusiva_sino', 'backend': 'postgresql_exclusivo',
+              'leitura_postgresql_habilitada': True, 'integracao_telas_ativada': True,
+              'fallback_local_preservado': False, 'escrita_json_preservada': False,
+              'escopo': 'somente_marcas_do_usuario_exato', 'postgresql_acessado': False,
+              'consulta_sql_solicitada': check_database,
+              'coletor_executado': False, 'equipamentos_consultados': False, 'arquivos_modificados': False,
+              'usuarios_ids_mensagens_e_credenciais_exportados': False,
+              'prontidao_nao_comprova_interacao_no_navegador': True}
+    try:
+        status = json.loads(reader.STATUS_PATH.read_text(encoding='utf-8-sig'))
+        report.update(summarize_primary_status(status, now=datetime.now(timezone.utc),
+                                               max_age=reader.SNAPSHOT_TTL_SECONDS))
+    except Exception:
+        report.update(telemetria_disponivel=False, prontidao_confirmada=False)
+    if check_database:
+        try:
+            report.update(primary.check_database(), conteudo_sql_validado=True, postgresql_acessado=True)
+        except Exception:
+            print(json.dumps({**report, 'conteudo_sql_validado': False,
+                              'erro': 'Backend SQL do sino indisponivel; nenhum fallback local permitido.'}))
+            return 1
+    print(json.dumps(report, indent=2, ensure_ascii=True))
+    return 0
 
 
 def _time(value):
@@ -49,6 +77,12 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--check-database', action='store_true')
     args = parser.parse_args(argv)
+    try:
+        if primary.enabled():
+            return audit_primary(args.check_database)
+    except Exception:
+        print(json.dumps({'erro': 'Configuracao do backend do sino invalida; fallback nao permitido.'}))
+        return 1
     active = reader.enabled()
     report = {'modo': 'auditoria_preparacao_leitor_estado_notificacoes_usuario',
               'leitura_postgresql_habilitada': active, 'integracao_telas_ativada': active,

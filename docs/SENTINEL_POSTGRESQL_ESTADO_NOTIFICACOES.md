@@ -227,3 +227,19 @@ Rollback nao pode simplesmente ligar JSON antigo: isso perderia acoes SQL novas.
 Exige parada, exportacao revisada do SQL e reconciliacao explicita. Testes locais
 usam modelos transacionais; privilegios e concorrencia real SQL exigem ensaio
 controlado antes da ativacao em producao.
+
+## Troca confirmada e acompanhamento agregado
+
+Em 11/12/2026, a carga primaria foi confirmada no Rigel: 9 usuarios, 5163 marcas
+vistas e 1198 dispensadas. O probe real de escrita foi revertido por rollback;
+nenhuma marca de teste foi mantida. O web voltou com porta 5000 no PID 6768 e
+healthcheck confirmado, depois da janela inicial sem listener. Isso nao comprova
+uma nova acao de usuario apos a troca nem conclui a migracao dos demais dominios.
+
+A auditoria agora reconhece automaticamente a persistencia exclusiva do sino,
+sem exigir reativar o leitor/espelho aposentados. O worker existente valida SQL
+somente leitura e publica apenas telemetria agregada; nenhum dado de usuario
+volta a ser persistido em arquivo. Os contadores de backend sao em memoria,
+por processo, e so incrementam sucesso de escrita apos confirmacao de commit.
+Nao sao historico de acoes ou trilha de auditoria. Reiniciar o web zera esses
+contadores, nao o estado SQL. Ver detalhes no documento de leitores consolidados.

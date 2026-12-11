@@ -130,14 +130,14 @@ def read_audit_snapshot():
                 'contagens_sao_leituras_nao_usuarios_unicos': True}
 
 
-def _publish_status(mode, diagnostic):
+def _publish_status(mode, diagnostic, observed=None):
     STATUS_PATH.parent.mkdir(parents=True, exist_ok=True)
     descriptor, temporary = tempfile.mkstemp(dir=STATUS_PATH.parent, prefix='.notification-state-read-', suffix='.tmp')
     try:
         with os.fdopen(descriptor, 'w', encoding='utf-8') as stream:
             json.dump({'modo': mode, 'consultado_em_utc': _now().isoformat(),
                        'diagnostico': diagnostic if diagnostic in FAILURE_CODES else None,
-                       'leituras_observadas': read_audit_snapshot()}, stream, allow_nan=False)
+                       'leituras_observadas': read_audit_snapshot() if observed is None else observed}, stream, allow_nan=False)
         os.replace(temporary, STATUS_PATH)
     finally:
         if os.path.exists(temporary):
@@ -146,6 +146,27 @@ def _publish_status(mode, diagnostic):
 
 def refresh(logger=None):
     global _snapshot, _loaded_at
+    from services import notification_state_primary as primary
+    try:
+        sql_only = primary.enabled()
+    except Exception:
+        # A broken cutover configuration must not reactivate the legacy reader.
+        sql_only = True
+    if sql_only:
+        diagnostic = None
+        with _lock:
+            _snapshot, _loaded_at = None, None
+        try:
+            primary.check_database()
+        except Exception:
+            diagnostic = 'falha_na_leitura'
+        try:
+            _publish_status('persistencia_sql_preparada' if diagnostic is None else 'indisponivel',
+                            diagnostic, primary.read_audit_snapshot())
+        except Exception:
+            if logger:
+                logger.warning('Telemetria agregada do backend SQL do sino indisponivel.')
+        return diagnostic is None
     snapshot, diagnostic = None, None
     if enabled():
         try:

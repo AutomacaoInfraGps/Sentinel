@@ -83,6 +83,13 @@ def inspect_reader(domain, module_name, now=None):
     active = None
     try:
         reader = import_module('services.' + module_name)
+        if domain == 'estado_notificacoes_usuario':
+            from services import notification_state_primary as primary
+            if primary.enabled():
+                active = True
+                status = json.loads(reader.STATUS_PATH.read_text(encoding='utf-8-sig'))
+                return summarize_primary_status(status, now=now or datetime.now(timezone.utc),
+                                                max_age=reader.SNAPSHOT_TTL_SECONDS)
         active = reader.enabled()
         if domain == 'conectividade_servidores':
             from services.server_connectivity_read_audit import SURFACES
@@ -97,6 +104,33 @@ def inspect_reader(domain, module_name, now=None):
         return {'habilitado': active if type(active) is bool else None,
                 'telemetria_disponivel': False, 'prontidao_confirmada': False,
                 'situacao': 'telemetria_ausente_ou_invalida'}
+
+
+def summarize_primary_status(status, *, now, max_age):
+    normalized = dict(status)
+    normalized['modo'] = 'leitura_preparada' if status.get('modo') == 'persistencia_sql_preparada' else 'indisponivel'
+    result = summarize_status(normalized, active=True, surfaces=(), max_age=max_age, now=now)
+    operations = status['leituras_observadas']['operacoes_sql']
+    if not isinstance(operations, dict) or set(operations) != {'leitura', 'vista', 'dispensa'}:
+        raise ValueError()
+    safe = {}
+    for name, entry in operations.items():
+        counts = {key: entry[key] for key in ('confirmadas', 'falhas')}
+        if any(type(value) is not int or value < 0 for value in counts.values()):
+            raise ValueError()
+        last = entry['ultima_confirmacao_em_utc']
+        if (last is None) != (counts['confirmadas'] == 0):
+            raise ValueError()
+        if last is not None:
+            stamp = _time(last)
+            if not _time(result['desde_inicio_processo_em_utc']) <= stamp <= now:
+                raise ValueError()
+        safe[name] = {**counts, 'ultima_confirmacao_em_utc': last}
+    return {**result, 'backend': 'postgresql_exclusivo', 'fallback_local_permitido': False,
+            'operacoes_sql': safe,
+            'escrita_backend_observada': any(safe[name]['confirmadas'] > 0 for name in ('vista', 'dispensa')),
+            'contagens_sao_operacoes_backend_nao_requisicoes_http': True,
+            'prontidao_nao_comprova_interacao_no_navegador': True}
 
 
 def audit_readers(now=None):

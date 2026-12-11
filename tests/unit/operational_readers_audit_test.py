@@ -146,9 +146,56 @@ class OperationalReadersAuditTest(unittest.TestCase):
                 reader = audit.import_module('services.' + module_name)
                 with patch.object(reader, 'enabled', return_value=True), \
                         patch.object(Path, 'read_text', return_value=json.dumps(status())), \
+                        patch('services.notification_state_primary.enabled', return_value=False), \
                         patch('services.operational_postgres.connect_collector') as connect:
                     self.assertTrue(audit.inspect_reader(domain, module_name, NOW)['prontidao_confirmada'])
                     connect.assert_not_called()
+
+    def primary_status(self):
+        value = status()
+        value['modo'] = 'persistencia_sql_preparada'
+        value['leituras_observadas']['operacoes_sql'] = {
+            name: {'confirmadas': 0, 'falhas': 0, 'ultima_confirmacao_em_utc': None}
+            for name in ('leitura', 'vista', 'dispensa')}
+        return value
+
+    def test_primary_health_ready_without_fabricating_user_writes(self):
+        result = audit.summarize_primary_status(self.primary_status(), now=NOW, max_age=10)
+        self.assertTrue(result['prontidao_confirmada'])
+        self.assertFalse(result['escrita_backend_observada'])
+        self.assertFalse(result['fallback_local_permitido'])
+
+    def test_primary_health_cannot_use_old_mirror_status_or_stale_status(self):
+        for mode in ('leitura_preparada', 'indisponivel'):
+            value = self.primary_status()
+            value['modo'] = mode
+            self.assertFalse(audit.summarize_primary_status(value, now=NOW, max_age=10)['prontidao_confirmada'])
+        self.assertFalse(audit.summarize_primary_status(self.primary_status(), now=NOW + timedelta(seconds=11), max_age=10)['prontidao_confirmada'])
+
+    def test_primary_operation_whitelist_and_types_block_private_or_invalid_values(self):
+        for change in ({'confirmadas': True}, {'falhas': -1}, {'confirmadas': 1},
+                       {'confirmadas': 1, 'ultima_confirmacao_em_utc': (NOW + timedelta(seconds=1)).isoformat()}):
+            value = self.primary_status()
+            value['leituras_observadas']['operacoes_sql']['vista'].update(change)
+            with self.assertRaises(ValueError):
+                audit.summarize_primary_status(value, now=NOW, max_age=10)
+        value = self.primary_status()
+        value['leituras_observadas']['operacoes_sql']['vista'].update(
+            confirmadas=2, ultima_confirmacao_em_utc=NOW.isoformat(), PRIVATE='PRIVATE_ID')
+        result = audit.summarize_primary_status(value, now=NOW, max_age=10)
+        self.assertTrue(result['escrita_backend_observada'])
+        self.assertNotIn('PRIVATE', json.dumps(result))
+
+    def test_primary_adapter_does_not_connect_or_reactivate_old_reader(self):
+        reader = SimpleNamespace(STATUS_PATH=MagicMock(), SNAPSHOT_TTL_SECONDS=10, enabled=MagicMock())
+        reader.STATUS_PATH.read_text.return_value = json.dumps(self.primary_status())
+        with patch.object(audit, 'import_module', return_value=reader), \
+                patch('services.notification_state_primary.enabled', return_value=True), \
+                patch('services.operational_postgres.connect_collector') as connect:
+            result = audit.inspect_reader('estado_notificacoes_usuario', 'notification_state_reader', NOW)
+        self.assertTrue(result['prontidao_confirmada'])
+        reader.enabled.assert_not_called()
+        connect.assert_not_called()
 
     def test_cli_guard_before_any_reader_import_or_status_access(self):
         for host, mode in (('DEV', 'production'), ('RIGEL', 'hml')):
