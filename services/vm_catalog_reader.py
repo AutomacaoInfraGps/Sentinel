@@ -131,23 +131,64 @@ def read_audit_snapshot():
                 'escopo': 'somente_cadastro_vms_rj_revisado', 'contagens_sao_projecoes_nao_vms_unicas': True}
 
 
-def _publish_status(mode, diagnostic):
+def _write_status(payload):
     STATUS_PATH.parent.mkdir(parents=True, exist_ok=True)
     descriptor, temporary = tempfile.mkstemp(dir=STATUS_PATH.parent, prefix='.vm-catalog-read-', suffix='.tmp')
     try:
         with os.fdopen(descriptor, 'w', encoding='utf-8') as stream:
-            json.dump({'modo': mode, 'consultado_em_utc': _now().isoformat(),
-                       'diagnostico': diagnostic if diagnostic in FAILURE_CODES else None,
-                       'leituras_observadas': read_audit_snapshot()}, stream, allow_nan=False)
+            json.dump(payload, stream, allow_nan=False)
         os.replace(temporary, STATUS_PATH)
     finally:
         if os.path.exists(temporary):
             os.unlink(temporary)
 
 
+def _publish_status(mode, diagnostic):
+    _write_status({'modo': mode, 'consultado_em_utc': _now().isoformat(),
+                   'diagnostico': diagnostic if diagnostic in FAILURE_CODES else None,
+                   'leituras_observadas': read_audit_snapshot()})
+
+
+def _refresh_primary(logger=None):
+    global _snapshot, _loaded_at
+    from scripts.database.migrate_vm_runtime import inspect
+    from services import vm_storage
+    report = None
+    try:
+        report = inspect(vm_storage.repository())
+    except Exception:
+        pass
+    with _lock:
+        _snapshot, _loaded_at = None, None
+    try:
+        _write_status({
+            'modo': 'persistencia_sql_preparada' if report is not None else 'indisponivel',
+            'consultado_em_utc': _now().isoformat(),
+            'diagnostico': None if report is not None else 'falha_na_leitura',
+            'backend': 'postgresql_exclusivo', 'fallback_local_permitido': False,
+            'marcador_sql_presente': report['marcador_sql_presente'] if report is not None else False,
+            'vms_confirmadas': report['vms_confirmadas'] if report is not None else None,
+            'leituras_observadas': {'desde_inicio_processo_em_utc': _started_at,
+                                   'por_superficie': {}, 'operacoes_de_usuario_nao_contabilizadas': True},
+        })
+    except Exception:
+        if logger:
+            logger.warning('Telemetria primaria de VMs indisponivel.')
+    return report is not None
+
+
 def refresh(logger=None):
     global _snapshot, _loaded_at
+    from services import vm_storage
+    try:
+        primary = vm_storage.enabled()
+    except Exception:
+        primary = None
+    if primary is True:
+        return _refresh_primary(logger)
     snapshot, diagnostic = None, None
+    if primary is None:
+        diagnostic = 'falha_na_leitura'
     if enabled():
         try:
             snapshot = fetch_snapshot()

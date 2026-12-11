@@ -147,6 +147,7 @@ class OperationalReadersAuditTest(unittest.TestCase):
                 with patch.object(reader, 'enabled', return_value=True), \
                         patch.object(Path, 'read_text', return_value=json.dumps(status())), \
                         patch('services.notification_state_primary.enabled', return_value=False), \
+                        patch('services.vm_storage.enabled', return_value=False), \
                         patch('services.operational_postgres.connect_collector') as connect:
                     self.assertTrue(audit.inspect_reader(domain, module_name, NOW)['prontidao_confirmada'])
                     connect.assert_not_called()

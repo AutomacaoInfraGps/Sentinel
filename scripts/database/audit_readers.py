@@ -83,6 +83,13 @@ def inspect_reader(domain, module_name, now=None):
     active = None
     try:
         reader = import_module('services.' + module_name)
+        if domain == 'cadastro_vms':
+            from services import vm_storage
+            if vm_storage.enabled():
+                active = True
+                status = json.loads(reader.STATUS_PATH.read_text(encoding='utf-8-sig'))
+                return summarize_vm_primary_status(status, now=now or datetime.now(timezone.utc),
+                                                   max_age=reader.SNAPSHOT_TTL_SECONDS)
         if domain == 'estado_notificacoes_usuario':
             from services import notification_state_primary as primary
             if primary.enabled():
@@ -104,6 +111,22 @@ def inspect_reader(domain, module_name, now=None):
         return {'habilitado': active if type(active) is bool else None,
                 'telemetria_disponivel': False, 'prontidao_confirmada': False,
                 'situacao': 'telemetria_ausente_ou_invalida'}
+
+
+def summarize_vm_primary_status(status, *, now, max_age):
+    if status.get('backend') != 'postgresql_exclusivo' or status.get('fallback_local_permitido') is not False:
+        raise ValueError()
+    count = status.get('vms_confirmadas')
+    prepared = status.get('modo') == 'persistencia_sql_preparada'
+    if prepared and (type(count) is not int or count < 0 or status.get('marcador_sql_presente') is not True):
+        raise ValueError()
+    normalized = dict(status)
+    normalized['modo'] = 'leitura_preparada' if prepared else 'indisponivel'
+    result = summarize_status(normalized, active=True, surfaces=(), max_age=max_age, now=now)
+    return {**result, 'backend': 'postgresql_exclusivo', 'fallback_local_permitido': False,
+            'vms_confirmadas': count if prepared else None,
+            'marcador_sql_presente': status.get('marcador_sql_presente') is True,
+            'prontidao_nao_comprova_crud_pelo_navegador': True}
 
 
 def summarize_primary_status(status, *, now, max_age):

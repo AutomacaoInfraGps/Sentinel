@@ -31,6 +31,14 @@ do repositorio existente; credenciais futuras usam a chave ja preparada.
 Nao executar novamente o antigo bloco com digest de uma VM. Nenhuma carga
 vazia ou ativacao SQL produtiva foi comprovada pelos testes locais.
 
+No modo primario, o worker existente publica uma conferencia SQL somente leitura
+do marcador e das contagens, sem consultar o JSON antigo nem decifrar credenciais.
+`audit_vm_catalog_reader.py --check-database` confere diretamente esse repositorio;
+sem a opcao, le apenas a telemetria. A auditoria consolidada tambem permanece sem
+SQL e reconhece o backend exclusivo, inclusive com zero VMs. Falha SQL ou
+telemetria vencida nao e apresentada como prontidao. As contagens nao comprovam
+CRUD no navegador, conectividade ou monitoramento de hipervisores.
+
 ## Escopo desta entrega
 
 `services/vm_repository.py` implementa o contrato comum para listagem, consulta,
