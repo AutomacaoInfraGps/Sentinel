@@ -2112,9 +2112,13 @@ vms_online = 0
 vms_offline = 0
 relatorio_vms = ""
 try:
-    # Carrega VMs do arquivo de dados
+    from services import vm_storage
+    vms_sql_only = vm_storage.enabled()
+    # The SQL branch does not even stat the retired VM data file.
     vms_file = PROJECT_ROOT / "data" / "vms.json"
-    if vms_file.exists():
+    if vms_sql_only:
+        vms_configuradas = vm_storage.list_native()
+    elif vms_file.exists():
         import json
         with open(vms_file, 'r', encoding='utf-8') as f:
             vms_configuradas = json.load(f)
@@ -2152,11 +2156,12 @@ try:
                 print(f"[EXEC] Gerando relatório detalhado da VM {vm['name']}...")
                 from vm_manager import gerar_relatorio_simples
                 
-                relatorio = gerar_relatorio_simples(
-                    vm['ip'], 
-                    vm.get('username', ''), 
-                    vm.get('password', '')
-                )
+                vm_user, vm_password = (vm_storage.credentials(vm) if vms_sql_only else
+                                        (vm.get('username', ''), vm.get('password', '')))
+                try:
+                    relatorio = gerar_relatorio_simples(vm['ip'], vm_user, vm_password)
+                finally:
+                    del vm_user, vm_password
                 
                 if relatorio.get('success', False):
                     print(f"[OK] Relatório detalhado gerado para VM {vm['name']}")

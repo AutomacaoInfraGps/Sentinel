@@ -9667,6 +9667,9 @@ def admin_logins_debug():
 
 
 def _vms_cadastro_leitura_sql(records, *, audit_surface):
+    from services import vm_storage
+    if vm_storage.enabled():
+        return records
     try:
         from services.vm_catalog_reader import FIELDS, project_records
         safe = [{field: item[field] for field in FIELDS if field in item} for item in records]
@@ -9696,6 +9699,9 @@ def listar_vms():
         
         return render_template('vms.html', vms=[_sanitize_vm(vm) for vm in vms], regionais=sorted(regionais))
     except Exception as e:
+        failure = _vm_storage_failure(e)
+        if failure is not None:
+            return failure
         flash(f"Erro ao carregar página de VMs: {str(e)}", "error")
         return render_template('vms.html', vms=[], regionais=[])
 
@@ -9721,6 +9727,9 @@ def vm_relatorio(vm_id):
         vm = _vms_cadastro_leitura_sql([vm], audit_surface='relatorio_vm')[0]
         return render_template('vm_relatorio_simples.html', vm=_sanitize_vm(vm), vm_id=vm_id)
     except Exception as e:
+        failure = _vm_storage_failure(e)
+        if failure is not None:
+            return failure
         flash(f"Erro ao carregar relatório da VM: {str(e)}", "danger")
         return redirect(url_for('listar_vms'))
 
@@ -9940,6 +9949,9 @@ def cadastrar_vm():
 # Funções para gerenciar o cadastro de VMs
 def carregar_vms_cadastradas():
     """Carrega as VMs cadastradas no sistema"""
+    from services import vm_storage
+    if vm_storage.enabled():
+        return vm_storage.list_native()
     try:
         # Verifica se o diretório de dados existe
         data_dir = os.path.join(PROJECT_ROOT, 'data')
@@ -9962,6 +9974,14 @@ def carregar_vms_cadastradas():
     except Exception as e:
         print(f"Erro ao carregar VMs cadastradas: {str(e)}")
         return []
+
+def _vm_storage_failure(error):
+    from services import vm_storage
+    from services.vm_repository import VMRepositoryError
+    if isinstance(error, VMRepositoryError):
+        return vm_storage.http_error(error)
+    return None
+
 
 def _sanitize_vm(vm: dict) -> dict:
     """Remove dados sensiveis antes de retornar ao cliente."""
@@ -10020,6 +10040,9 @@ def _ensure_trusted_host(ip: str):
 
 def _get_vm_credentials(vm: dict) -> tuple:
     """Retorna credenciais padrao do server_manager com fallback da VM."""
+    from services import vm_storage
+    if vm_storage.enabled():
+        return vm_storage.credentials(vm)
     sm_cfg = ENV_CONFIG.get("server_manager", {}) if isinstance(ENV_CONFIG.get("server_manager", {}), dict) else {}
     username = sm_cfg.get("username")
     password = sm_cfg.get("password")
@@ -10032,6 +10055,10 @@ def _get_vm_credentials(vm: dict) -> tuple:
 
 def cadastrar_vm_no_sistema(nome, ip, usuario, senha, regional, descricao=""):
     """Cadastra uma VM no sistema"""
+    from services import vm_storage
+    if vm_storage.enabled():
+        vm = vm_storage.create(nome, ip, usuario, senha, regional, descricao)
+        return {"success": True, "message": "VM cadastrada no SQL.", "vm": vm}
     try:
         # Carrega as VMs existentes
         vms = carregar_vms_cadastradas()
@@ -10071,6 +10098,10 @@ def cadastrar_vm_no_sistema(nome, ip, usuario, senha, regional, descricao=""):
 
 def remover_vm_do_sistema(vm_id):
     """Remove uma VM do sistema"""
+    from services import vm_storage
+    if vm_storage.enabled():
+        vm_storage.remove(vm_id)
+        return {"success": True, "message": "VM removida do SQL."}
     try:
         # Carrega as VMs existentes
         vms = carregar_vms_cadastradas()
@@ -10097,6 +10128,15 @@ def remover_vm_do_sistema(vm_id):
 
 def atualizar_status_vm(vm_id, status, detalhes=None):
     """Atualiza o status de uma VM"""
+    from services import vm_storage
+    if vm_storage.enabled():
+        vm = vm_storage.repository().get(vm_id).native()
+        from datetime import timezone
+        fields = {"status": status, "last_check": datetime.now(timezone.utc).isoformat()}
+        if detalhes is not None:
+            fields['details'] = detalhes
+        vm_storage.declare(vm_id, fields, expected_ip=vm['ip'], origin='operador')
+        return {"success": True, "message": "Declaracao gravada no SQL."}
     try:
         # Carrega as VMs existentes
         vms = carregar_vms_cadastradas()
@@ -10127,6 +10167,10 @@ def atualizar_status_vm(vm_id, status, detalhes=None):
 # Função para verificar uma VM
 def verificar_vm(vm_id):
     """Verifica uma VM específica e atualiza suas informações"""
+    from services import vm_storage
+    if vm_storage.enabled():
+        # Reuse the real callback path instead of persisting the legacy simulation.
+        return verificar_vm_completo(vm_id)
     try:
         # Carrega as VMs cadastradas
         vms = carregar_vms_cadastradas()
@@ -10228,6 +10272,9 @@ def api_listar_vms():
         vms = _vms_cadastro_leitura_sql(vms, audit_surface='api_vms')
         return jsonify({"success": True, "vms": [_sanitize_vm(vm) for vm in vms]})
     except Exception as e:
+        failure = _vm_storage_failure(e)
+        if failure is not None:
+            return failure
         return jsonify({"success": False, "message": f"Erro ao listar VMs: {str(e)}"})
 
 @app.route('/api/vms/regional/<regional>')
@@ -10244,6 +10291,9 @@ def api_listar_vms_regional(regional):
         
         return jsonify({"success": True, "vms": [_sanitize_vm(vm) for vm in vms_regional], "regional": regional})
     except Exception as e:
+        failure = _vm_storage_failure(e)
+        if failure is not None:
+            return failure
         return jsonify({"success": False, "message": f"Erro ao listar VMs da regional {regional}: {str(e)}"})
 
 @app.route('/api/vms/<vm_id>/detalhes')
@@ -10293,6 +10343,9 @@ def api_detalhes_vm(vm_id):
 
         return jsonify({"success": True, "vm": vm_info})
     except Exception as e:
+        failure = _vm_storage_failure(e)
+        if failure is not None:
+            return failure
         return jsonify({"success": False, "message": f"Erro ao obter detalhes da VM: {str(e)}"})
 
 @app.route('/api/vms/<vm_id>/servicos')
@@ -10338,6 +10391,9 @@ def api_servicos_vm(vm_id):
         
         return jsonify(result)
     except Exception as e:
+        failure = _vm_storage_failure(e)
+        if failure is not None:
+            return failure
         return jsonify({"success": False, "message": f"Erro ao obter serviços da VM: {str(e)}"})
 
 @app.route('/api/vms/<vm_id>/relatorio')
@@ -10392,6 +10448,9 @@ def api_relatorio_vm(vm_id):
         
         return jsonify(relatorio)
     except Exception as e:
+        failure = _vm_storage_failure(e)
+        if failure is not None:
+            return failure
         app.logger.exception("Erro ao gerar relatório")
         return jsonify({"success": False, "message": f"Erro ao gerar relatório da VM: {str(e)}"})
 
@@ -10438,6 +10497,9 @@ def api_logs_vm(vm_id):
         
         return jsonify(result)
     except Exception as e:
+        failure = _vm_storage_failure(e)
+        if failure is not None:
+            return failure
         return jsonify({"success": False, "message": f"Erro ao obter logs da VM: {str(e)}"})
 
 @app.route('/api/vms/<vm_id>/conectar', methods=['POST'])
@@ -10486,15 +10548,10 @@ def api_conectar_vm(vm_id):
         client_ip = (request.remote_addr or "").strip()
         is_local = client_ip in {server_ip, "127.0.0.1", "::1"}
 
-        # Credenciais padrao do server_manager (environment.json)
-        sm_cfg = ENV_CONFIG.get("server_manager", {}) if isinstance(ENV_CONFIG.get("server_manager", {}), dict) else {}
-        sm_user = sm_cfg.get("username")
-        sm_pass = sm_cfg.get("password")
-
-        # Fallback para credenciais da VM, se necessário
-        if not sm_user or not sm_pass:
-            sm_user = vm.get("username")
-            sm_pass = vm.get("password")
+        from services import vm_storage
+        sql_only = vm_storage.enabled()
+        # SQL mode prompts in RDP; do not copy protected credentials into cmdkey.
+        sm_user, sm_pass = (None, None) if sql_only else _get_vm_credentials(vm)
 
         if sm_user and sm_pass:
             subprocess.run(
@@ -10521,6 +10578,9 @@ def api_conectar_vm(vm_id):
         subprocess.Popen(["mstsc", f"/v:{ip}"])
         return jsonify({"success": True, "message": f"Conexao RDP iniciada para {ip}"})
     except Exception as e:
+        failure = _vm_storage_failure(e)
+        if failure is not None:
+            return failure
         return jsonify({"success": False, "message": f"Erro ao iniciar RDP: {str(e)}"})
 
 @app.route('/api/vms/<vm_id>/verificar', methods=['POST'])
@@ -10532,6 +10592,9 @@ def api_verificar_vm(vm_id):
         resultado = verificar_vm_completo(vm_id)
         return jsonify(_sanitize_vm(resultado))
     except Exception as e:
+        failure = _vm_storage_failure(e)
+        if failure is not None:
+            return failure
         return jsonify({"success": False, "message": f"Erro ao verificar VM: {str(e)}"})
 
 @app.route('/api/vms/relatorio')
@@ -10574,6 +10637,9 @@ def api_relatorio_vms():
         
         return jsonify({"success": True, "file": file_name})
     except Exception as e:
+        failure = _vm_storage_failure(e)
+        if failure is not None:
+            return failure
         return jsonify({"success": False, "message": f"Erro ao gerar relatório: {str(e)}"})
 
 @app.route('/api/vms/cadastrar', methods=['POST'])
@@ -10611,6 +10677,9 @@ def api_cadastrar_vm():
         
         return jsonify(_sanitize_vm(resultado))
     except Exception as e:
+        failure = _vm_storage_failure(e)
+        if failure is not None:
+            return failure
         return jsonify({"success": False, "message": f"Erro ao cadastrar VM: {str(e)}"})
 
 @app.route('/api/vms/remover/<vm_id>', methods=['DELETE', 'POST'])
@@ -10621,6 +10690,9 @@ def api_remover_vm(vm_id):
         resultado = remover_vm_do_sistema(vm_id)
         return jsonify(resultado)
     except Exception as e:
+        failure = _vm_storage_failure(e)
+        if failure is not None:
+            return failure
         return jsonify({"success": False, "message": f"Erro ao remover VM: {str(e)}"})
 
 

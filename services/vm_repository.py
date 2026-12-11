@@ -183,9 +183,10 @@ def _default_connection(*, read_only=False):
 
 
 class VMRepository:
-    def __init__(self, *, connection_factory=None, protector=None):
+    def __init__(self, *, connection_factory=None, protector=None, require_activation=False):
         self._connection_factory = connection_factory or _default_connection
         self._protector = protector
+        self._require_activation = require_activation
 
     def _codec(self):
         if self._protector is None:
@@ -204,6 +205,10 @@ class VMRepository:
                     cursor.execute("SET LOCAL lock_timeout='2s'")
                     cursor.execute("SET LOCAL statement_timeout='5s'")
                     _identity(cursor)
+                    if self._require_activation:
+                        cursor.execute('SELECT version FROM operacional.vm_runtime_ativacao WHERE id=1')
+                        if cursor.fetchone() != (1,):
+                            raise VMRepositoryError()
                     yield cursor
         except VMRepositoryError:
             raise
@@ -320,10 +325,24 @@ class VMRepository:
 
     def credentials(self, vm_id):
         vm_id = _identifier(vm_id)
+        with self._cursor() as cursor:
+            cursor.execute('SELECT mecanismo,credencial FROM operacional.vm_runtime_acesso WHERE vm_id=%s', (vm_id,))
+            row = cursor.fetchone()
+        return self._unseal(vm_id, row)
+
+    def target(self, vm_id, *, expected_ip=None):
+        """Read the target and its access blob in one consistent SQL snapshot."""
+        vm_id = _identifier(vm_id)
+        with self._cursor() as cursor:
+            record = self._read(cursor, vm_id)
+            if expected_ip is not None and record.catalog['ip'] != _address(expected_ip):
+                raise VMRepositoryError('conflito')
+            cursor.execute('SELECT mecanismo,credencial FROM operacional.vm_runtime_acesso WHERE vm_id=%s', (vm_id,))
+            row = cursor.fetchone()
+        return record, self._unseal(vm_id, row)
+
+    def _unseal(self, vm_id, row):
         try:
-            with self._cursor() as cursor:
-                cursor.execute('SELECT mecanismo,credencial FROM operacional.vm_runtime_acesso WHERE vm_id=%s', (vm_id,))
-                row = cursor.fetchone()
             if row is None or row[0] != 'windows-dpapi-current-user-v1':
                 raise ValueError()
             value = json.loads(self._codec().unprotect(bytes(row[1])))

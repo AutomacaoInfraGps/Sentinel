@@ -52,6 +52,12 @@ def allowed_runtime():
 
 
 def enabled():
+    from services import vm_storage
+    try:
+        if vm_storage.enabled():
+            return False
+    except Exception:
+        return False
     if not allowed_runtime():
         return False
     try:
@@ -90,6 +96,9 @@ def prepare_snapshot(raw_source, raw_regionals, source, rows, parents):
 
 
 def fetch_snapshot():
+    from services import vm_storage
+    if vm_storage.enabled():
+        raise VMReadError('contexto_nao_autorizado')
     if not allowed_runtime():
         raise VMReadError('contexto_nao_autorizado')
     try:

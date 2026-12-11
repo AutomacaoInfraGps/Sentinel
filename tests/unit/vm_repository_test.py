@@ -47,6 +47,7 @@ class Database:
         self.lock_hook = None
         self.result = None
         self.read_only = False
+        self.activation = None
 
     def __enter__(self):
         self.before = deepcopy((self.rows, self.declarations, self.access))
@@ -80,6 +81,8 @@ class Database:
             raise AssertionError('Write in read-only transaction')
         if sql.startswith('SELECT current_database()'):
             self.result = ('sentinel', 'sentinel_collector', 5433)
+        elif sql.startswith('SELECT version FROM operacional.vm_runtime_ativacao'):
+            self.result = self.activation
         elif sql.startswith('SELECT codigo FROM operacional.regionais'):
             self.result = (params[0],) if self.parents.get(params[0]) else None
         elif sql.startswith(module.READ_SQL):

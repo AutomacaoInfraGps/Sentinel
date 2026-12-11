@@ -3,11 +3,12 @@
 ## Escopo desta entrega
 
 `services/vm_repository.py` implementa o contrato comum para listagem, consulta,
-cadastro, alteracao cadastral, declaracoes, credenciais e exclusao por ID. Ainda
-nao e chamado pelo web, CLI, vm_manager ou executar_tudo. Nao cria configuracao,
-worker, arquivo de VM, recibo com dados ou fallback. Nao altera o sino.
+cadastro, alteracao cadastral, declaracoes, credenciais e exclusao por ID.
+Os consumidores web, CLI, vm_manager e executar_tudo agora possuem adaptadores
+opt-in em services/vm_storage.py. Permanecem DESATIVADOS por padrao. Nao cria
+configuracao, worker, arquivo de VM, recibo com dados ou fallback. Nao altera o sino.
 
-036 e somente proposta de esquema: NAO foi aplicada no Rigel. Nao executar DDL
+036 e 037 sao propostas de esquema: NAO foram aplicadas no Rigel. Nao executar DDL
 ou retirar data/vms.json nesta etapa. Agrupar a integracao dos consumidores e o
 importador antes da proxima parada evita novos ciclos parciais de deploy.
 
@@ -97,7 +98,57 @@ apresentada como criptografia real. PostgreSQL/privilegios e DPAPI reais ainda
 precisam de ensaio controlado. Nao foi simulado como comprovado um teste SQL real
 de concorrencia entre processos.
 
-Faltam integrar TODOS os consumidores mapeados, preparar carga revisada com
-credenciais protegidas, auditoria de runtime/conta, trava de backend exclusivo e
-erros HTTP/CLI coerentes. O JSON de VMs ainda e a fonte ativa. Nenhuma outra
-migracao deve ser reaplicada por causa desta entrega.
+Faltam preparar a carga atomica revisada com credenciais protegidas, auditoria
+de runtime/conta e roteiro de corte/recuperacao. O JSON de VMs ainda e a fonte
+ativa no Rigel. Nenhuma migracao deve ser aplicada por causa desta entrega.
+
+## Adaptadores preparados, nao ativados
+
+Sem instance/vm-storage.json e sem trava, o comportamento cadastral legado e
+preservado. Um futuro corte usara backend postgresql e a trava permanente
+instance/vm-sql-only.json com version 1. Configuracao invalida, falta de
+configuracao com trava presente ou tentativa de voltar a legacy com trava
+produzem erro, nunca leitura/recriacao de data/vms.json. Nao criar esses arquivos
+agora. A conta Windows e o contexto Rigel/producao continuam obrigatorios.
+
+037 propoe vm_runtime_ativacao, inicialmente VAZIA. Cada transacao de runtime
+SQL exige seu marcador. Criar tabelas vazias e mudar uma flag NAO habilita uma
+lista vazia como cadastro valido. Collector recebe apenas SELECT no marcador;
+o futuro roteiro de carga/ativacao precisara de autorizacao especifica para
+grava-lo apos validar a carga. Nenhum adaptador cria esse marcador.
+
+- Web: listagens/cadastro/exclusao/declaracoes usam repositorio. Erro SQL/config
+  retorna success false e HTTP 503; conflito retorna 409, dados invalidos 400 e
+  registro ausente 404. Nao transforma indisponibilidade em lista vazia.
+- Credenciais de conexao sao consultadas explicitamente no SQL, sem recorrer ao
+  environment.json ou ao antigo JSON de VMs. Alvo e blob sao lidos numa unica
+  transacao de snapshot. Isso nao impede alteracao do alvo depois dessa leitura;
+  resultado tardio e recusado ao gravar se o IP cadastral tiver mudado.
+- O verificador SQL usa o caminho vm_manager declarado, nao a simulacao de
+  hardware da antiga funcao web. Nao se afirma estado real do hipervisor.
+- CLI nao salva a lista inteira em SQL. Alteracoes/exclusoes exigem a revisao
+  da selecao carregada; nomes ambiguos sao recusados. Nao normaliza RG_* nem
+  infere vinculos novos. A senha do prompt usa getpass, preservando espacos.
+- executar_tudo seleciona SQL antes de consultar a existencia do arquivo legado.
+  Falha gera o erro do modulo de VMs, sem usar dados locais. Metadados listados
+  nao recebem credenciais; somente a chamada remota explicita as solicita.
+- O leitor optativo antigo (018) e desabilitado no modo primario para nao abrir
+  o arquivo retirado nem sobrepor o novo cadastro com o espelho anterior.
+
+Os cinco auxiliares PowerShell de vm_manager agora recebem conta/senha como JSON
+no stdin do processo filho, sem interpolar esses valores no script temporario
+ou nos argumentos. Aspas, Unicode e espacos da senha nao sao reescritos. Os
+scripts temporarios ainda existem como codigo sem credenciais; nao sao fallback
+de dados. No modo SQL, RDP solicita credenciais interativamente e nao popula
+cmdkey nem descriptografa a senha do banco para gerar o arquivo RDP.
+
+Esses controles nao protegem contra um processo privilegiado inspecionando a
+memoria nem garantem DLP de saida remota/texto livre. Nenhum equipamento foi
+consultado nos testes. Transporte stdin/PowerShell real, DPAPI das contas reais,
+privilegios PostgreSQL e recuperacao precisam de ensaio antes da ativacao.
+
+Testes adicionais executam os adaptadores e funcoes web isoladas, com SQL
+modelado, PowerShell simulado e acesso ao arquivo legado proibido. Exercitam
+falha de commit sem replay, configuracao incompleta, HTTP de erro, revisao
+obsoleta, troca de IP/exclusao durante verificacao e ausencia de senha em
+scripts/argv. Nao equivalem a ensaio em producao.
