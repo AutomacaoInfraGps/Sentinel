@@ -99,6 +99,65 @@ class VMRuntimeMigrationTest(unittest.TestCase):
             with self.assertRaises(Exception):
                 migration.build_snapshot(content)
 
+    def test_empty_source_requires_explicit_opt_in_and_must_be_valid_json(self):
+        snapshot = migration.build_snapshot(b'[]', allow_empty=True)
+        self.assertEqual(snapshot.records, ())
+        self.assertEqual(snapshot.summary()['vms'], 0)
+        for content in (b'', b'{}', b'null', b'not json'):
+            with self.subTest(content=content), self.assertRaises(VMRepositoryError):
+                migration.build_snapshot(content, allow_empty=True)
+        with self.assertRaises(VMRepositoryError):
+            migration.initialize(self.repo, snapshot, self.verify)
+        self.factory.assert_not_called()
+
+    def test_empty_initialization_only_inserts_marker_without_parent_or_key(self):
+        snapshot = migration.build_snapshot(b'[]', allow_empty=True)
+        with patch.object(self.repo, '_regional', side_effect=AssertionError('No inferred parent')), \
+                patch.object(self.repo, '_codec', side_effect=AssertionError('No key needed')):
+            migration.initialize(self.repo, snapshot, self.verify, allow_empty=True)
+            report = migration.inspect(self.repo, check_credentials=True)
+        self.assertEqual(report['vms_confirmadas'], 0)
+        self.assertEqual(report['credenciais_decifradas_nesta_conta'], 0)
+        self.assertEqual(self.verify.call_count, 3)
+        self.assertEqual(self.db.marker, (1, snapshot.digest))
+        mutations = [sql for sql, _ in self.db.queries if sql.startswith(('INSERT', 'UPDATE', 'DELETE'))]
+        self.assertEqual(len(mutations), 1)
+        self.assertTrue(mutations[0].startswith('INSERT INTO operacional.vm_runtime_ativacao'))
+
+    def test_empty_initialization_cannot_overwrite_existing_or_partial_destination(self):
+        snapshot = migration.build_snapshot(b'[]', allow_empty=True)
+        self.db.access['orphan'] = ('synthetic', b'opaque')
+        with self.assertRaises(VMRepositoryError):
+            migration.initialize(self.repo, snapshot, self.verify, allow_empty=True)
+        self.assertIsNone(self.db.marker)
+        self.db.access.clear()
+        migration.initialize(self.repo, snapshot, self.verify, allow_empty=True)
+        with self.assertRaises(VMRepositoryError):
+            migration.initialize(self.repo, snapshot, self.verify, allow_empty=True)
+        self.assertEqual(self.db.marker, (1, snapshot.digest))
+
+    def test_empty_initialization_commit_failure_and_changed_source_do_not_confirm(self):
+        snapshot = migration.build_snapshot(b'[]', allow_empty=True)
+        self.db.commit_failure = True
+        with self.assertRaises(VMRepositoryError):
+            migration.initialize(self.repo, snapshot, self.verify, allow_empty=True)
+        self.assertIsNone(self.db.marker)
+        self.db.commit_failure = False
+        self.verify.side_effect = [None, VMRepositoryError('conflito')]
+        with self.assertRaises(VMRepositoryError):
+            migration.initialize(self.repo, snapshot, self.verify, allow_empty=True)
+        self.assertIsNone(self.db.marker)
+
+    def test_future_create_works_after_empty_activation_without_restoring_json(self):
+        snapshot = migration.build_snapshot(b'[]', allow_empty=True)
+        migration.initialize(self.repo, snapshot, self.verify, allow_empty=True)
+        active = VMRepository(connection_factory=self.factory, protector=self.protector,
+                              require_activation=True)
+        with patch.object(Path, 'read_bytes', side_effect=AssertionError('Legacy source forbidden')):
+            self.assertEqual(active.list(), [])
+            record = active.create(fixtures.catalog(id='vm-new'), fixtures.CODE)
+            self.assertEqual(active.get(record.catalog['id']).catalog['id'], 'vm-new')
+
     def test_password_values_are_not_part_of_public_confirmation_digest(self):
         other = migration.build_snapshot(raw(source(password='DIFFERENT_PRIVATE_PASSWORD')))
         self.assertEqual(other.digest, self.snapshot.digest)
@@ -254,6 +313,38 @@ class VMRuntimeMigrationTest(unittest.TestCase):
                 code, report, _ = self.run_cli(['--source', str(path), '--apply', *flags])
                 self.assertEqual(code, 1)
                 self.assertNotIn('PRIVATE', json.dumps(report))
+        self.factory.assert_not_called()
+
+    def test_cli_empty_simulation_and_apply_require_explicit_empty_source(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / 'synthetic.json'
+            path.write_bytes(b'[]')
+            code, report, stopped = self.run_cli(['--source', str(path), '--initialize-empty'])
+            self.assertEqual(code, 0)
+            self.assertEqual(report['vms'], 0)
+            self.factory.assert_not_called()
+            stopped.assert_not_called()
+            for flags in ([], ['--writers-stopped', '--runtime-account-confirmed'],
+                          ['--writers-stopped', '--runtime-account-confirmed', '--expected-digest', 'wrong']):
+                code, _, _ = self.run_cli(['--source', str(path), '--initialize-empty', '--apply', *flags])
+                self.assertEqual(code, 1)
+            self.factory.assert_not_called()
+            code, report, stopped = self.run_cli([
+                '--source', str(path), '--initialize-empty', '--apply', '--writers-stopped',
+                '--runtime-account-confirmed', '--expected-digest', report['digest_carga']])
+            self.assertEqual(code, 0)
+            self.assertEqual(report['modo'], 'inicializacao_sql_vazia_confirmada')
+            self.assertFalse(report['configuracao_alterada'])
+            stopped.assert_called_once()
+
+    def test_cli_empty_mode_refuses_nonempty_source_and_database_inspection(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / 'synthetic.json'
+            path.write_bytes(raw())
+            code, _, stopped = self.run_cli(['--source', str(path), '--initialize-empty'])
+        self.assertEqual(code, 1)
+        stopped.assert_not_called()
+        self.assertEqual(self.run_cli(['--initialize-empty', '--check-database'])[0], 1)
         self.factory.assert_not_called()
 
     def test_cli_success_only_after_full_commit_and_does_not_change_backend(self):

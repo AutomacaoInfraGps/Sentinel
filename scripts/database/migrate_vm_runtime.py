@@ -45,14 +45,14 @@ class Snapshot:
                 'campos_desconhecidos_nao_descartados': True}
 
 
-def build_snapshot(raw):
+def build_snapshot(raw, *, allow_empty=False):
     if not isinstance(raw, bytes) or len(raw) > 8_000_000:
         raise repository.VMRepositoryError('dados_invalidos')
     try:
         payload = _load(raw)
     except ValueError:
         raise repository.VMRepositoryError('dados_invalidos') from None
-    if not isinstance(payload, list) or not payload or len(payload) > 1000:
+    if not isinstance(payload, list) or (not payload and not allow_empty) or len(payload) > 1000:
         raise repository.VMRepositoryError('dados_invalidos')
     records, ids, ips = [], set(), set()
     allowed = repository.CATALOG_FIELDS | repository.DECLARATION_FIELDS | {'username', 'password'}
@@ -89,9 +89,10 @@ def verify_current(path, snapshot):
         raise repository.VMRepositoryError('conflito')
 
 
-def initialize(repo, snapshot, verify_source):
+def initialize(repo, snapshot, verify_source, *, allow_empty=False):
     """One transaction including marker; no commit/retry per VM, no filesystem writes."""
-    if (repo._require_activation or not isinstance(snapshot, Snapshot) or not snapshot.records
+    if (repo._require_activation or not isinstance(snapshot, Snapshot)
+            or (not snapshot.records and not allow_empty)
             or len(snapshot.digest) != 64 or any(value not in '0123456789abcdef' for value in snapshot.digest)):
         raise repository.VMRepositoryError('dados_invalidos')
     protected = [(item, repo._seal(item.catalog['id'], item.credentials) if item.credentials else None)
@@ -105,7 +106,8 @@ def initialize(repo, snapshot, verify_source):
             cursor.execute('SELECT count(*) FROM operacional.' + table)
             if cursor.fetchone() != (0,):
                 raise repository.VMRepositoryError('conflito')
-        repo._regional(cursor, 'REG_RIO_DE_JANEIRO')
+        if snapshot.records:
+            repo._regional(cursor, 'REG_RIO_DE_JANEIRO')
         for item, blob in protected:
             catalog = item.catalog
             vm_id = catalog['id']
@@ -180,9 +182,11 @@ def main(argv=None):
     parser.add_argument('--expected-digest')
     parser.add_argument('--writers-stopped', action='store_true')
     parser.add_argument('--runtime-account-confirmed', action='store_true')
+    parser.add_argument('--initialize-empty', action='store_true',
+                        help='Confirm an explicitly empty source list; never import records in this mode.')
     args = parser.parse_args(argv)
     try:
-        if args.check_credentials and not args.check_database:
+        if (args.check_credentials and not args.check_database) or (args.initialize_empty and args.check_database):
             raise repository.VMRepositoryError('dados_invalidos')
         if (args.apply or args.check_database) and not allowed_runtime():
             raise repository.VMRepositoryError()
@@ -192,15 +196,19 @@ def main(argv=None):
         else:
             if vm_storage.enabled():
                 raise repository.VMRepositoryError('conflito')
-            snapshot = build_snapshot(args.source.read_bytes())
+            snapshot = build_snapshot(args.source.read_bytes(), allow_empty=args.initialize_empty)
+            if args.initialize_empty and snapshot.records:
+                raise repository.VMRepositoryError('dados_invalidos')
             report = {'modo': 'simulacao_sem_banco', 'postgresql_acessado': False, **snapshot.summary()}
             if args.apply:
                 if (not args.writers_stopped or not args.runtime_account_confirmed
                         or args.expected_digest != snapshot.digest):
                     raise repository.VMRepositoryError('conflito')
                 require_stopped_web()
-                initialize(repository.VMRepository(), snapshot, lambda: verify_current(args.source, snapshot))
-                report.update(modo='carga_sql_primaria_confirmada', postgresql_acessado=True)
+                initialize(repository.VMRepository(), snapshot, lambda: verify_current(args.source, snapshot),
+                           allow_empty=args.initialize_empty)
+                report.update(modo='inicializacao_sql_vazia_confirmada' if args.initialize_empty else
+                              'carga_sql_primaria_confirmada', postgresql_acessado=True)
         print(json.dumps({**report, 'configuracao_alterada': False, 'arquivo_origem_modificado': False,
                           'identidades_ips_credenciais_e_hashes_de_segredos_exportados': False,
                           'equipamentos_consultados': False, 'coletor_executado': False,

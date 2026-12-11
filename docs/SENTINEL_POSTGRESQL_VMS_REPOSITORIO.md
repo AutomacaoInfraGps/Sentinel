@@ -1,9 +1,35 @@
 # Repositorio SQL de VMs preparado
 
-Atualizacao de recuperacao: 036/037 foram aplicadas no Rigel com destino vazio.
-A protecao padrao agora exige chave recuperavel e a proposta 038, ainda nao
-aplicada. Ver [recuperacao de VMs](SENTINEL_POSTGRESQL_VMS_RECUPERACAO.md).
-Nao repetir 036/037 nem carregar VMs antes de preparar e testar a chave.
+Atualizacao de 11/12/2026: 036/037/038 foram aplicadas no Rigel com destino vazio.
+A chave recuperavel foi instalada e conferida; o operador confirmou os materiais
+de recuperacao guardados. Ver [recuperacao de VMs](SENTINEL_POSTGRESQL_VMS_RECUPERACAO.md).
+Nao repetir essas migracoes nem substituir a chave existente.
+
+## Cadastro inicialmente vazio
+
+O usuario informou a exclusao da unica VM. O objetivo permanece padronizar o
+modulo com PostgreSQL para que as proximas inclusoes usem o repositorio SQL,
+sem restaurar a VM excluida ou exigir uma VM ficticia para inicializar o modulo.
+A ultima conferencia SQL enviada mostrou as quatro tabelas runtime vazias;
+a exclusao da fonte precisa ser confirmada por nova simulacao no Rigel.
+
+`migrate_vm_runtime.py --initialize-empty` permite simular somente uma origem
+JSON explicitamente igual a uma lista vazia. Arquivo ausente, ilegivel, invalido,
+objeto, null ou lista com registros continuam bloqueados; nao significam cadastro
+vazio. Sem essa opcao o importador continua recusando listas vazias.
+
+Para inicializar, ainda sao exigidos `--apply`, digest da simulacao atual,
+escritores parados, conta runtime confirmada e ausencia de listener web. Uma unica
+transacao confere as quatro tabelas vazias e grava somente o marcador de ativacao.
+Nao cria cadastro, declaracao, acesso ou vinculo regional e nao acessa a chave
+de credenciais. Falha de commit nao autoriza repeticao automatica. Destino ja
+preenchido ou inicializado e recusado, inclusive se nao houver VMs cadastradas.
+
+A inicializacao nao muda flags nem retira o JSON: ativar o backend exige etapa
+explicita posterior. Inclusoes futuras devem usar a autorizacao e os vinculos
+do repositorio existente; credenciais futuras usam a chave ja preparada.
+Nao executar novamente o antigo bloco com digest de uma VM. Nenhuma carga
+vazia ou ativacao SQL produtiva foi comprovada pelos testes locais.
 
 ## Escopo desta entrega
 
@@ -13,9 +39,9 @@ Os consumidores web, CLI, vm_manager e executar_tudo agora possuem adaptadores
 opt-in em services/vm_storage.py. Permanecem DESATIVADOS por padrao. Nao cria
 configuracao, worker, arquivo de VM, recibo com dados ou fallback. Nao altera o sino.
 
-036 e 037 ja foram aplicadas e conferidas vazias no Rigel. 038 ainda nao foi
-aplicada. Nao executar DDL ou retirar data/vms.json nesta etapa. Preparar e testar
-a chave antes da proxima parada evita um corte sem recuperacao de acesso.
+036, 037 e 038 ja foram aplicadas e conferidas vazias no Rigel. Nao executar DDL
+ou retirar data/vms.json apenas por atualizar o codigo. A inicializacao vazia
+e a ativacao do backend continuam sendo etapas explicitas.
 
 O modulo so conecta quando uma operacao explicita e chamada. A conexao padrao
 exige Rigel/producao e usa a credencial tecnica existente; testes injetam modelo
