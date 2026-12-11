@@ -125,26 +125,28 @@
     const markVisibleAsRead = async () => {
         const ids = notifications
             .filter((item) => !item.read && !item.persistent)
-            .map((item) => item.id);
+            .map((item) => item.id).slice(0, 500);
         if (!ids.length) return;
-        notifications = notifications.map((item) => (
-            item.persistent ? item : { ...item, read: true }
-        ));
-        setCount(notifications.filter((item) => !item.read).length);
-        render();
         try {
-            await fetch(widget.dataset.seenUrl, {
+            const response = await fetch(widget.dataset.seenUrl, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
                 body: JSON.stringify({ ids }),
             });
+            if (!response.ok || (await response.json()).success !== true) throw new Error('Save failed');
+            const saved = new Set(ids);
+            notifications = notifications.map((item) => (
+                !item.persistent && saved.has(item.id) ? { ...item, read: true } : item
+            ));
+            setCount(notifications.filter((item) => !item.read).length);
+            render();
         } catch (error) {
-            await load();
+            summary.textContent = 'Nao foi possivel salvar a leitura. Tente novamente.';
         }
     };
 
     const clearNotifications = async () => {
-        const ids = notifications.map((item) => item.id);
+        const ids = notifications.map((item) => item.id).slice(0, 500);
         if (!ids.length) return;
         clearButton.disabled = true;
         try {
@@ -153,7 +155,7 @@
                 headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
                 body: JSON.stringify({ ids }),
             });
-            if (!response.ok) throw new Error(`HTTP ${response.status}`);
+            if (!response.ok || (await response.json()).success !== true) throw new Error('Save failed');
             await load();
         } catch (error) {
             summary.textContent = 'Não foi possível limpar as notificações';
@@ -183,6 +185,7 @@
         if (!document.hidden) load();
     });
     window.addEventListener('online', load);
+    window.addEventListener('sentinel:notifications-refresh', load);
 
     let initialized = false;
     try {

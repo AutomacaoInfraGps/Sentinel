@@ -303,8 +303,21 @@ def _write_atomic(payload, path):
 
 
 def decorate_with_read_state(username, notifications, path=None):
-    state = _load_state(path)
-    user_state = ((state.get("users") or {}).get(str(username), {}) or {})
+    from services import notification_state_primary as primary
+    sql_only = primary.enabled()
+    if sql_only:
+        if path is not None:
+            raise primary.NotificationStateUnavailable()
+        user_state = primary.user_state(str(username))
+    else:
+        state = _load_state(path)
+        user_state = ((state.get("users") or {}).get(str(username), {}) or {})
+    if path is None and not sql_only:
+        try:
+            from services.notification_state_reader import project_user_state
+            user_state = project_user_state(str(username), user_state, audit_surface='sino_usuario')
+        except Exception:
+            pass
     seen = set(user_state.get("seen_ids") or [])
     dismissed = set(user_state.get("dismissed_ids") or [])
     decorated = []
@@ -318,6 +331,11 @@ def decorate_with_read_state(username, notifications, path=None):
 
 
 def mark_notifications_seen(username, notification_ids, path=None):
+    from services import notification_state_primary as primary
+    if primary.enabled():
+        if path is not None:
+            raise primary.NotificationStateUnavailable()
+        return primary.record(str(username), 'seen', list(notification_ids or []))
     state_path = Path(path or NOTIFICATION_STATE_FILE)
     with _state_lock:
         state = _load_state(state_path)
@@ -331,6 +349,11 @@ def mark_notifications_seen(username, notification_ids, path=None):
 
 
 def dismiss_notifications(username, notification_ids, path=None):
+    from services import notification_state_primary as primary
+    if primary.enabled():
+        if path is not None:
+            raise primary.NotificationStateUnavailable()
+        return primary.record(str(username), 'dismiss', list(notification_ids or []))
     state_path = Path(path or NOTIFICATION_STATE_FILE)
     with _state_lock:
         state = _load_state(state_path)

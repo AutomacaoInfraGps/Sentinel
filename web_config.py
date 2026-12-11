@@ -127,6 +127,8 @@ from services.firewall_releases import catalog_from_fortimanager, assess as asse
 from services.unifi_models import normalizar_modelo_ap
 from services.map_wifi_overlay import overlay_wifi_networks
 from services.alertad_notifications import load_alertad_notifications
+from services.alertad_monitoring import monitor_data, manual_refresh_data
+from services.fortinet_monitoring import classify_snapshot
 from services.access_review_v1.notifications import load_access_review_notifications
 from services.access_review_v1.queue import AccessReviewStorageError, access_review_queue
 from services.access_review_v1.runner import (
@@ -376,6 +378,7 @@ _OPERATOR_ONLY_ENDPOINTS = {
     "api_atualizar_emails_contatos",
     "api_cadastrar_emails_contatos",
     "listar_admin_logins",
+    "api_admin_monitor_ad",
     "admin_aprovar_usuario",
     "admin_remover_baseline",
     "admin_definir_baseline",
@@ -422,6 +425,7 @@ _OPERATOR_ONLY_ENDPOINTS = {
     "mapa_checklist_preview",
     "validade_certificados",
     "api_certificados_refresh",
+    "api_certificados_logs",
     "api_mapeamento_emails_contatos",
     "editar_switch",
     "cadastrar_switch",
@@ -5748,8 +5752,12 @@ def inject_initial_notifications():
 @app.route('/api/notifications')
 @login_required
 def api_notifications():
-    with notification_timing():
-        return jsonify(_notification_payload())
+    from services.notification_state_primary import NotificationStateUnavailable
+    try:
+        with notification_timing():
+            return jsonify(_notification_payload())
+    except NotificationStateUnavailable:
+        return jsonify({'success': False, 'error': 'notification_state_unavailable'}), 503
 
 
 @app.route('/api/notifications/seen', methods=['POST'])
@@ -5761,7 +5769,11 @@ def api_notifications_seen():
         for notification_id in (payload.get("ids") or [])[:500]
         if isinstance(notification_id, str) and notification_id
     ]
-    mark_notifications_seen(current_user.get_id(), ids)
+    from services.notification_state_primary import NotificationStateUnavailable
+    try:
+        mark_notifications_seen(current_user.get_id(), ids)
+    except NotificationStateUnavailable:
+        return jsonify({'success': False, 'error': 'notification_state_unavailable'}), 503
     return jsonify({"success": True, "seen_count": len(ids)})
 
 
@@ -5774,7 +5786,11 @@ def api_notifications_clear():
         for notification_id in (payload.get("ids") or [])[:500]
         if isinstance(notification_id, str) and notification_id
     ]
-    dismiss_notifications(current_user.get_id(), ids)
+    from services.notification_state_primary import NotificationStateUnavailable
+    try:
+        dismiss_notifications(current_user.get_id(), ids)
+    except NotificationStateUnavailable:
+        return jsonify({'success': False, 'error': 'notification_state_unavailable'}), 503
     return jsonify({"success": True, "cleared_count": len(ids)})
 
 
@@ -5815,16 +5831,74 @@ def api_mapa_estados():
  
 CERTIFICATES_DATA_FILE = base_dir / 'certificate_disk_report_acrab.json'
 CERTIFICATES_LOG_FILE = base_dir / 'logs' / 'certificados.log'
+_certificate_refresh_lock = Lock()
+_CERTIFICATE_EVENTS = {
+    'success': ('success', 'Coleta concluída', 'O relatório de certificados foi atualizado.'),
+    'empty': ('success', 'Coleta sem certificados', 'A consulta terminou sem registros no recorte monitorado.'),
+    'credentials': ('error', 'Credencial indisponível', 'Confira o cadastro da conta de coleta no cofre do Sentinel.'),
+    'access_denied': ('error', 'Acesso remoto negado', 'Confira as permissões da conta de coleta no WinRM do servidor.'),
+    'remote': ('error', 'Falha na consulta remota', 'O coletor não conseguiu concluir a consulta via WinRM.'),
+    'no_response': ('error', 'Origem sem resposta', 'O coletor não recebeu uma resposta utilizável.'),
+    'invalid_response': ('error', 'Resposta inválida', 'A origem retornou dados em um formato inesperado.'),
+    'publish': ('error', 'Falha ao gravar o relatório', 'O coletor não conseguiu salvar o novo relatório.'),
+    'read': ('error', 'Falha ao ler o relatório', 'O relatório está indisponível para leitura ou tem formato inválido.'),
+    'timeout': ('error', 'Tempo limite atingido', 'A coleta excedeu o tempo máximo de execução.'),
+    'failure': ('error', 'Falha na coleta', 'A atualização dos certificados não pôde ser concluída.'),
+}
  
  
-def _log_certificados(message: str):
+def _log_certificados(event: str, detail: str = ''):
     try:
         CERTIFICATES_LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
-        timestamp = datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')
+        timestamp = datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S')
+        suffix = ' | ' + detail.replace('\r', '\\r').replace('\n', '\\n') if detail else ''
         with open(CERTIFICATES_LOG_FILE, 'a', encoding='utf-8') as f:
-            f.write(f'{timestamp} - {message}\n')
-    except Exception:
-        pass
+            f.write(f'{timestamp} - EVENT {event}{suffix}\n')
+    except OSError:
+        app.logger.warning('Não foi possível registrar um evento da coleta de certificados.')
+
+
+def _load_certificate_logs():
+    try:
+        with CERTIFICATES_LOG_FILE.open('rb') as log:
+            start = max(0, log.seek(0, os.SEEK_END) - 131072)
+            log.seek(start)
+            data = log.read(131072)
+    except FileNotFoundError:
+        return []
+
+    if start:
+        data = data.partition(b'\n')[2]
+    events = []
+    for line in reversed(data.decode('utf-8', errors='replace').splitlines()):
+        timestamp, _, message = line.partition(' - ')
+        if message.startswith('EVENT '):
+            code = message[6:].partition(' | ')[0]
+        elif message == 'Refresh de certificados realizado com sucesso':
+            code = 'success'
+        elif message.startswith('Falha ao atualizar certificados:'):
+            code = 'failure'
+        elif message.startswith('Falha ao ler JSON de certificados:'):
+            code = 'read'
+        else:
+            continue
+        if code not in _CERTIFICATE_EVENTS:
+            continue
+        try:
+            occurred_at = datetime.strptime(timestamp, '%Y-%m-%d %H:%M:%S').replace(tzinfo=timezone.utc)
+        except ValueError:
+            continue
+        status, title, description = _CERTIFICATE_EVENTS[code]
+        events.append({
+            'timestamp': occurred_at.isoformat(),
+            'time': occurred_at.strftime('%d/%m/%Y %H:%M:%S UTC'),
+            'status': status,
+            'title': title,
+            'description': description,
+        })
+        if len(events) == 30:
+            break
+    return events
  
  
 def _parse_certificate_expiration(value):
@@ -5844,77 +5918,150 @@ def _parse_certificate_expiration(value):
             return None
  
  
-def _get_certificate_status(expiration_dt):
-    if expiration_dt is None:
-        return 'Status desconhecido', 'table-secondary'
- 
-    if expiration_dt.tzinfo is not None:
-        expiration_dt = expiration_dt.astimezone(timezone.utc).replace(tzinfo=None)
- 
-    now = datetime.utcnow()
-    delta = expiration_dt - now
- 
-    if delta.total_seconds() < 0:
-        return 'Expirado', 'table-danger'
- 
-    days = int(delta.total_seconds() // 86400)
-    if days < 30:
-        return f'Expirando em {days} dias', 'table-warning'
- 
-    return 'Válido', 'table-success'
- 
- 
-def _load_certificates_data():
-    if not CERTIFICATES_DATA_FILE.exists():
-        return []
- 
+def _describe_certificate_issuer(issuer):
+    labels = {
+        'CN': 'Nome da autoridade',
+        'O': 'Organização',
+        'OU': 'Unidade organizacional',
+        'L': 'Localidade',
+        'S': 'Estado ou região',
+        'ST': 'Estado ou região',
+        'C': 'País',
+    }
+    # Windows can quote DN values or escape separator characters inside them.
+    attribute = re.compile(
+        r'\s*([A-Za-z0-9][A-Za-z0-9.-]*)\s*=\s*("(?:[^"\\]|\\.|"")*"|(?:\\.|[^,;+"\\])*)'
+    )
+    position = 0
+    fields = []
+    common_name = organization = ''
+    while position < len(issuer):
+        match = attribute.match(issuer, position)
+        if match is None:
+            return issuer, []
+        key, value = match.groups()
+        key = key.upper()
+        value = value.strip()
+        if value.startswith('"') and value.endswith('"'):
+            value = value[1:-1].replace('""', '"')
+        value = re.sub(r'\\([,;+"\\=<># ])', r'\1', value)
+        if value and key in labels:
+            fields.append((labels[key], 'Reino Unido (GB)' if key == 'C' and value.upper() == 'GB' else value))
+            if key == 'CN' and not common_name:
+                common_name = value
+            if key == 'O' and not organization:
+                organization = value
+
+        position = match.end()
+        if position == len(issuer):
+            break
+        separator = re.match(r'\s*[,;+]\s*', issuer[position:])
+        if not separator or position + separator.end() == len(issuer):
+            return issuer, []
+        position += separator.end()
+    return common_name or organization or issuer, fields
+
+
+def _load_certificate_inventory(*, validate_sql=False):
+    inventory = {
+        'certificates': [],
+        'state': 'missing',
+        'updated_at': None,
+    }
     try:
-        raw = json.loads(CERTIFICATES_DATA_FILE.read_text(encoding='utf-8'))
-    except Exception as e:
-        _log_certificados(f'Falha ao ler JSON de certificados: {e}')
-        return []
- 
-    if isinstance(raw, dict):
-        raw = [raw]
- 
-    certificates = []
-    for item in raw if isinstance(raw, list) else []:
-        thumbprint = item.get('thumbprint') or item.get('Thumbprint')
-        subject = item.get('subject') or item.get('Subject')
-        issuer = item.get('issuer') or item.get('Issuer')
-        not_after = item.get('notAfter') or item.get('NotAfter')
- 
-        expiration_dt = _parse_certificate_expiration(not_after)
-        status_text, status_class = _get_certificate_status(expiration_dt)
-        expiration_display = expiration_dt.strftime('%d/%m/%Y %H:%M:%S') if expiration_dt else str(not_after or '')
- 
-        certificates.append({
+        with CERTIFICATES_DATA_FILE.open(encoding='utf-8-sig') as report:
+            raw = json.load(report)
+            modified_at = os.fstat(report.fileno()).st_mtime
+        if not isinstance(raw, (dict, list)) or (
+            isinstance(raw, list) and any(not isinstance(item, dict) for item in raw)
+        ):
+            raise ValueError('Estrutura inesperada do relatório')
+    except FileNotFoundError:
+        return inventory
+    except (OSError, ValueError) as e:
+        _log_certificados('read', str(e))
+        inventory['state'] = 'unreadable'
+        return inventory
+
+    if validate_sql:
+        try:
+            from services.certificate_reader import project_payload
+            raw = project_payload(raw, audit_surface='validade_certificados')
+        except Exception:
+            pass
+
+    records = [raw] if isinstance(raw, dict) else raw
+    inventory['state'] = 'ready' if records else 'empty'
+    inventory['updated_at'] = datetime.fromtimestamp(modified_at, timezone.utc).strftime('%d/%m/%Y às %H:%M UTC')
+    now = datetime.now(timezone.utc)
+    for item in records:
+        thumbprint = str(item.get('thumbprint') or item.get('Thumbprint') or '').strip()
+        subject = str(item.get('subject') or item.get('Subject') or '').strip()
+        issuer = str(item.get('issuer') or item.get('Issuer') or '').strip()
+        issuer_name, issuer_fields = _describe_certificate_issuer(issuer)
+        not_after = str(item.get('notAfter') or item.get('NotAfter') or '').strip()
+        expiration = _parse_certificate_expiration(not_after)
+        status = 'unknown'
+        relative = 'Vencimento indisponível'
+        if expiration is not None and expiration.utcoffset() is not None:
+            expiration = expiration.astimezone(timezone.utc)
+            delta = expiration - now
+            days = abs(delta).days
+            if delta < timedelta(0):
+                status = 'expired'
+                relative = f'Venceu há {days} {"dia" if days == 1 else "dias"}' if days else 'Venceu há menos de 1 dia'
+            else:
+                status = 'warning' if delta < timedelta(days=30) else 'valid'
+                relative = f'Vence em {days} {"dia" if days == 1 else "dias"}' if days else 'Vence em menos de 1 dia'
+        else:
+            expiration = None
+
+        inventory['certificates'].append({
             'thumbprint': thumbprint,
             'subject': subject,
+            'name': subject[3:] if subject.upper().startswith('CN=') and ',' not in subject else subject,
             'issuer': issuer,
-            'notAfter': expiration_display,
-            'status_text': status_text,
-            'status_class': status_class
+            'issuer_name': issuer_name,
+            'issuer_fields': issuer_fields,
+            'notAfter': not_after,
+            'expiration_iso': expiration.isoformat() if expiration else '',
+            'expiration_date': expiration.strftime('%d/%m/%Y') if expiration else '',
+            'expiration_time': expiration.strftime('%H:%M:%S UTC') if expiration else '',
+            'status': status,
+            'relative': relative,
         })
- 
-    return certificates
+    inventory['certificates'].sort(key=lambda cert: (not cert['expiration_iso'], cert['expiration_iso']))
+    return inventory
  
  
 @app.route('/validade-certificados')
 @login_required
 def validade_certificados():
-    certificates = _load_certificates_data()
-    no_data_message = None
-    if not certificates:
-        no_data_message = 'Nenhum dado disponível'
+    return render_template('validade_certificados.html', inventory=_load_certificate_inventory(validate_sql=True))
+
+
+@app.get('/api/certificados/logs')
+@login_required
+def api_certificados_logs():
+    try:
+        response = jsonify({'events': _load_certificate_logs()})
+    except OSError:
+        app.logger.warning('Não foi possível ler os eventos da coleta de certificados.')
+        return jsonify({'message': 'O histórico da coleta está indisponível.'}), 503
+    response.cache_control.no_store = True
+    return response
+
+
+def _certificate_refresh_error(code, detail=''):
+    _log_certificados(code, detail)
+    return jsonify({'status': 'error', 'message': 'A coleta falhou. Consulte o histórico da coleta nesta tela.'}), 500
  
-    _log_certificados('Página de validade de certificados acessada')
-    return render_template('validade_certificados.html', certificates=certificates, no_data_message=no_data_message)
  
- 
-@app.route('/api/certificados/refresh')
+@app.post('/api/certificados/refresh')
 @login_required
 def api_certificados_refresh():
+    if not _certificate_refresh_lock.acquire(blocking=False):
+        return jsonify({'status': 'error', 'message': 'Já existe uma coleta em andamento.'}), 409
     try:
         if not (base_dir / 'coleta_dados_acraby.py').exists():
             raise FileNotFoundError('Script coleta_dados_acraby.py não encontrado')
@@ -5922,15 +6069,29 @@ def api_certificados_refresh():
         command = [sys.executable, str(base_dir / 'coleta_dados_acraby.py')]
         result = subprocess.run(command, capture_output=True, text=True, timeout=300)
         if result.returncode != 0:
-            raise RuntimeError(f'Erro ao executar script: {result.stderr.strip() or result.stdout.strip()}')
+            detail = '\n'.join(part.strip() for part in (result.stderr, result.stdout) if part)
+            code = {1: 'credentials', 2: 'remote', 3: 'no_response', 4: 'invalid_response', 5: 'publish'}.get(
+                result.returncode, 'failure',
+            )
+            if code == 'remote' and any(text in detail.casefold() for text in ('access is denied', 'acesso negado')):
+                code = 'access_denied'
+            return _certificate_refresh_error(code, detail)
  
-        certificates = _load_certificates_data()
-        _log_certificados('Refresh de certificados realizado com sucesso')
-        return jsonify({'status': 'success', 'data': certificates})
+        inventory = _load_certificate_inventory()
+        if inventory['state'] not in ('ready', 'empty'):
+            return _certificate_refresh_error('failure', 'Relatório indisponível após execução do coletor')
+        _log_certificados('empty' if inventory['state'] == 'empty' else 'success')
+        return jsonify({
+            'status': 'success',
+            'html': render_template('components/certificate_inventory.html', inventory=inventory),
+        })
  
+    except subprocess.TimeoutExpired:
+        return _certificate_refresh_error('timeout')
     except Exception as e:
-        _log_certificados(f'Falha ao atualizar certificados: {e}')
-        return jsonify({'status': 'error', 'message': str(e)}), 500
+        return _certificate_refresh_error('failure', str(e))
+    finally:
+        _certificate_refresh_lock.release()
 
 # === ROTAS DE REGIONAIS ===
 
@@ -9302,6 +9463,46 @@ def _save_admin_baseline(baseline: dict):
 # ---------------------------------------------------------------------------
 # Monitoramento de logins / admins nos FortiGates
 # ---------------------------------------------------------------------------
+@app.get('/api/admin-monitor/ad')
+@app.get('/api/admin-monitor/ad/<sid>')
+@login_required
+def api_admin_monitor_ad(sid=None):
+    if not can_operate_sentinel(_current_user_groups()):
+        return jsonify(error='Acesso não autorizado'), 403
+    try:
+        offset = int(request.args.get('offset', '0'))
+        limit = int(request.args.get('limit', '20'))
+        if offset < 0 or not 1 <= limit <= 100:
+            raise ValueError()
+    except ValueError:
+        return jsonify(error='Página ou limite inválido'), 400
+    try:
+        return jsonify(monitor_data(ENV_CONFIG, authorized=True, sid=sid, offset=offset, limit=limit))
+    except LookupError:
+        return jsonify(error='Conta fora do escopo ativo'), 404
+    except Exception as exc:
+        current_app.logger.warning('Monitor AD indisponivel; reason=%s', type(exc).__name__)
+        return jsonify(error='Não foi possível consultar o AlertAD. Tente atualizar novamente.'), 503
+
+
+@app.post('/api/admin-monitor/ad-refresh')
+@app.get('/api/admin-monitor/ad-refresh/<request_id>')
+@login_required
+def api_admin_monitor_refresh(request_id=None):
+    if not can_operate_sentinel(_current_user_groups()):
+        return jsonify(error='Acesso não autorizado'), 403
+    if request.method == 'POST' and request.headers.get('Origin') not in {None, request.host_url.rstrip('/')}:
+        return jsonify(error='Origem inválida'), 403
+    try:
+        data = manual_refresh_data(ENV_CONFIG, authorized=True, request_id=request_id)
+        return jsonify(data), 202 if data['status'] in {'pending', 'running'} else 200
+    except LookupError:
+        return jsonify(error='Pedido de atualização não encontrado ou substituído.'), 404
+    except Exception as exc:
+        current_app.logger.warning('Atualização manual AD indisponível; reason=%s', type(exc).__name__)
+        return jsonify(error='Não foi possível solicitar a consulta extra. Confira o worker de validade e a permissão de gravação do pedido.'), 503
+
+
 @app.route('/admin-logins')
 @login_required
 def listar_admin_logins(return_data=False):
@@ -9313,6 +9514,17 @@ def listar_admin_logins(return_data=False):
     erros = []
     dispositivos = {}  # {device_key: {...}}
 
+    if not return_data and request.args.get('area') == 'ad':
+        cached, baseline = _admin_leitura_sql(
+            _carregar_cache_dashboard('admins') or {}, _load_admin_baseline(), audit_surface='admin_logins')
+        cached = classify_snapshot(cached)
+        return render_template('admin_logins.html',
+            dispositivos=cached.get('dispositivos', {}), baseline=baseline,
+            total_disp=cached.get('total_disp', 0), total_alertas=cached.get('total_alertas', 0),
+            total_offline=cached.get('total_offline', 0), total_sem_perm=cached.get('total_sem_perm', 0),
+            total_indisponivel=cached.get('total_indisponivel', 0), total_ok=cached.get('total_ok', 0),
+            admin_eventos=cached.get('admin_eventos', []), cache_atualizado_em=cached.get('atualizado_em'))
+
     adom = _get_fortimanager_adom()
     baseline = _load_admin_baseline()
     cache_anterior = _carregar_cache_dashboard("admins") or {}
@@ -9322,6 +9534,7 @@ def listar_admin_logins(return_data=False):
         cached = _carregar_cache_dashboard("admins", ttl_seconds=1800)
         if cached:
             cached, baseline = _admin_leitura_sql(cached, baseline, audit_surface='admin_logins')
+            cached = classify_snapshot(cached)
             if return_data:
                 return cached
             return render_template(
@@ -9334,7 +9547,7 @@ def listar_admin_logins(return_data=False):
                 total_sem_perm=cached.get("total_sem_perm", 0),
                 total_indisponivel=cached.get("total_indisponivel", 0),
                 total_ok=cached.get("total_ok", 0),
-                admin_eventos=[],
+                admin_eventos=cached.get('admin_eventos', []),
                 cache_atualizado_em=cached.get("atualizado_em"),
                 usando_cache=True,
             )
@@ -9488,16 +9701,19 @@ def listar_admin_logins(return_data=False):
     except Exception as exc:
         erros.append(f"FortiAnalyzer admins: {exc}")
 
-    # --- Totais ---
-    total_disp        = len(dispositivos)
-    total_alertas     = sum(1 for d in dispositivos.values() if d.get("novos") or d.get("removidos"))
-    total_offline     = sum(1 for d in dispositivos.values() if d.get("offline"))
-    total_sem_perm    = sum(1 for d in dispositivos.values() if d.get("sem_permissao"))
-    total_indisponivel = sum(1 for d in dispositivos.values() if d.get("consulta_indisponivel"))
-    total_ok          = total_disp - total_alertas - total_offline - total_sem_perm - total_indisponivel
+    # Condições independentes compartilhadas pelos contadores e filtros.
+    classified = classify_snapshot({'dispositivos': dispositivos})
+    dispositivos = classified['dispositivos']
+    total_disp = classified['total_disp']
+    total_alertas = classified['total_alertas']
+    total_offline = classified['total_offline']
+    total_sem_perm = classified['total_sem_perm']
+    total_indisponivel = classified['total_indisponivel']
+    total_ok = classified['total_ok']
 
     admin_snapshot = {
         "atualizado_em": datetime.now().isoformat(),
+        "admin_eventos": cache_anterior.get('admin_eventos', []),
         "dispositivos": dispositivos,
         "total_disp": total_disp,
         "total_alertas": total_alertas,
@@ -9506,8 +9722,8 @@ def listar_admin_logins(return_data=False):
         "total_indisponivel": total_indisponivel,
         "total_ok": total_ok,
     }
-    _salvar_cache_dashboard("admins", admin_snapshot)
     if return_data:
+        _salvar_cache_dashboard("admins", admin_snapshot)
         return admin_snapshot
 
     for err in erros:
@@ -9520,7 +9736,10 @@ def listar_admin_logins(return_data=False):
         minutos = int(ENV_CONFIG.get("fortianalyzer", {}).get("admin_monitor_minutes_back", 1440))
         admin_eventos = faz_ev.get_admin_events(minutes_back=minutos, limit=200)
     except Exception:
-        pass  # eventos são opcionais; não bloqueia o dashboard
+        erros.append('Histórico de administradores indisponível no FortiAnalyzer.')
+
+    admin_snapshot['admin_eventos'] = admin_eventos
+    _salvar_cache_dashboard('admins', admin_snapshot)
 
     return render_template(
         'admin_logins.html',
@@ -9534,6 +9753,7 @@ def listar_admin_logins(return_data=False):
         total_ok=total_ok,
         admin_eventos=admin_eventos,
         cache_atualizado_em=admin_snapshot.get("atualizado_em"),
+        admin_monitor_refresh_errors=len(erros),
         usando_cache=False,
     )
 
@@ -9682,6 +9902,22 @@ def admin_logins_debug():
     return f"<html><body style='background:#121212;padding:1rem'>{html}</body></html>"
 
 
+def _vms_cadastro_leitura_sql(records, *, audit_surface):
+    from services import vm_storage
+    if vm_storage.enabled():
+        return records
+    try:
+        from services.vm_catalog_reader import FIELDS, project_records
+        safe = [{field: item[field] for field in FIELDS if field in item} for item in records]
+        projected = project_records(safe, audit_surface=audit_surface)
+        if len(projected) != len(records):
+            return records
+        return [dict(original, **{field: metadata[field] for field in FIELDS if field in original and field in metadata})
+                for original, metadata in zip(records, projected)]
+    except Exception:
+        return records
+
+
 @app.route('/vms')
 @login_required
 def listar_vms():
@@ -9689,6 +9925,7 @@ def listar_vms():
     try:
         # Carrega as VMs cadastradas
         vms = carregar_vms_cadastradas()
+        vms = _vms_cadastro_leitura_sql(vms, audit_surface='vms')
         
         # Obtém as regionais
         regionais = set()
@@ -9696,8 +9933,11 @@ def listar_vms():
             if "regional" in vm and vm["regional"]:
                 regionais.add(vm["regional"])
         
-        return render_template('vms.html', vms=vms, regionais=sorted(regionais))
+        return render_template('vms.html', vms=[_sanitize_vm(vm) for vm in vms], regionais=sorted(regionais))
     except Exception as e:
+        failure = _vm_storage_failure(e)
+        if failure is not None:
+            return failure
         flash(f"Erro ao carregar página de VMs: {str(e)}", "error")
         return render_template('vms.html', vms=[], regionais=[])
 
@@ -9720,8 +9960,12 @@ def vm_relatorio(vm_id):
             flash("VM não encontrada", "danger")
             return redirect(url_for('listar_vms'))
         
-        return render_template('vm_relatorio_simples.html', vm=vm, vm_id=vm_id)
+        vm = _vms_cadastro_leitura_sql([vm], audit_surface='relatorio_vm')[0]
+        return render_template('vm_relatorio_simples.html', vm=_sanitize_vm(vm), vm_id=vm_id)
     except Exception as e:
+        failure = _vm_storage_failure(e)
+        if failure is not None:
+            return failure
         flash(f"Erro ao carregar relatório da VM: {str(e)}", "danger")
         return redirect(url_for('listar_vms'))
 
@@ -9941,6 +10185,9 @@ def cadastrar_vm():
 # Funções para gerenciar o cadastro de VMs
 def carregar_vms_cadastradas():
     """Carrega as VMs cadastradas no sistema"""
+    from services import vm_storage
+    if vm_storage.enabled():
+        return vm_storage.list_native()
     try:
         # Verifica se o diretório de dados existe
         data_dir = os.path.join(PROJECT_ROOT, 'data')
@@ -9964,22 +10211,32 @@ def carregar_vms_cadastradas():
         print(f"Erro ao carregar VMs cadastradas: {str(e)}")
         return []
 
+def _vm_storage_failure(error):
+    from services import vm_storage
+    from services.vm_repository import VMRepositoryError
+    if isinstance(error, VMRepositoryError):
+        return vm_storage.http_error(error)
+    return None
+
+
 def _sanitize_vm(vm: dict) -> dict:
     """Remove dados sensiveis antes de retornar ao cliente."""
     if not isinstance(vm, dict):
-        if resolved and not resolved.get("fortimanager_inventory_available", True):
-            return {
-                "success": False,
-                "message": "Inventário do FortiManager indisponível",
-                "status": "fortimanager_inventory_unavailable",
-                "resolved": resolved,
-                "interfaces": []
-            }
-
         return {}
-    clean = dict(vm)
-    clean.pop("password", None)
-    return clean
+    private_fields = {
+        'password', 'senha', 'secret', 'client_secret', 'token', 'access_token',
+        'refresh_token', 'credential_ref', 'credentials', 'authorization', 'private_key',
+    }
+
+    def clean(value):
+        if isinstance(value, dict):
+            return {key: clean(item) for key, item in value.items()
+                    if not isinstance(key, str) or key.casefold() not in private_fields}
+        if isinstance(value, list):
+            return [clean(item) for item in value]
+        return value
+
+    return clean(vm)
 
 def _ensure_trusted_host(ip: str):
     """Garante que o IP esteja em TrustedHosts (WinRM)."""
@@ -10019,6 +10276,9 @@ def _ensure_trusted_host(ip: str):
 
 def _get_vm_credentials(vm: dict) -> tuple:
     """Retorna credenciais padrao do server_manager com fallback da VM."""
+    from services import vm_storage
+    if vm_storage.enabled():
+        return vm_storage.credentials(vm)
     sm_cfg = ENV_CONFIG.get("server_manager", {}) if isinstance(ENV_CONFIG.get("server_manager", {}), dict) else {}
     username = sm_cfg.get("username")
     password = sm_cfg.get("password")
@@ -10031,6 +10291,10 @@ def _get_vm_credentials(vm: dict) -> tuple:
 
 def cadastrar_vm_no_sistema(nome, ip, usuario, senha, regional, descricao=""):
     """Cadastra uma VM no sistema"""
+    from services import vm_storage
+    if vm_storage.enabled():
+        vm = vm_storage.create(nome, ip, usuario, senha, regional, descricao)
+        return {"success": True, "message": "VM cadastrada no SQL.", "vm": vm}
     try:
         # Carrega as VMs existentes
         vms = carregar_vms_cadastradas()
@@ -10070,6 +10334,10 @@ def cadastrar_vm_no_sistema(nome, ip, usuario, senha, regional, descricao=""):
 
 def remover_vm_do_sistema(vm_id):
     """Remove uma VM do sistema"""
+    from services import vm_storage
+    if vm_storage.enabled():
+        vm_storage.remove(vm_id)
+        return {"success": True, "message": "VM removida do SQL."}
     try:
         # Carrega as VMs existentes
         vms = carregar_vms_cadastradas()
@@ -10096,6 +10364,15 @@ def remover_vm_do_sistema(vm_id):
 
 def atualizar_status_vm(vm_id, status, detalhes=None):
     """Atualiza o status de uma VM"""
+    from services import vm_storage
+    if vm_storage.enabled():
+        vm = vm_storage.repository().get(vm_id).native()
+        from datetime import timezone
+        fields = {"status": status, "last_check": datetime.now(timezone.utc).isoformat()}
+        if detalhes is not None:
+            fields['details'] = detalhes
+        vm_storage.declare(vm_id, fields, expected_ip=vm['ip'], origin='operador')
+        return {"success": True, "message": "Declaracao gravada no SQL."}
     try:
         # Carrega as VMs existentes
         vms = carregar_vms_cadastradas()
@@ -10126,6 +10403,10 @@ def atualizar_status_vm(vm_id, status, detalhes=None):
 # Função para verificar uma VM
 def verificar_vm(vm_id):
     """Verifica uma VM específica e atualiza suas informações"""
+    from services import vm_storage
+    if vm_storage.enabled():
+        # Reuse the real callback path instead of persisting the legacy simulation.
+        return verificar_vm_completo(vm_id)
     try:
         # Carrega as VMs cadastradas
         vms = carregar_vms_cadastradas()
@@ -10224,8 +10505,12 @@ def api_listar_vms():
     try:
         # Carrega as VMs cadastradas
         vms = carregar_vms_cadastradas()
+        vms = _vms_cadastro_leitura_sql(vms, audit_surface='api_vms')
         return jsonify({"success": True, "vms": [_sanitize_vm(vm) for vm in vms]})
     except Exception as e:
+        failure = _vm_storage_failure(e)
+        if failure is not None:
+            return failure
         return jsonify({"success": False, "message": f"Erro ao listar VMs: {str(e)}"})
 
 @app.route('/api/vms/regional/<regional>')
@@ -10238,9 +10523,13 @@ def api_listar_vms_regional(regional):
         
         # Filtra as VMs da regional
         vms_regional = [vm for vm in todas_vms if vm.get("regional") == regional]
+        vms_regional = _vms_cadastro_leitura_sql(vms_regional, audit_surface='api_vms_regional')
         
         return jsonify({"success": True, "vms": [_sanitize_vm(vm) for vm in vms_regional], "regional": regional})
     except Exception as e:
+        failure = _vm_storage_failure(e)
+        if failure is not None:
+            return failure
         return jsonify({"success": False, "message": f"Erro ao listar VMs da regional {regional}: {str(e)}"})
 
 @app.route('/api/vms/<vm_id>/detalhes')
@@ -10290,6 +10579,9 @@ def api_detalhes_vm(vm_id):
 
         return jsonify({"success": True, "vm": vm_info})
     except Exception as e:
+        failure = _vm_storage_failure(e)
+        if failure is not None:
+            return failure
         return jsonify({"success": False, "message": f"Erro ao obter detalhes da VM: {str(e)}"})
 
 @app.route('/api/vms/<vm_id>/servicos')
@@ -10335,6 +10627,9 @@ def api_servicos_vm(vm_id):
         
         return jsonify(result)
     except Exception as e:
+        failure = _vm_storage_failure(e)
+        if failure is not None:
+            return failure
         return jsonify({"success": False, "message": f"Erro ao obter serviços da VM: {str(e)}"})
 
 @app.route('/api/vms/<vm_id>/relatorio')
@@ -10389,6 +10684,9 @@ def api_relatorio_vm(vm_id):
         
         return jsonify(relatorio)
     except Exception as e:
+        failure = _vm_storage_failure(e)
+        if failure is not None:
+            return failure
         app.logger.exception("Erro ao gerar relatório")
         return jsonify({"success": False, "message": f"Erro ao gerar relatório da VM: {str(e)}"})
 
@@ -10435,6 +10733,9 @@ def api_logs_vm(vm_id):
         
         return jsonify(result)
     except Exception as e:
+        failure = _vm_storage_failure(e)
+        if failure is not None:
+            return failure
         return jsonify({"success": False, "message": f"Erro ao obter logs da VM: {str(e)}"})
 
 @app.route('/api/vms/<vm_id>/conectar', methods=['POST'])
@@ -10483,15 +10784,10 @@ def api_conectar_vm(vm_id):
         client_ip = (request.remote_addr or "").strip()
         is_local = client_ip in {server_ip, "127.0.0.1", "::1"}
 
-        # Credenciais padrao do server_manager (environment.json)
-        sm_cfg = ENV_CONFIG.get("server_manager", {}) if isinstance(ENV_CONFIG.get("server_manager", {}), dict) else {}
-        sm_user = sm_cfg.get("username")
-        sm_pass = sm_cfg.get("password")
-
-        # Fallback para credenciais da VM, se necessário
-        if not sm_user or not sm_pass:
-            sm_user = vm.get("username")
-            sm_pass = vm.get("password")
+        from services import vm_storage
+        sql_only = vm_storage.enabled()
+        # SQL mode prompts in RDP; do not copy protected credentials into cmdkey.
+        sm_user, sm_pass = (None, None) if sql_only else _get_vm_credentials(vm)
 
         if sm_user and sm_pass:
             subprocess.run(
@@ -10518,6 +10814,9 @@ def api_conectar_vm(vm_id):
         subprocess.Popen(["mstsc", f"/v:{ip}"])
         return jsonify({"success": True, "message": f"Conexao RDP iniciada para {ip}"})
     except Exception as e:
+        failure = _vm_storage_failure(e)
+        if failure is not None:
+            return failure
         return jsonify({"success": False, "message": f"Erro ao iniciar RDP: {str(e)}"})
 
 @app.route('/api/vms/<vm_id>/verificar', methods=['POST'])
@@ -10527,8 +10826,11 @@ def api_verificar_vm(vm_id):
     try:
         # Verifica a VM usando o novo módulo
         resultado = verificar_vm_completo(vm_id)
-        return jsonify(resultado)
+        return jsonify(_sanitize_vm(resultado))
     except Exception as e:
+        failure = _vm_storage_failure(e)
+        if failure is not None:
+            return failure
         return jsonify({"success": False, "message": f"Erro ao verificar VM: {str(e)}"})
 
 @app.route('/api/vms/relatorio')
@@ -10538,6 +10840,7 @@ def api_relatorio_vms():
     try:
         # Carrega as VMs cadastradas
         vms = carregar_vms_cadastradas()
+        vms = _vms_cadastro_leitura_sql(vms, audit_surface='exportacao_vms')
         
         # Gera o relatório em Excel
         import pandas as pd
@@ -10570,6 +10873,9 @@ def api_relatorio_vms():
         
         return jsonify({"success": True, "file": file_name})
     except Exception as e:
+        failure = _vm_storage_failure(e)
+        if failure is not None:
+            return failure
         return jsonify({"success": False, "message": f"Erro ao gerar relatório: {str(e)}"})
 
 @app.route('/api/vms/cadastrar', methods=['POST'])
@@ -10605,8 +10911,11 @@ def api_cadastrar_vm():
             data.get('descricao', '')
         )
         
-        return jsonify(resultado)
+        return jsonify(_sanitize_vm(resultado))
     except Exception as e:
+        failure = _vm_storage_failure(e)
+        if failure is not None:
+            return failure
         return jsonify({"success": False, "message": f"Erro ao cadastrar VM: {str(e)}"})
 
 @app.route('/api/vms/remover/<vm_id>', methods=['DELETE', 'POST'])
@@ -10617,6 +10926,9 @@ def api_remover_vm(vm_id):
         resultado = remover_vm_do_sistema(vm_id)
         return jsonify(resultado)
     except Exception as e:
+        failure = _vm_storage_failure(e)
+        if failure is not None:
+            return failure
         return jsonify({"success": False, "message": f"Erro ao remover VM: {str(e)}"})
 
 

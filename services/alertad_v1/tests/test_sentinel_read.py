@@ -75,7 +75,7 @@ class SentinelAlertReaderTests(unittest.TestCase):
 
         status = SentinelAlertReader(self.database).status()
 
-        self.assertEqual(5, status.schema_version)
+        self.assertEqual(7, status.schema_version)
         self.assertEqual("dry_run", status.database_mode)
         self.assertEqual(1, status.events)
         self.assertEqual(0, status.pending_deliveries)

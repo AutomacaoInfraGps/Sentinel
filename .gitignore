@@ -112,6 +112,7 @@ _investigate_*.py
 _sync_regionals.py
 _scan_git.py
 test_*.py
+!/services/alertad_v2/tests/test_*.py
 tmp_*.py
 debug_*.py
 MIGRATION_PLAN.md

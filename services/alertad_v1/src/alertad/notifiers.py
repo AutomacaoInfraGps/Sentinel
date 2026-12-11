@@ -16,7 +16,7 @@ from .graph import (
     GraphAuthenticationError,
     TokenProvider,
 )
-from .models import ADGroupEvent
+from .models import ADGroupEvent, AccountNotification
 
 
 GRAPH_BASE = "https://graph.microsoft.com/v1.0"
@@ -134,10 +134,12 @@ class GraphEmailNotifier:
         )
         return cls(provider, sender, recipients, http or _default_http_client())
 
-    def send(self, event: ADGroupEvent, message: str) -> DeliveryResult:
+    def send(self, event: ADGroupEvent | AccountNotification, message: str) -> DeliveryResult:
         payload = {
             "message": {
-                "subject": f"[Sentinel][AD] Alteração no grupo {event.target_user_name}",
+                "subject": (f"[Sentinel][AD] Monitoramento da conta {event.target_user_name}"
+                            if isinstance(event, AccountNotification)
+                            else f"[Sentinel][AD] Alteração no grupo {event.target_user_name}"),
                 "body": {"contentType": "HTML", "content": format_alert_html(message)},
                 "toRecipients": [
                     {"emailAddress": {"address": address}}

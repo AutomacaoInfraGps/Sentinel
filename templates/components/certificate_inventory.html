@@ -1,0 +1,108 @@
+{% set labels = {'expired': 'Vencido', 'warning': 'A vencer', 'valid': 'Em dia', 'unknown': 'Data desconhecida'} %}
+{% set icons = {'expired': 'exclamation-circle', 'warning': 'clock', 'valid': 'check-circle', 'unknown': 'question-circle'} %}
+
+<section class="certificate-register" aria-label="Certificados monitorados">
+    {% if inventory.state == 'ready' %}
+    <div class="certificate-toolbar" data-certificate-toolbar hidden>
+        <label>
+            <span>Buscar certificado</span>
+            <input class="form-control" type="search" data-certificate-search placeholder="Nome, emissor ou thumbprint">
+        </label>
+        <label>
+            <span>Situação</span>
+            <select class="form-select" data-certificate-status>
+                <option value="all">Todas</option>
+                <option value="expired">Vencidos</option>
+                <option value="warning">A vencer (menos de 30 dias)</option>
+                <option value="valid">Em dia</option>
+                <option value="unknown">Data desconhecida</option>
+            </select>
+        </label>
+        <label>
+            <span>Ordenar por vencimento</span>
+            <select class="form-select" data-certificate-order>
+                <option value="asc">Mais antigo primeiro</option>
+                <option value="desc">Mais recente primeiro</option>
+            </select>
+        </label>
+    </div>
+    <ul class="certificate-list" role="list" data-certificate-list>
+        {% for cert in inventory.certificates %}
+        <li data-status="{{ cert.status }}" data-expiration="{{ cert.expiration_iso }}" data-search="{{ cert.subject }} {{ cert.issuer }} {{ cert.issuer_fields|map(attribute=1)|join(' ') }} {{ cert.thumbprint }}">
+            <details class="certificate-entry">
+                <summary class="certificate-row">
+                    <span class="certificate-name">
+                        <i class="bi bi-file-earmark-lock" aria-hidden="true"></i>
+                        <span>
+                            <strong>{{ cert.name or 'Assunto não informado' }}</strong>
+                            <span class="certificate-issuer">{% if cert.issuer_name %}<span>Emissor</span> · {{ cert.issuer_name }}{% else %}Emissor não informado{% endif %}</span>
+                        </span>
+                    </span>
+                    <span class="certificate-date">
+                        {% if cert.expiration_iso %}
+                        <time datetime="{{ cert.expiration_iso }}">{{ cert.expiration_date }}</time>
+                        {% endif %}
+                        <span>{{ cert.relative }}</span>
+                    </span>
+                    <span class="certificate-status" data-status="{{ cert.status }}">
+                        <i class="bi bi-{{ icons[cert.status] }}" aria-hidden="true"></i>{{ labels[cert.status] }}
+                    </span>
+                    <i class="bi bi-chevron-down certificate-chevron" aria-hidden="true"></i>
+                </summary>
+                <dl class="certificate-details">
+                    <div><dt>Assunto</dt><dd>{{ cert.subject or 'Não informado' }}</dd></div>
+                    <div><dt>Thumbprint</dt><dd class="certificate-code">{{ cert.thumbprint or 'Não informado' }}</dd></div>
+                    {% if cert.expiration_time %}
+                    <div><dt>Hora do vencimento</dt><dd>{{ cert.expiration_time }}</dd></div>
+                    {% elif cert.notAfter %}
+                    <div><dt>Data no relatório</dt><dd>{{ cert.notAfter }}</dd></div>
+                    {% endif %}
+                </dl>
+                <div class="certificate-issuer-details">
+                    <h3>Emissor do certificado</h3>
+                    <p>Identifica a autoridade certificadora que emitiu e assinou o certificado.</p>
+                    {% if cert.issuer_fields %}
+                    <dl>
+                        {% for label, value in cert.issuer_fields %}
+                        <div><dt>{{ label }}</dt><dd>{{ value }}</dd></div>
+                        {% endfor %}
+                    </dl>
+                    <details class="certificate-issuer-original">
+                        <summary>Ver identificação original</summary>
+                        <code>{{ cert.issuer }}</code>
+                    </details>
+                    {% else %}
+                    <div class="certificate-issuer-unstructured">{{ cert.issuer or 'Emissor não informado no relatório.' }}</div>
+                    {% endif %}
+                </div>
+            </details>
+        </li>
+        {% endfor %}
+    </ul>
+    <div class="certificate-empty" data-certificate-no-matches hidden>
+        <strong>Nenhum certificado corresponde aos filtros</strong>
+        <button class="btn btn-link" type="button" data-certificate-reset>Limpar filtros</button>
+    </div>
+    {% else %}
+    <div class="certificate-empty">
+        <i class="bi bi-file-earmark-text" aria-hidden="true"></i>
+        {% if inventory.state == 'empty' %}
+        <strong>Nenhum certificado no relatório</strong>
+        {% elif inventory.state == 'unreadable' %}
+        <strong>Relatório indisponível para leitura</strong>
+        <p>Tente atualizar a coleta. Se o erro persistir, consulte o histórico nesta tela.</p>
+        {% else %}
+        <strong>Relatório ainda indisponível</strong>
+        <p>Atualize a coleta para carregar os certificados.</p>
+        {% endif %}
+    </div>
+    {% endif %}
+</section>
+<div class="certificate-meta">
+    {% if inventory.state == 'ready' %}
+    <p data-certificate-count role="status">Exibindo {{ inventory.certificates|length }} de {{ inventory.certificates|length }}</p>
+    {% endif %}
+    {% if inventory.updated_at %}
+    <p>Arquivo atualizado em {{ inventory.updated_at }}</p>
+    {% endif %}
+</div>

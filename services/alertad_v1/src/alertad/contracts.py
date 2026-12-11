@@ -5,7 +5,7 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Protocol
 
-from .models import ADGroupEvent
+from .models import ADGroupEvent, AccountNotification
 
 
 MAX_EVENT_BATCH_SIZE = 500
@@ -156,6 +156,40 @@ class DirectoryResolver(Protocol):
     def resolve_sid(self, sid: str) -> DirectoryResolution: ...
 
 
+@dataclass(frozen=True)
+class DirectoryLockoutState:
+    locked_out: bool
+    locked_at_utc: datetime | None
+    source_server: str
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.locked_out, bool) or not self.source_server.strip():
+            raise ValueError("Estado de bloqueio deve informar booleano e servidor")
+        if self.locked_at_utc is not None and self.locked_at_utc.tzinfo is None:
+            raise ValueError("Data do bloqueio deve possuir fuso horário")
+
+
+class DirectoryLockoutReader(Protocol):
+    def read_lockout(self, sid: str) -> DirectoryLockoutState: ...
+
+
+@dataclass(frozen=True)
+class DirectoryPasswordExpiry:
+    expires_at_utc: datetime | None
+    password_last_set_utc: datetime | None
+    never_expires: bool = False
+    must_change: bool = False
+
+    def __post_init__(self) -> None:
+        if type(self.never_expires) is not bool or type(self.must_change) is not bool:
+            raise ValueError('Indicadores de validade inválidos')
+        for value in (self.expires_at_utc, self.password_last_set_utc):
+            if value is not None and value.tzinfo is None:
+                raise ValueError('Validade de senha exige data com fuso')
+        if not (self.never_expires or self.must_change) and self.expires_at_utc is None:
+            raise ValueError('Validade de senha ausente')
+
+
 class OccurrenceCategory(StrEnum):
     INVALID_EVENT = "invalid_event"
     PERMANENT_DELIVERY_ERROR = "permanent_delivery_error"
@@ -188,4 +222,4 @@ class OccurrenceStore(Protocol):
 class Notifier(Protocol):
     channel: str
 
-    def send(self, event: ADGroupEvent, message: str) -> DeliveryResult: ...
+    def send(self, event: ADGroupEvent | AccountNotification, message: str) -> DeliveryResult: ...

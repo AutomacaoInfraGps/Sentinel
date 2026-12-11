@@ -32,6 +32,73 @@ EVENT_DEFINITIONS: dict[int, EventDefinition] = {
     4757: EventDefinition(Action.REMOVE, GroupScope.UNIVERSAL),
 }
 
+LOCKOUT_EVENT_IDS = frozenset({4740, 4767})
+AUTHENTICATION_EVENT_IDS = frozenset({4624, 4625, 4768, 4771, 4776})
+
+
+@dataclass(frozen=True)
+class AuthenticationEvent:
+    event_id: int
+    time_created_utc: datetime
+    event_record_id: int
+    channel: str
+    source_computer: str
+    time_created_raw: str
+    account_sid: str | None
+    account_name: str
+    account_domain: str | None
+    outcome: str
+    status: str | None
+    substatus: str | None
+    ip_address: str | None
+    workstation: str | None
+    logon_type: str | None
+    authentication_package: str | None
+
+    @property
+    def event_key(self) -> str:
+        parts = ('authentication-v1', self.source_computer.casefold(),
+                 self.channel.casefold(), str(self.event_record_id),
+                 str(self.event_id), self.time_created_raw)
+        return hashlib.sha256('|'.join(parts).encode('utf-8')).hexdigest()
+
+
+@dataclass(frozen=True)
+class AccountNotification:
+    event_id: int
+    target_user_name: str
+
+
+ACCOUNT_ALERT_TITLES = {
+    'password_expiring': 'Senha próxima do vencimento',
+    'password_expired': 'Senha expirada',
+    'password_expired_summary': 'Resumo semanal de senhas expiradas',
+    'preventive': 'Aviso preventivo de autenticação',
+    'critical': 'Falhas críticas de autenticação',
+    'locked': 'Bloqueio registrado',
+    'unlocked': 'Desbloqueio registrado',
+    'ad_unlocked': 'Desbloqueio confirmado por consulta ao AD',
+    'after_lockout': 'Tentativa após bloqueio registrado',
+    'public_origin': 'Autenticação com origem pública',
+}
+
+
+@dataclass(frozen=True)
+class AccountLockoutEvent:
+    event_id: int
+    account_sid: str
+    time_created_utc: datetime
+    event_record_id: int
+    channel: str
+    source_computer: str
+    time_created_raw: str
+
+    @property
+    def event_key(self) -> str:
+        parts = ("lockout-v1", self.source_computer.casefold(), self.channel.casefold(),
+                 str(self.event_record_id), str(self.event_id), self.time_created_raw)
+        return hashlib.sha256("|".join(parts).encode("utf-8")).hexdigest()
+
 
 @dataclass(frozen=True)
 class ADGroupEvent:

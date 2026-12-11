@@ -52,6 +52,8 @@ def main():
                 'url': '/revisao-acessos?execucao=' + source_id, 'duration_seconds': 1500, 'reviews': reviews,
                 'metrics':sample_metrics,'mode':'completa','windows_output':'ambos',
                 'occurred_at': (datetime.now(timezone.utc) - timedelta(days=10)).isoformat()}]+additional_logs}
+        elif path == '/api/revisao-acessos/active':
+            data = {'success': True, 'job': None, 'manual_policy': {'blocked': False}}
         elif path == '/api/revisao-acessos/documents':
             data = {'success': True, 'executions': [{'id':source_id, 'label':'Revisão de exemplo', 'count':3, 'area_options':[{'id':area,'label':label} for area,label in [('linux','Linux'),('admanager','ADManager Plus'),('firewalls','Firewalls')]]}]}
         elif path == '/api/revisao-acessos/executions':
@@ -183,6 +185,12 @@ def main():
             page.screenshot(path=str(output / 'desktop.png'), full_page=True)
             page.evaluate("document.documentElement.dataset.sentinelTheme = 'dark'")
             page.wait_for_function('getComputedStyle(document.querySelector(".history-table-heading")).backgroundColor === "rgb(29, 40, 51)"')
+            # Theme colors transition independently of the heading background.
+            page.wait_for_function('''() =>
+                [...document.querySelectorAll('.review-area-choice, .document-area-options label')]
+                    .every(element => element.getAnimations().every(animation =>
+                        ['finished', 'idle'].includes(animation.playState)))
+            ''')
             for selector in ('#progressDetail', '.execution-metrics strong', '.history-table-heading', '#executionEvents', '.review-area-choice', '#historyPeriod'):
                 contrast = page.locator(selector).first.evaluate('''element => {
                     const rgb = value => value.match(/[\\d.]+/g).map(Number);
