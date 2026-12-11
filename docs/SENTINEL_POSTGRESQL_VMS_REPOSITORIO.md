@@ -241,7 +241,11 @@ somente a senha, durante a operacao. Esse hash nao aparece no relatorio.
 
 --apply exige Rigel/producao, backend ainda legado, --writers-stopped,
 --runtime-account-confirmed e --expected-digest igual a simulacao revisada.
-Recusa listener ativo na porta 5000 e resultado de sondagem inconclusivo.
+No Windows, consulta listeners TCP (inclusive IPv6 e wildcard) da porta 5000 e
+processos web/monitor do projeto, sem inferir parada por timeout de conexao.
+Listener ou processo ativo bloqueia a carga. Falha/saida invalida da consulta
+tambem bloqueia. O erro informa apenas o diagnostico, sem comandos ou identidades.
+Em outros sistemas, exige recusa explicita da conexao; sondagem inconclusiva bloqueia.
 Essas confirmacoes NAO substituem parar o monitor/tarefa, CLI e coletor; ausencia
 de listener nao comprova ausencia de todos os escritores. Nao existe trava SQL
 capaz de impedir um processo legado de escrever JSON. Todos devem permanecer

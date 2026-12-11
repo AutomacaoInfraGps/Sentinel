@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import socket
+import subprocess
 import re
 import sys
 
@@ -34,6 +35,10 @@ def failure_details(exc, stage):
     visited = set()
     while exc is not None and id(exc) not in visited and len(visited) < 16:
         visited.add(id(exc))
+        web_reason = getattr(exc, 'web_stop_reason', None)
+        if web_reason in {'listener_ativo', 'processo_web_ou_monitor_ativo', 'consulta_windows_inconclusiva',
+                          'sondagem_inconclusiva'}:
+            result['diagnostico_web'] = web_reason
         nested_stage = getattr(exc, 'initialization_stage', None)
         if isinstance(nested_stage, str) and nested_stage in FAILURE_STAGES:
             result['etapa'] = nested_stage
@@ -223,11 +228,62 @@ def allowed_runtime():
             and os.environ.get('SENTINEL_RUNTIME_MODE', 'production').strip().lower() == 'production')
 
 
+WINDOWS_WEB_STATE = r"""
+$ErrorActionPreference = 'Stop'
+$root = $env:SENTINEL_VM_CUTOVER_ROOT
+$runner = Join-Path $root 'run_web_service.py'
+$monitor = Join-Path $root 'monitor_web_background.ps1'
+$listeners = @(Get-NetTCPConnection -State Listen -ErrorAction Stop |
+    Where-Object { $_.LocalPort -eq 5000 })
+$processes = @(Get-CimInstance Win32_Process -ErrorAction Stop | Where-Object {
+    $command = $_.CommandLine
+    $command -and (
+        ($_.Name -like 'python*.exe' -and
+         $command.IndexOf($runner, [StringComparison]::OrdinalIgnoreCase) -ge 0) -or
+        ($_.Name -in @('powershell.exe', 'pwsh.exe') -and
+         $command.IndexOf($monitor, [StringComparison]::OrdinalIgnoreCase) -ge 0))
+})
+@{listeners=$listeners.Count; processes=$processes.Count} | ConvertTo-Json -Compress
+"""
+
+
+def _web_stop_error(reason):
+    error = repository.VMRepositoryError('conflito')
+    error.web_stop_reason = reason
+    return error
+
+
+def _require_windows_web_stopped():
+    # Query listener state, including IPv6/wildcard binds; a TCP timeout proves nothing.
+    environment = os.environ.copy()
+    environment['SENTINEL_VM_CUTOVER_ROOT'] = str(ROOT)
+    try:
+        result = subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-Command',
+                                 WINDOWS_WEB_STATE], capture_output=True, text=True, timeout=20,
+                                env=environment)
+        if result.returncode != 0:
+            raise ValueError()
+        state = json.loads(result.stdout)
+        if (not isinstance(state, dict) or set(state) != {'listeners', 'processes'}
+                or any(type(value) is not int or value < 0 for value in state.values())):
+            raise ValueError()
+    except Exception:
+        raise _web_stop_error('consulta_windows_inconclusiva') from None
+    if state['listeners']:
+        raise _web_stop_error('listener_ativo')
+    if state['processes']:
+        raise _web_stop_error('processo_web_ou_monitor_ativo')
+
+
 def require_stopped_web():
+    if sys.platform == 'win32':
+        _require_windows_web_stopped()
+        return
     with socket.socket() as probe:
         probe.settimeout(2)
-        if probe.connect_ex(('127.0.0.1', 5000)) not in {errno.ECONNREFUSED, 10061}:
-            raise repository.VMRepositoryError('conflito')
+        status = probe.connect_ex(('127.0.0.1', 5000))
+        if status not in {errno.ECONNREFUSED, 10061}:
+            raise _web_stop_error('listener_ativo' if status == 0 else 'sondagem_inconclusiva')
 
 
 def main(argv=None):

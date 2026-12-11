@@ -475,12 +475,52 @@ class VMRuntimeMigrationTest(unittest.TestCase):
         for status in (0, 10060, 10065):
             probe = MagicMock()
             probe.__enter__.return_value.connect_ex.return_value = status
-            with patch.object(migration.socket, 'socket', return_value=probe), self.assertRaises(VMRepositoryError):
+            with patch.object(migration.sys, 'platform', 'linux'), \
+                    patch.object(migration.socket, 'socket', return_value=probe), self.assertRaises(VMRepositoryError):
                 migration.require_stopped_web()
         for status in (migration.errno.ECONNREFUSED, 10061):
             probe = MagicMock()
             probe.__enter__.return_value.connect_ex.return_value = status
-            with patch.object(migration.socket, 'socket', return_value=probe):
+            with patch.object(migration.sys, 'platform', 'linux'), \
+                    patch.object(migration.socket, 'socket', return_value=probe):
+                migration.require_stopped_web()
+
+    def test_windows_stopped_check_requires_verified_empty_inventory(self):
+        result = MagicMock(returncode=0, stdout='{"listeners":0,"processes":0}')
+        with patch.object(migration.sys, 'platform', 'win32'), \
+                patch.object(migration.subprocess, 'run', return_value=result) as run, \
+                patch.object(migration.socket, 'socket', side_effect=AssertionError('No TCP inference')):
+            migration.require_stopped_web()
+        self.assertEqual(run.call_args.kwargs['timeout'], 20)
+        self.assertEqual(run.call_args.kwargs['env']['SENTINEL_VM_CUTOVER_ROOT'], str(migration.ROOT))
+        self.assertIn('Get-NetTCPConnection -State Listen -ErrorAction Stop', run.call_args.args[0][-1])
+        self.assertIn('Get-CimInstance Win32_Process -ErrorAction Stop', run.call_args.args[0][-1])
+
+    def test_windows_listener_or_monitor_blocks_before_sql(self):
+        for state, reason in (({'listeners': 1, 'processes': 0}, 'listener_ativo'),
+                              ({'listeners': 0, 'processes': 1}, 'processo_web_ou_monitor_ativo')):
+            with self.subTest(reason=reason), patch.object(migration.sys, 'platform', 'win32'), \
+                    patch.object(migration.subprocess, 'run', return_value=MagicMock(
+                        returncode=0, stdout=json.dumps(state))), self.assertRaises(VMRepositoryError) as raised:
+                migration.require_stopped_web()
+            self.assertEqual(migration.failure_details(raised.exception, 'verificacao_web_parada')
+                             ['diagnostico_web'], reason)
+
+    def test_windows_inventory_failure_is_closed_and_does_not_export_output(self):
+        for output in ('private detail', '{}', 'null', '{"listeners":false,"processes":0}',
+                       '{"listeners":-1,"processes":0}', '{"listeners":0,"processes":0,"extra":1}'):
+            with self.subTest(output=output), patch.object(migration.sys, 'platform', 'win32'), \
+                    patch.object(migration.subprocess, 'run', return_value=MagicMock(
+                        returncode=0, stdout=output)), self.assertRaises(VMRepositoryError) as raised:
+                migration.require_stopped_web()
+            report = migration.failure_details(raised.exception, 'verificacao_web_parada')
+            self.assertEqual(report['diagnostico_web'], 'consulta_windows_inconclusiva')
+            self.assertNotIn('private', json.dumps(report))
+        for result in (MagicMock(returncode=1, stdout='{"listeners":0,"processes":0}'), None):
+            with patch.object(migration.sys, 'platform', 'win32'), \
+                    patch.object(migration.subprocess, 'run', return_value=result,
+                                 side_effect=TimeoutError() if result is None else None), \
+                    self.assertRaises(VMRepositoryError):
                 migration.require_stopped_web()
 
     def test_cli_database_modes_require_rigel_production(self):
