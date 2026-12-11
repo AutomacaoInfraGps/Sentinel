@@ -1,4 +1,4 @@
-﻿[CmdletBinding()]
+[CmdletBinding()]
 param(
     [Parameter(Mandatory)][ValidateSet('Reduzido', 'Completo')][string]$Modo,
     [switch]$SomenteMontagem,
@@ -31,24 +31,54 @@ if (-not (Test-Path -LiteralPath $modelo)) {
     $modelo = (Get-ChildItem -LiteralPath (Join-Path $raiz 'modelos') -Filter 'Auditoria Gal*xia Servidores Windows - Exemplo.docx' -File | Select-Object -First 1).FullName
 }
 
+$modeloOriginal = $modelo
 if (-not $SomenteMontagem) {
     Set-ReviewProgress -Stage 'windows_inventory' -Percent 8
     & (Join-Path $CodeRoot 'auditorias\servidores-windows\scripts\Coletar-AD.ps1')
     if ($LASTEXITCODE -ne 0) { throw 'Falha ao atualizar a coleta do Active Directory.' }
 }
+if ($SomenteMontagem) {
+    if (-not (Test-Path -LiteralPath $inventario)) { throw 'Inventário preservado ausente. Execute uma nova coleta Windows.' }
+    $inventarioPreservado = Get-Content -Raw -Encoding UTF8 -LiteralPath $inventario | ConvertFrom-Json
+    if (-not $inventarioPreservado.descoberta_automatica -or -not $inventarioPreservado.assinatura_descoberta) {
+        throw 'As evidências são anteriores à descoberta automática. Execute uma nova coleta Windows antes de gerar novamente.'
+    }
+    $python = $env:SENTINEL_ACCESS_REVIEW_PYTHON
+    & $python (Join-Path $PSScriptRoot 'gerar_inventario_evidencias.py') $modeloOriginal (Join-Path $pasta 'Coleta-ServidoresWindows.json')
+    if ($LASTEXITCODE -ne 0) { throw 'Falha ao reconstruir o modelo descoberto com os dados preservados.' }
+    $inventarioReconstruido = Get-Content -Raw -Encoding UTF8 -LiteralPath $inventario | ConvertFrom-Json
+    if ($inventarioPreservado.assinatura_descoberta -ne $inventarioReconstruido.assinatura_descoberta) {
+        throw 'O plano reconstruído não corresponde às evidências preservadas. Execute uma nova coleta Windows.'
+    }
+}
 if (-not (Test-Path -LiteralPath $inventario)) { throw 'Inventario de Servidores Windows nao encontrado.' }
 
 $dados = Get-Content -Raw -Encoding UTF8 -LiteralPath $inventario | ConvertFrom-Json
+$modelo = $dados.modelo_gerado
 $regionaisPadrao = [System.Collections.Generic.List[string]]::new()
 $matriz = $null
 foreach ($secao in @($dados.secoes)) {
     $quantidade = @($dados.slots | Where-Object secao -eq $secao.secao).Count
-    if ($quantidade -eq 5) { $regionaisPadrao.Add([string]$secao.secao) }
-    elseif ($quantidade -eq 7 -and ([string]$secao.secao) -like '*Matriz*') { $matriz = [string]$secao.secao }
+    if ($secao.tipo -eq 'regional') { $regionaisPadrao.Add([string]$secao.secao) }
+    elseif ($secao.tipo -eq 'matriz' -and $quantidade -eq 7) { $matriz = [string]$secao.secao }
 }
 if (-not $matriz) { throw 'A seção especial de São Paulo Matriz não foi localizada no inventário.' }
 $regionaisSelecionadas = if ($Modo -eq 'Reduzido') { @($regionaisPadrao | Select-Object -First 5) } else { @($regionaisPadrao) }
-$secoes = @($regionaisSelecionadas + @($matriz))
+$agrupadoresSelecionados = @()
+foreach ($agrupador in @($dados.secoes | Where-Object tipo -eq 'agrupador')) {
+    $cobertas = @($agrupador.regionais_cobertas | Where-Object { $_ -in @($regionaisSelecionadas + @($matriz)) })
+    if ($cobertas.Count -gt 0) { $agrupadoresSelecionados += [string]$agrupador.secao }
+}
+$servidoresSelecionados = @($dados.secoes | Where-Object tipo -eq 'servidores' | Select-Object -ExpandProperty secao)
+$secoes = @($regionaisSelecionadas + @($matriz) + $agrupadoresSelecionados + $servidoresSelecionados)
+if ($RetomarFalhas) {
+    $planoAnteriorPath = Join-Path $pasta ("Plano-Teste-{0}.json" -f $Modo)
+    if (-not (Test-Path -LiteralPath $planoAnteriorPath)) { throw 'Plano anterior ausente; execute uma nova revisão completa.' }
+    $planoAnterior = Get-Content -Raw -Encoding UTF8 -LiteralPath $planoAnteriorPath | ConvertFrom-Json
+    if ($planoAnterior.assinatura_descoberta -ne $dados.assinatura_descoberta) {
+        throw 'A estrutura ou os grupos do AD mudaram desde a execução anterior. Execute uma nova revisão completa para não misturar evidências.'
+    }
+}
 $slotsIniciais = @($dados.slots | Where-Object {
     $_.secao -eq 'Rede Galaxia e grupos principais'
 } | Select-Object -ExpandProperty slot)
@@ -78,6 +108,7 @@ if ($RetomarFalhas) {
 }
 $plano = [ordered]@{
     auditoria = 'Servidores Windows'
+    assinatura_descoberta = $dados.assinatura_descoberta
     modo = $Modo
     criado_em = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss zzz')
     secoes = $secoes
@@ -123,7 +154,7 @@ if (-not $SomenteMontagem) {
 
     $python = $env:SENTINEL_ACCESS_REVIEW_PYTHON
     Set-ReviewProgress -Stage 'windows_inventory' -Percent 80
-    & $python (Join-Path $PSScriptRoot 'gerar_inventario_evidencias.py') $modelo (Join-Path $pasta 'Coleta-ServidoresWindows.json')
+    & $python (Join-Path $PSScriptRoot 'gerar_inventario_evidencias.py') $modeloOriginal (Join-Path $pasta 'Coleta-ServidoresWindows.json')
     if ($LASTEXITCODE -ne 0) { throw 'Falha ao atualizar o inventario depois das capturas.' }
 }
 
@@ -146,6 +177,8 @@ $resumo = [ordered]@{
     secoes_testadas = $secoes.Count
     regionais_padrao_testadas = $regionaisSelecionadas.Count
     sao_paulo_matriz_testada = $true
+    servidores_total = $dados.servidores_total
+    localizacoes_servidores = $dados.containers_servidores
     slots_planejados = @($plano.slots).Count
     secoes_capturadas_nesta_execucao = $secoesCaptura.Count
     slots_capturados_nesta_execucao = $slotsCaptura.Count

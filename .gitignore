@@ -10,6 +10,7 @@ output/*
 !templates/*.html
 !templates/**/*.html
 *.png
+!services/access_review_v1/automation/ad_v2/assets/grupo-gps.png
 !static/sofia/media/sofia-portrait-transparent.png
 !static/sofia/media/sofia-thinking-crossed-hd-a.png
 !static/sofia/media/sofia-thinking-crossed-hd-b.png
@@ -111,6 +112,7 @@ _investigate_*.py
 _sync_regionals.py
 _scan_git.py
 test_*.py
+!/services/alertad_v2/tests/test_*.py
 tmp_*.py
 debug_*.py
 MIGRATION_PLAN.md
@@ -171,3 +173,6 @@ instance/
 # Caches locais de autenticacao Microsoft Graph/MSAL
 .auth_cache/
 **/.auth_cache/
+
+# Acompanhamento operacional local; não integra a documentação publicada.
+/services/access_review_v1/TESTES-SESSAO.md

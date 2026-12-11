@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from document_footer import add_generation_footer
+
 import argparse
 import io
 import json
@@ -68,7 +70,7 @@ def resize_drawing(paragraph: ET.Element, path: Path) -> None:
         extent.set("cy", cy)
 
 
-def render(model: Path, evidence_dir: Path, target: Path) -> dict:
+def render(model: Path, evidence_dir: Path, target: Path, *, system='ADManager Plus', report='admanager', metadata=None) -> dict:
     with zipfile.ZipFile(model) as source:
         document_payload = source.read("word/document.xml")
         relationships_payload = source.read("word/_rels/document.xml.rels")
@@ -132,6 +134,7 @@ def render(model: Path, evidence_dir: Path, target: Path) -> dict:
         output.writestr("word/_rels/document.xml.rels", serialize_xml(relationships, relationship_namespaces))
         for name, payload in media.items():
             output.writestr(name, payload)
+    add_generation_footer(temporary, system=system, report=report, metadata=metadata)
     temporary.replace(target)
     return {"documento": str(target.resolve()), "posicoes_preenchidas": len(captured), "capturas": captured}
 
@@ -141,8 +144,11 @@ def main() -> None:
     parser.add_argument("modelo", type=Path)
     parser.add_argument("evidencias", type=Path)
     parser.add_argument("saida", type=Path)
+    parser.add_argument("--dados", type=Path)
     args = parser.parse_args()
-    print(json.dumps(render(args.modelo, args.evidencias, args.saida), ensure_ascii=False))
+    data = json.loads(args.dados.read_text(encoding='utf-8-sig')) if args.dados else {}
+    metadata = data.get('metadados_documento') or {'inicio':data.get('executado_em')}
+    print(json.dumps(render(args.modelo, args.evidencias, args.saida, metadata=metadata), ensure_ascii=False))
 
 
 if __name__ == "__main__":

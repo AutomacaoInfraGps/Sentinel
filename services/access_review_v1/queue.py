@@ -26,7 +26,7 @@ class AccessReviewQueue:
             job = job or {'id': job_id, 'kind': 'revisao_acessos', 'status': 'queued', 'created_at': now,
                           'updated_at': now, 'meta': {'mode': mode, 'audits': list(areas), 'events': []}}
             try:
-                position = self.store.enqueue(job)
+                position = self.store.enqueue(job, exclusive=True)
             except (OSError, sqlite3.Error) as exc:
                 raise AccessReviewStorageError('Fila da Revisao de Acessos indisponivel.') from None
             self.start(handler, restore)

@@ -1,6 +1,7 @@
 """Evidencias de recuperacao isoladas e vinculadas a uma execucao."""
 import hashlib
 import json
+import re
 from pathlib import Path
 import shutil
 from uuid import UUID
@@ -18,12 +19,17 @@ def _base(root, execution_id, area):
 
 
 def _allowed_relative(relative, area):
+    if area == 'windows' and re.fullmatch(
+            r'dados/execucoes/ServidoresWindows/(?:Resultado-AD-V2\.json|AD-V2/[A-Za-z0-9-]+/(?:Coleta-Piloto\.json|evidencias/[A-Za-z0-9_.-]+\.png))', relative):
+        return True
     folder = AREAS[area][1]
     path = Path(relative)
     fixed = {'config/auditorias.json', f'modelos/{MODELS[area]}',
              'dados/execucoes/Inventario-Evidencias-ServidoresWindows.json',
              f'dados/execucoes/{folder}/Coleta-ServidoresWindows.json',
+             'dados/execucoes/ServidoresWindows/Usuarios AD - Ativos.xlsx',
              f'dados/execucoes/{folder}/Dados-AuditoriaLinux.json',
+             f'dados/execucoes/{folder}/Resultado-AuditoriaADManager.json',
              f'dados/execucoes/{folder}/Resultado-AuditoriaFirewalls.json'}
     return relative in fixed or (path.parent.as_posix() == f'dados/evidencias/{folder}' and path.suffix == '.png')
 
@@ -39,11 +45,16 @@ def preserve_evidence(root, execution_id, area):
     files += list((root / 'dados' / 'evidencias' / folder).glob('*.png'))
     extras = {
         'windows': ['dados/execucoes/Inventario-Evidencias-ServidoresWindows.json',
-                    'dados/execucoes/ServidoresWindows/Coleta-ServidoresWindows.json'],
+                    'dados/execucoes/ServidoresWindows/Coleta-ServidoresWindows.json',
+                    'dados/execucoes/ServidoresWindows/Usuarios AD - Ativos.xlsx'],
         'linux': ['dados/execucoes/Linux/Dados-AuditoriaLinux.json'],
+        'admanager': ['dados/execucoes/ADManager/Resultado-AuditoriaADManager.json'],
         'firewalls': ['dados/execucoes/Firewalls/Resultado-AuditoriaFirewalls.json'],
     }
     files += [root / name for name in extras.get(area, []) if (root / name).is_file()]
+    if area == 'windows' and (root / 'dados/execucoes/ServidoresWindows/Resultado-AD-V2.json').is_file():
+        from .ad_v2 import evidence_files
+        files = evidence_files(root)
     records = {}
     for source in files:
         if source.is_symlink() or not source.resolve().is_relative_to(root):
@@ -99,6 +110,14 @@ def prepare_recovery(root, source_id, area, new_id):
 
 
 def clear_recovery_pngs(root, execution_id, area):
+    if area == 'windows':
+        home = _base(root, execution_id, area) / 'home'
+        if (home / 'dados/execucoes/ServidoresWindows/Resultado-AD-V2.json').is_file():
+            from .ad_v2 import evidence_files
+            for path in evidence_files(home):
+                if path.suffix == '.png':
+                    path.unlink()
+            return
     evidence = _base(root, execution_id, area) / 'home' / 'dados' / 'evidencias' / AREAS[area][1]
     if not evidence.resolve().is_relative_to(Path(root).resolve()):
         raise ValueError('Diretório inválido.')

@@ -127,6 +127,8 @@ from services.firewall_releases import catalog_from_fortimanager, assess as asse
 from services.unifi_models import normalizar_modelo_ap
 from services.map_wifi_overlay import overlay_wifi_networks
 from services.alertad_notifications import load_alertad_notifications
+from services.alertad_monitoring import monitor_data, manual_refresh_data
+from services.fortinet_monitoring import classify_snapshot
 from services.access_review_v1.notifications import load_access_review_notifications
 from services.access_review_v1.queue import AccessReviewStorageError, access_review_queue
 from services.access_review_v1.runner import (
@@ -376,6 +378,7 @@ _OPERATOR_ONLY_ENDPOINTS = {
     "api_atualizar_emails_contatos",
     "api_cadastrar_emails_contatos",
     "listar_admin_logins",
+    "api_admin_monitor_ad",
     "admin_aprovar_usuario",
     "admin_remover_baseline",
     "admin_definir_baseline",
@@ -401,6 +404,7 @@ _OPERATOR_ONLY_ENDPOINTS = {
     "executar_completo",
     "revisao_acessos",
     "api_executar_revisao_acessos",
+    "api_execucao_ativa_revisao_acessos",
     "api_interromper_revisao_acessos",
     "api_download_revisao_acessos",
     "api_documentos_revisao_acessos",
@@ -421,6 +425,7 @@ _OPERATOR_ONLY_ENDPOINTS = {
     "mapa_checklist_preview",
     "validade_certificados",
     "api_certificados_refresh",
+    "api_certificados_logs",
     "api_mapeamento_emails_contatos",
     "editar_switch",
     "cadastrar_switch",
@@ -569,7 +574,7 @@ def _cleanup_background_jobs():
 
 def _create_background_job(kind, total=0, message=None, detail=None, meta=None):
     _cleanup_background_jobs()
-    job_id = uuid4().hex
+    job_id = str(uuid4()) if kind == 'revisao_acessos' else uuid4().hex
     now = time.time()
     with _background_jobs_lock:
         _background_jobs[job_id] = {
@@ -683,6 +688,9 @@ def _get_background_job(job_id):
             stored = access_review_queue.store.get(job_id)
             if stored:
                 return stored
+            if job and job.get('kind') == 'revisao_acessos' and job.get('meta', {}).get('_persisted'):
+                _background_jobs.pop(job_id,None)
+                return None  # Não ressuscita uma revisão removida pela retenção.
         return dict(job) if job else None
 
 
@@ -693,6 +701,7 @@ def _append_background_job_event(job_id, audit_id, status, message):
         if not job:
             return None
         events = job.setdefault('meta', {}).setdefault('events', [])
+        job['meta']['event_count'] = max(job['meta'].get('event_count', 0), len(events)) + 1
         events.append({
             'audit_id': str(audit_id or ''),
             'status': str(status or ''),
@@ -1078,6 +1087,8 @@ def _run_links_sync_job(job_id):
 
 def _run_access_review_job(job_id, mode, audit_ids):
     """Executa o projeto sem trazer saida, caminhos ou dados sensiveis ao Sentinel."""
+    from services.access_review_v1.errors import ReviewBusyError
+    import traceback
     try:
         def update_progress(percent, message):
             _update_background_job(
@@ -1091,16 +1102,39 @@ def _run_access_review_job(job_id, mode, audit_ids):
                                message='Preparando a Revisão de Acessos...',
                                meta={'execution_started_at': time.time()})
         _append_background_job_event(job_id, 'queue', 'running', 'Item removido da fila e iniciado.')
-        result = run_access_review(
-            mode,
-            audit_ids=audit_ids,
-            execution_id=job_id,
-            source_execution_id=(_get_background_job(job_id).get('meta') or {}).get('source_execution_id'),
-            progress=update_progress,
-            event=lambda audit_id, status, message: _append_background_job_event(
-                job_id, audit_id, status, message
-            ),
-        )
+        from services.access_review_v1.automate import enabled as automate_enabled, dispatch
+        if automate_enabled() and 'windows' in audit_ids and mode == 'completa':
+            if audit_ids != ['windows']:
+                raise AccessReviewRunnerError('Execute AD/servidores separadamente das demais áreas pelo Power Automate.')
+            from services.access_review_v1.runner import cancellation_path
+            result = dispatch(job_id, access_review_queue.root, update_progress,
+                              lambda: cancellation_path(access_review_queue.root, job_id).exists(),
+                              notify=lambda stage: _update_background_job(job_id, meta={'session_stage': stage}))
+            _restore_access_review_job(access_review_queue.store.get(job_id))
+        else:
+            result = run_access_review(
+                mode,
+                audit_ids=audit_ids,
+                windows_output=(_get_background_job(job_id).get('meta') or {}).get('windows_output', 'ambos'),
+                execution_id=job_id,
+                source_execution_id=(_get_background_job(job_id).get('meta') or {}).get('source_execution_id'),
+                attribution=(_get_background_job(job_id).get('meta') or {}).get('attribution'),
+                progress=update_progress,
+                event=lambda audit_id, status, message: _append_background_job_event(
+                    job_id, audit_id, status, message
+                ),
+            )
+        if result.get('outcome') in ('cancelled', 'interrupted'):
+            _update_background_job(job_id, status='failed', result=result, message=result['message'],
+                                   detail='Execução encerrada sem aprovação. As evidências disponíveis foram preservadas.',
+                                   meta={'outcome': result['outcome'], 'execution_finished_at': time.time()})
+            _append_background_job_event(job_id, 'queue', 'warning', result['message'])
+            return
+        if result.get('outcome') == 'warning':
+            _update_background_job(job_id, meta={'outcome': 'warning'})
+            _complete_background_job(job_id, result=result, message=result['message'],
+                                     detail='Documentos disponíveis com pendências; revisão não aprovada.')
+            return
         if not result['success']:
             _update_background_job(job_id, percent=100)
             _fail_background_job(job_id, 'Uma ou mais áreas não foram concluídas.', message=result['message'],
@@ -1112,6 +1146,14 @@ def _run_access_review_job(job_id, mode, audit_ids):
             message="Revisao de acessos concluida.",
             detail="Documentos validados. Resultado registrado no historico e no sino.",
         )
+    except ReviewBusyError as exc:
+        _fail_background_job(job_id, str(exc), message=f'[{exc.code}] {exc}')
+    except OSError as exc:
+        from services.access_review_v1.errors import MESSAGES
+        code = getattr(exc, 'code', 'REVIEW_INTERNAL')
+        app.logger.error('code=%s execution=%s exception_type=%s winerror=%s',
+                         code, job_id, type(exc).__name__, getattr(exc, 'winerror', None))
+        _fail_background_job(job_id, code, message=f"[{code}] {MESSAGES.get(code, MESSAGES['REVIEW_INTERNAL'])}")
     except AccessReviewRunnerError as exc:
         app.logger.warning(
             "Falha na revisao de acessos; job=%s reason=%s",
@@ -1126,7 +1168,8 @@ def _run_access_review_job(job_id, mode, audit_ids):
             detail=str(exc),
         )
     except Exception as exc:
-        app.logger.error('Falha inesperada na revisao de acessos; job=%s reason=%s', job_id, type(exc).__name__)
+        app.logger.error('code=REVIEW_INTERNAL job=%s exception_type=%s location=%s', job_id, type(exc).__name__,
+                         traceback.format_list(traceback.extract_tb(exc.__traceback__)))
         _update_background_job(job_id, percent=100)
         _fail_background_job(
             job_id,
@@ -5788,16 +5831,74 @@ def api_mapa_estados():
  
 CERTIFICATES_DATA_FILE = base_dir / 'certificate_disk_report_acrab.json'
 CERTIFICATES_LOG_FILE = base_dir / 'logs' / 'certificados.log'
+_certificate_refresh_lock = Lock()
+_CERTIFICATE_EVENTS = {
+    'success': ('success', 'Coleta concluída', 'O relatório de certificados foi atualizado.'),
+    'empty': ('success', 'Coleta sem certificados', 'A consulta terminou sem registros no recorte monitorado.'),
+    'credentials': ('error', 'Credencial indisponível', 'Confira o cadastro da conta de coleta no cofre do Sentinel.'),
+    'access_denied': ('error', 'Acesso remoto negado', 'Confira as permissões da conta de coleta no WinRM do servidor.'),
+    'remote': ('error', 'Falha na consulta remota', 'O coletor não conseguiu concluir a consulta via WinRM.'),
+    'no_response': ('error', 'Origem sem resposta', 'O coletor não recebeu uma resposta utilizável.'),
+    'invalid_response': ('error', 'Resposta inválida', 'A origem retornou dados em um formato inesperado.'),
+    'publish': ('error', 'Falha ao gravar o relatório', 'O coletor não conseguiu salvar o novo relatório.'),
+    'read': ('error', 'Falha ao ler o relatório', 'O relatório está indisponível para leitura ou tem formato inválido.'),
+    'timeout': ('error', 'Tempo limite atingido', 'A coleta excedeu o tempo máximo de execução.'),
+    'failure': ('error', 'Falha na coleta', 'A atualização dos certificados não pôde ser concluída.'),
+}
  
  
-def _log_certificados(message: str):
+def _log_certificados(event: str, detail: str = ''):
     try:
         CERTIFICATES_LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
-        timestamp = datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')
+        timestamp = datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S')
+        suffix = ' | ' + detail.replace('\r', '\\r').replace('\n', '\\n') if detail else ''
         with open(CERTIFICATES_LOG_FILE, 'a', encoding='utf-8') as f:
-            f.write(f'{timestamp} - {message}\n')
-    except Exception:
-        pass
+            f.write(f'{timestamp} - EVENT {event}{suffix}\n')
+    except OSError:
+        app.logger.warning('Não foi possível registrar um evento da coleta de certificados.')
+
+
+def _load_certificate_logs():
+    try:
+        with CERTIFICATES_LOG_FILE.open('rb') as log:
+            start = max(0, log.seek(0, os.SEEK_END) - 131072)
+            log.seek(start)
+            data = log.read(131072)
+    except FileNotFoundError:
+        return []
+
+    if start:
+        data = data.partition(b'\n')[2]
+    events = []
+    for line in reversed(data.decode('utf-8', errors='replace').splitlines()):
+        timestamp, _, message = line.partition(' - ')
+        if message.startswith('EVENT '):
+            code = message[6:].partition(' | ')[0]
+        elif message == 'Refresh de certificados realizado com sucesso':
+            code = 'success'
+        elif message.startswith('Falha ao atualizar certificados:'):
+            code = 'failure'
+        elif message.startswith('Falha ao ler JSON de certificados:'):
+            code = 'read'
+        else:
+            continue
+        if code not in _CERTIFICATE_EVENTS:
+            continue
+        try:
+            occurred_at = datetime.strptime(timestamp, '%Y-%m-%d %H:%M:%S').replace(tzinfo=timezone.utc)
+        except ValueError:
+            continue
+        status, title, description = _CERTIFICATE_EVENTS[code]
+        events.append({
+            'timestamp': occurred_at.isoformat(),
+            'time': occurred_at.strftime('%d/%m/%Y %H:%M:%S UTC'),
+            'status': status,
+            'title': title,
+            'description': description,
+        })
+        if len(events) == 30:
+            break
+    return events
  
  
 def _parse_certificate_expiration(value):
@@ -5817,36 +5918,71 @@ def _parse_certificate_expiration(value):
             return None
  
  
-def _get_certificate_status(expiration_dt):
-    if expiration_dt is None:
-        return 'Status desconhecido', 'table-secondary'
- 
-    if expiration_dt.tzinfo is not None:
-        expiration_dt = expiration_dt.astimezone(timezone.utc).replace(tzinfo=None)
- 
-    now = datetime.utcnow()
-    delta = expiration_dt - now
- 
-    if delta.total_seconds() < 0:
-        return 'Expirado', 'table-danger'
- 
-    days = int(delta.total_seconds() // 86400)
-    if days < 30:
-        return f'Expirando em {days} dias', 'table-warning'
- 
-    return 'Válido', 'table-success'
- 
- 
-def _load_certificates_data(*, validate_sql=False):
-    if not CERTIFICATES_DATA_FILE.exists():
-        return []
- 
+def _describe_certificate_issuer(issuer):
+    labels = {
+        'CN': 'Nome da autoridade',
+        'O': 'Organização',
+        'OU': 'Unidade organizacional',
+        'L': 'Localidade',
+        'S': 'Estado ou região',
+        'ST': 'Estado ou região',
+        'C': 'País',
+    }
+    # Windows can quote DN values or escape separator characters inside them.
+    attribute = re.compile(
+        r'\s*([A-Za-z0-9][A-Za-z0-9.-]*)\s*=\s*("(?:[^"\\]|\\.|"")*"|(?:\\.|[^,;+"\\])*)'
+    )
+    position = 0
+    fields = []
+    common_name = organization = ''
+    while position < len(issuer):
+        match = attribute.match(issuer, position)
+        if match is None:
+            return issuer, []
+        key, value = match.groups()
+        key = key.upper()
+        value = value.strip()
+        if value.startswith('"') and value.endswith('"'):
+            value = value[1:-1].replace('""', '"')
+        value = re.sub(r'\\([,;+"\\=<># ])', r'\1', value)
+        if value and key in labels:
+            fields.append((labels[key], 'Reino Unido (GB)' if key == 'C' and value.upper() == 'GB' else value))
+            if key == 'CN' and not common_name:
+                common_name = value
+            if key == 'O' and not organization:
+                organization = value
+
+        position = match.end()
+        if position == len(issuer):
+            break
+        separator = re.match(r'\s*[,;+]\s*', issuer[position:])
+        if not separator or position + separator.end() == len(issuer):
+            return issuer, []
+        position += separator.end()
+    return common_name or organization or issuer, fields
+
+
+def _load_certificate_inventory(*, validate_sql=False):
+    inventory = {
+        'certificates': [],
+        'state': 'missing',
+        'updated_at': None,
+    }
     try:
-        raw = json.loads(CERTIFICATES_DATA_FILE.read_text(encoding='utf-8'))
-    except Exception as e:
-        _log_certificados(f'Falha ao ler JSON de certificados: {e}')
-        return []
- 
+        with CERTIFICATES_DATA_FILE.open(encoding='utf-8-sig') as report:
+            raw = json.load(report)
+            modified_at = os.fstat(report.fileno()).st_mtime
+        if not isinstance(raw, (dict, list)) or (
+            isinstance(raw, list) and any(not isinstance(item, dict) for item in raw)
+        ):
+            raise ValueError('Estrutura inesperada do relatório')
+    except FileNotFoundError:
+        return inventory
+    except (OSError, ValueError) as e:
+        _log_certificados('read', str(e))
+        inventory['state'] = 'unreadable'
+        return inventory
+
     if validate_sql:
         try:
             from services.certificate_reader import project_payload
@@ -5854,47 +5990,78 @@ def _load_certificates_data(*, validate_sql=False):
         except Exception:
             pass
 
-    if isinstance(raw, dict):
-        raw = [raw]
- 
-    certificates = []
-    for item in raw if isinstance(raw, list) else []:
-        thumbprint = item.get('thumbprint') or item.get('Thumbprint')
-        subject = item.get('subject') or item.get('Subject')
-        issuer = item.get('issuer') or item.get('Issuer')
-        not_after = item.get('notAfter') or item.get('NotAfter')
- 
-        expiration_dt = _parse_certificate_expiration(not_after)
-        status_text, status_class = _get_certificate_status(expiration_dt)
-        expiration_display = expiration_dt.strftime('%d/%m/%Y %H:%M:%S') if expiration_dt else str(not_after or '')
- 
-        certificates.append({
+    records = [raw] if isinstance(raw, dict) else raw
+    inventory['state'] = 'ready' if records else 'empty'
+    inventory['updated_at'] = datetime.fromtimestamp(modified_at, timezone.utc).strftime('%d/%m/%Y às %H:%M UTC')
+    now = datetime.now(timezone.utc)
+    for item in records:
+        thumbprint = str(item.get('thumbprint') or item.get('Thumbprint') or '').strip()
+        subject = str(item.get('subject') or item.get('Subject') or '').strip()
+        issuer = str(item.get('issuer') or item.get('Issuer') or '').strip()
+        issuer_name, issuer_fields = _describe_certificate_issuer(issuer)
+        not_after = str(item.get('notAfter') or item.get('NotAfter') or '').strip()
+        expiration = _parse_certificate_expiration(not_after)
+        status = 'unknown'
+        relative = 'Vencimento indisponível'
+        if expiration is not None and expiration.utcoffset() is not None:
+            expiration = expiration.astimezone(timezone.utc)
+            delta = expiration - now
+            days = abs(delta).days
+            if delta < timedelta(0):
+                status = 'expired'
+                relative = f'Venceu há {days} {"dia" if days == 1 else "dias"}' if days else 'Venceu há menos de 1 dia'
+            else:
+                status = 'warning' if delta < timedelta(days=30) else 'valid'
+                relative = f'Vence em {days} {"dia" if days == 1 else "dias"}' if days else 'Vence em menos de 1 dia'
+        else:
+            expiration = None
+
+        inventory['certificates'].append({
             'thumbprint': thumbprint,
             'subject': subject,
+            'name': subject[3:] if subject.upper().startswith('CN=') and ',' not in subject else subject,
             'issuer': issuer,
-            'notAfter': expiration_display,
-            'status_text': status_text,
-            'status_class': status_class
+            'issuer_name': issuer_name,
+            'issuer_fields': issuer_fields,
+            'notAfter': not_after,
+            'expiration_iso': expiration.isoformat() if expiration else '',
+            'expiration_date': expiration.strftime('%d/%m/%Y') if expiration else '',
+            'expiration_time': expiration.strftime('%H:%M:%S UTC') if expiration else '',
+            'status': status,
+            'relative': relative,
         })
- 
-    return certificates
+    inventory['certificates'].sort(key=lambda cert: (not cert['expiration_iso'], cert['expiration_iso']))
+    return inventory
  
  
 @app.route('/validade-certificados')
 @login_required
 def validade_certificados():
-    certificates = _load_certificates_data(validate_sql=True)
-    no_data_message = None
-    if not certificates:
-        no_data_message = 'Nenhum dado disponível'
+    return render_template('validade_certificados.html', inventory=_load_certificate_inventory(validate_sql=True))
+
+
+@app.get('/api/certificados/logs')
+@login_required
+def api_certificados_logs():
+    try:
+        response = jsonify({'events': _load_certificate_logs()})
+    except OSError:
+        app.logger.warning('Não foi possível ler os eventos da coleta de certificados.')
+        return jsonify({'message': 'O histórico da coleta está indisponível.'}), 503
+    response.cache_control.no_store = True
+    return response
+
+
+def _certificate_refresh_error(code, detail=''):
+    _log_certificados(code, detail)
+    return jsonify({'status': 'error', 'message': 'A coleta falhou. Consulte o histórico da coleta nesta tela.'}), 500
  
-    _log_certificados('Página de validade de certificados acessada')
-    return render_template('validade_certificados.html', certificates=certificates, no_data_message=no_data_message)
  
- 
-@app.route('/api/certificados/refresh')
+@app.post('/api/certificados/refresh')
 @login_required
 def api_certificados_refresh():
+    if not _certificate_refresh_lock.acquire(blocking=False):
+        return jsonify({'status': 'error', 'message': 'Já existe uma coleta em andamento.'}), 409
     try:
         if not (base_dir / 'coleta_dados_acraby.py').exists():
             raise FileNotFoundError('Script coleta_dados_acraby.py não encontrado')
@@ -5902,15 +6069,29 @@ def api_certificados_refresh():
         command = [sys.executable, str(base_dir / 'coleta_dados_acraby.py')]
         result = subprocess.run(command, capture_output=True, text=True, timeout=300)
         if result.returncode != 0:
-            raise RuntimeError(f'Erro ao executar script: {result.stderr.strip() or result.stdout.strip()}')
+            detail = '\n'.join(part.strip() for part in (result.stderr, result.stdout) if part)
+            code = {1: 'credentials', 2: 'remote', 3: 'no_response', 4: 'invalid_response', 5: 'publish'}.get(
+                result.returncode, 'failure',
+            )
+            if code == 'remote' and any(text in detail.casefold() for text in ('access is denied', 'acesso negado')):
+                code = 'access_denied'
+            return _certificate_refresh_error(code, detail)
  
-        certificates = _load_certificates_data()
-        _log_certificados('Refresh de certificados realizado com sucesso')
-        return jsonify({'status': 'success', 'data': certificates})
+        inventory = _load_certificate_inventory()
+        if inventory['state'] not in ('ready', 'empty'):
+            return _certificate_refresh_error('failure', 'Relatório indisponível após execução do coletor')
+        _log_certificados('empty' if inventory['state'] == 'empty' else 'success')
+        return jsonify({
+            'status': 'success',
+            'html': render_template('components/certificate_inventory.html', inventory=inventory),
+        })
  
+    except subprocess.TimeoutExpired:
+        return _certificate_refresh_error('timeout')
     except Exception as e:
-        _log_certificados(f'Falha ao atualizar certificados: {e}')
-        return jsonify({'status': 'error', 'message': str(e)}), 500
+        return _certificate_refresh_error('failure', str(e))
+    finally:
+        _certificate_refresh_lock.release()
 
 # === ROTAS DE REGIONAIS ===
 
@@ -8559,12 +8740,8 @@ def api_background_job_status(job_id):
     public_job = dict(job)
     public_job.pop('owner', None)
     if job.get('kind') == 'revisao_acessos':
-        public_job = {key: job.get(key) for key in (
-            'id', 'kind', 'status', 'percent', 'message', 'detail', 'created_at', 'updated_at'
-        )}
-        metadata = job.get('meta') or {}
-        public_job['meta'] = {key: metadata.get(key) for key in ('execution_started_at', 'execution_finished_at')}
-        public_job['meta']['events'] = metadata.get('events') or []
+        from services.access_review_v1.persistence import public_job as public_review_job
+        public_job = public_review_job(job)
     return jsonify({
         'success': True,
         'job': public_job
@@ -9286,6 +9463,46 @@ def _save_admin_baseline(baseline: dict):
 # ---------------------------------------------------------------------------
 # Monitoramento de logins / admins nos FortiGates
 # ---------------------------------------------------------------------------
+@app.get('/api/admin-monitor/ad')
+@app.get('/api/admin-monitor/ad/<sid>')
+@login_required
+def api_admin_monitor_ad(sid=None):
+    if not can_operate_sentinel(_current_user_groups()):
+        return jsonify(error='Acesso não autorizado'), 403
+    try:
+        offset = int(request.args.get('offset', '0'))
+        limit = int(request.args.get('limit', '20'))
+        if offset < 0 or not 1 <= limit <= 100:
+            raise ValueError()
+    except ValueError:
+        return jsonify(error='Página ou limite inválido'), 400
+    try:
+        return jsonify(monitor_data(ENV_CONFIG, authorized=True, sid=sid, offset=offset, limit=limit))
+    except LookupError:
+        return jsonify(error='Conta fora do escopo ativo'), 404
+    except Exception as exc:
+        current_app.logger.warning('Monitor AD indisponivel; reason=%s', type(exc).__name__)
+        return jsonify(error='Não foi possível consultar o AlertAD. Tente atualizar novamente.'), 503
+
+
+@app.post('/api/admin-monitor/ad-refresh')
+@app.get('/api/admin-monitor/ad-refresh/<request_id>')
+@login_required
+def api_admin_monitor_refresh(request_id=None):
+    if not can_operate_sentinel(_current_user_groups()):
+        return jsonify(error='Acesso não autorizado'), 403
+    if request.method == 'POST' and request.headers.get('Origin') not in {None, request.host_url.rstrip('/')}:
+        return jsonify(error='Origem inválida'), 403
+    try:
+        data = manual_refresh_data(ENV_CONFIG, authorized=True, request_id=request_id)
+        return jsonify(data), 202 if data['status'] in {'pending', 'running'} else 200
+    except LookupError:
+        return jsonify(error='Pedido de atualização não encontrado ou substituído.'), 404
+    except Exception as exc:
+        current_app.logger.warning('Atualização manual AD indisponível; reason=%s', type(exc).__name__)
+        return jsonify(error='Não foi possível solicitar a consulta extra. Confira o worker de validade e a permissão de gravação do pedido.'), 503
+
+
 @app.route('/admin-logins')
 @login_required
 def listar_admin_logins(return_data=False):
@@ -9297,6 +9514,17 @@ def listar_admin_logins(return_data=False):
     erros = []
     dispositivos = {}  # {device_key: {...}}
 
+    if not return_data and request.args.get('area') == 'ad':
+        cached, baseline = _admin_leitura_sql(
+            _carregar_cache_dashboard('admins') or {}, _load_admin_baseline(), audit_surface='admin_logins')
+        cached = classify_snapshot(cached)
+        return render_template('admin_logins.html',
+            dispositivos=cached.get('dispositivos', {}), baseline=baseline,
+            total_disp=cached.get('total_disp', 0), total_alertas=cached.get('total_alertas', 0),
+            total_offline=cached.get('total_offline', 0), total_sem_perm=cached.get('total_sem_perm', 0),
+            total_indisponivel=cached.get('total_indisponivel', 0), total_ok=cached.get('total_ok', 0),
+            admin_eventos=cached.get('admin_eventos', []), cache_atualizado_em=cached.get('atualizado_em'))
+
     adom = _get_fortimanager_adom()
     baseline = _load_admin_baseline()
     cache_anterior = _carregar_cache_dashboard("admins") or {}
@@ -9306,6 +9534,7 @@ def listar_admin_logins(return_data=False):
         cached = _carregar_cache_dashboard("admins", ttl_seconds=1800)
         if cached:
             cached, baseline = _admin_leitura_sql(cached, baseline, audit_surface='admin_logins')
+            cached = classify_snapshot(cached)
             if return_data:
                 return cached
             return render_template(
@@ -9318,7 +9547,7 @@ def listar_admin_logins(return_data=False):
                 total_sem_perm=cached.get("total_sem_perm", 0),
                 total_indisponivel=cached.get("total_indisponivel", 0),
                 total_ok=cached.get("total_ok", 0),
-                admin_eventos=[],
+                admin_eventos=cached.get('admin_eventos', []),
                 cache_atualizado_em=cached.get("atualizado_em"),
                 usando_cache=True,
             )
@@ -9472,16 +9701,19 @@ def listar_admin_logins(return_data=False):
     except Exception as exc:
         erros.append(f"FortiAnalyzer admins: {exc}")
 
-    # --- Totais ---
-    total_disp        = len(dispositivos)
-    total_alertas     = sum(1 for d in dispositivos.values() if d.get("novos") or d.get("removidos"))
-    total_offline     = sum(1 for d in dispositivos.values() if d.get("offline"))
-    total_sem_perm    = sum(1 for d in dispositivos.values() if d.get("sem_permissao"))
-    total_indisponivel = sum(1 for d in dispositivos.values() if d.get("consulta_indisponivel"))
-    total_ok          = total_disp - total_alertas - total_offline - total_sem_perm - total_indisponivel
+    # Condições independentes compartilhadas pelos contadores e filtros.
+    classified = classify_snapshot({'dispositivos': dispositivos})
+    dispositivos = classified['dispositivos']
+    total_disp = classified['total_disp']
+    total_alertas = classified['total_alertas']
+    total_offline = classified['total_offline']
+    total_sem_perm = classified['total_sem_perm']
+    total_indisponivel = classified['total_indisponivel']
+    total_ok = classified['total_ok']
 
     admin_snapshot = {
         "atualizado_em": datetime.now().isoformat(),
+        "admin_eventos": cache_anterior.get('admin_eventos', []),
         "dispositivos": dispositivos,
         "total_disp": total_disp,
         "total_alertas": total_alertas,
@@ -9490,8 +9722,8 @@ def listar_admin_logins(return_data=False):
         "total_indisponivel": total_indisponivel,
         "total_ok": total_ok,
     }
-    _salvar_cache_dashboard("admins", admin_snapshot)
     if return_data:
+        _salvar_cache_dashboard("admins", admin_snapshot)
         return admin_snapshot
 
     for err in erros:
@@ -9504,7 +9736,10 @@ def listar_admin_logins(return_data=False):
         minutos = int(ENV_CONFIG.get("fortianalyzer", {}).get("admin_monitor_minutes_back", 1440))
         admin_eventos = faz_ev.get_admin_events(minutes_back=minutos, limit=200)
     except Exception:
-        pass  # eventos são opcionais; não bloqueia o dashboard
+        erros.append('Histórico de administradores indisponível no FortiAnalyzer.')
+
+    admin_snapshot['admin_eventos'] = admin_eventos
+    _salvar_cache_dashboard('admins', admin_snapshot)
 
     return render_template(
         'admin_logins.html',
@@ -9518,6 +9753,7 @@ def listar_admin_logins(return_data=False):
         total_ok=total_ok,
         admin_eventos=admin_eventos,
         cache_atualizado_em=admin_snapshot.get("atualizado_em"),
+        admin_monitor_refresh_errors=len(erros),
         usando_cache=False,
     )
 
@@ -12170,11 +12406,19 @@ def executar_completo():
     return render_template('executar_completo.html')
 
 
+@app.before_request
+def _ensure_access_review_maintenance():
+    from services.access_review_v1.maintenance import start_maintenance
+    start_maintenance(access_review_queue.root)
+
+
 @app.route('/revisao-acessos')
 @login_required
 def revisao_acessos():
     """Painel operacional das auditorias mensais de revisao de acessos."""
     access_review_queue.start(_run_access_review_job, _restore_access_review_job)
+    from services.access_review_v1.maintenance import start_maintenance
+    start_maintenance(access_review_queue.root)
     capabilities = {
         area: {
             mode: access_review_runner_status(selected=[area], mode=mode)
@@ -12197,9 +12441,9 @@ def revisao_acessos():
 @app.get('/api/revisao-acessos/logs')
 @login_required
 def api_logs_revisao_acessos():
-    items = load_access_review_notifications(authorized=True, logger=current_app.logger, limit=8)
+    items = load_access_review_notifications(authorized=True, logger=current_app.logger, limit=500)
     return jsonify(success=True, logs=[{key: item.get(key) for key in (
-        'id', 'severity', 'log_label', 'url', 'duration_seconds', 'reviews', 'source_execution_id'
+        'id', 'severity', 'log_label', 'url', 'duration_seconds', 'reviews', 'source_execution_id', 'occurred_at', 'started_at', 'mode', 'windows_output', 'metrics'
     )} for item in items])
 
 
@@ -12263,6 +12507,9 @@ def api_interromper_revisao_acessos(job_id):
 @app.post('/api/revisao-acessos/executions')
 @login_required
 def api_executar_revisao_acessos():
+    from services.access_review_v1.attribution import manual_attribution
+    from services.access_review_v1.service_account import is_service_requester, ServiceAccountError
+    from services.access_review_v1.errors import ReviewBusyError
     request.max_content_length = 8193
     if request.content_length is not None and request.content_length > 8192:
         return jsonify({'success': False, 'message': 'Pedido de execucao excede o limite permitido.'}), 413
@@ -12271,7 +12518,7 @@ def api_executar_revisao_acessos():
     payload = request.get_json(silent=True)
     if not isinstance(payload, dict):
         return jsonify({'success': False, 'message': 'JSON invalido.'}), 400
-    if set(payload) - {'mode', 'audits', 'source_execution_id'}:
+    if set(payload) - {'mode', 'audits', 'source_execution_id', 'windows_output'}:
         return jsonify({'success': False, 'message': 'Campos de execucao invalidos.'}), 400
     mode = str(payload.get('mode') or '').strip().casefold()
     if mode not in {'completa', 'somente_montagem'}:
@@ -12286,6 +12533,9 @@ def api_executar_revisao_acessos():
         if audit_id not in allowed_audits or audit_id in normalized_audits:
             return jsonify({'success': False, 'message': 'Selecao de areas invalida.'}), 400
         normalized_audits.append(audit_id)
+    windows_output = str(payload.get('windows_output') or 'ambos').strip().casefold()
+    if windows_output not in {'evidencias', 'xlsx', 'ambos'} or ('windows' not in normalized_audits and windows_output != 'ambos'):
+        return jsonify({'success': False, 'message': 'Seleção da coleta de Servidores Windows inválida.'}), 400
     source_id = payload.get('source_execution_id')
     if mode == 'somente_montagem':
         from uuid import UUID
@@ -12308,17 +12558,36 @@ def api_executar_revisao_acessos():
             'message': 'A seleção ainda não pode ser executada. Abra a ajuda do status e siga a orientação apresentada.',
             'issues': status['diagnostics'],
         }), 503
+    try:
+        attribution = manual_attribution(current_user.get_id())
+    except ValueError:
+        return jsonify(success=False, message='Solicitante autenticado indisponível. Entre novamente no Sentinel.'), 403
+    if 'windows' in normalized_audits and mode == 'completa':
+        try:
+            if is_service_requester(attribution['requester']):
+                return jsonify(success=False, message='Utilize uma conta pessoal para solicitar a revisão.'), 403
+        except ServiceAccountError:
+            return jsonify(success=False, message='Conta técnica AD indisponível no cofre do executor.'), 503
+    if access_review_queue.store.manual_policy()['blocked']:
+        from services.access_review_v1.errors import MonthlyPriorityError
+        priority = MonthlyPriorityError()
+        return jsonify(success=False, code=priority.code, message=str(priority)), 409
     job_id = _create_background_job(
         kind='revisao_acessos',
         total=1,
         message='Preparando revisao de acessos...',
         detail='Aguardando a conclusão das revisões anteriores.',
-        meta={'mode': mode, 'audits': normalized_audits, 'events': [], 'source_execution_id': source_id},
+        meta={'mode': mode, 'audits': normalized_audits, 'events': [], 'source_execution_id': source_id,
+              'windows_output': windows_output, 'attribution': attribution},
     )
     _update_background_job(job_id, status='queued', message='Revisao adicionada a fila.')
     _append_background_job_event(job_id, 'queue', 'queued', 'Execucao adicionada a fila.')
     try:
         position = _enqueue_access_review(job_id, mode, normalized_audits)
+    except ReviewBusyError as exc:
+        # O pedido recusado nunca deve reaparecer como item pendente na fila.
+        _fail_background_job(job_id, str(exc), message=str(exc))
+        return jsonify(success=False, code=exc.code, message=str(exc)), 409
     except Full:
         _fail_background_job(job_id, 'Fila cheia.', message='Fila cheia. Tente novamente mais tarde.')
         return jsonify({'success': False, 'message': 'Fila cheia. Tente novamente mais tarde.'}), 429
@@ -12334,6 +12603,20 @@ def api_executar_revisao_acessos():
         'queue_position': position,
         'message': 'Revisao de acessos adicionada a fila.',
     }), 202
+
+
+@app.get('/api/revisao-acessos/active')
+@login_required
+def api_execucao_ativa_revisao_acessos():
+    from services.access_review_v1.persistence import public_job
+    import sqlite3
+    try:
+        job = public_job(access_review_queue.store.active())
+    except (OSError, sqlite3.Error):
+        return jsonify(success=False, code='REVIEW_STORAGE', message='Não foi possível verificar a execução em andamento.'), 503
+    response = jsonify(success=True, job=job, manual_policy=access_review_queue.store.manual_policy())
+    response.headers['Cache-Control'] = 'no-store'
+    return response
 
 @app.route('/dashboard/hierarquico')
 @login_required

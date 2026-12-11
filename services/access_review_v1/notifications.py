@@ -6,12 +6,14 @@ import hashlib
 import json
 import re
 import sqlite3
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Mapping
 from zoneinfo import ZoneInfo
 
 from .settings import DATA_ROOT
+from .metrics import sanitize_metrics
+from .attribution import validate_attribution, attribution_author
 
 
 ALLOWED_ORIGIN = "automacao-auditoria"
@@ -19,8 +21,7 @@ ALLOWED_STATUSES = frozenset({"SUCESSO", "FALHA"})
 ALLOWED_SEVERITIES = frozenset({"informacao", "aviso", "critico"})
 AUDIT_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
 MAX_AUDITS = 50
-DEFAULT_RETENTION_DAYS = 180
-DEFAULT_MAX_EVENTS = 1000
+MAX_FAILURE_MESSAGE_LENGTH = 500
 DEFAULT_RECENT_LIMIT = 100
 
 
@@ -82,6 +83,10 @@ def sanitize_audit_payload(payload):
     raw_summary = payload.get("resumo")
     if not isinstance(raw_summary, Mapping):
         raise AuditPayloadError("resumo deve ser um objeto.")
+    try:
+        attribution = validate_attribution(raw_summary['attribution']) if raw_summary.get('attribution') is not None else None
+    except ValueError:
+        raise AuditPayloadError('Autoria da execução inválida.') from None
     executed_at = _iso_datetime(raw_summary.get("executado_em"), "resumo.executado_em")
     occurred_at = _iso_datetime(payload.get("data"), "data")
 
@@ -120,9 +125,10 @@ def sanitize_audit_payload(payload):
         if failure_stage not in (None, 'collection', 'document'):
             raise AuditPayloadError('Etapa de falha inválida.')
         audit['failure_stage'] = failure_stage
+        audit['metrics'] = sanitize_metrics(item.get('metrics'))
         if item.get("erro_amigavel") not in (None, ""):
             audit["erro_amigavel"] = _text(
-                item.get("erro_amigavel"), f"{prefix}.erro_amigavel", 500
+                item.get("erro_amigavel"), f"{prefix}.erro_amigavel", MAX_FAILURE_MESSAGE_LENGTH
             )
         audits.append(audit)
 
@@ -136,8 +142,10 @@ def sanitize_audit_payload(payload):
         "severidade": severity,
         "data": occurred_at,
         "resumo": {
+            "attribution": attribution,
             "executado_em": executed_at,
             "somente_montagem": _boolean(raw_summary.get("somente_montagem"), "resumo.somente_montagem"),
+            "windows_output": raw_summary.get('windows_output') if raw_summary.get('windows_output') in ('ambos', 'xlsx', 'evidencias') else None,
             "navegador_compartilhado": _boolean(raw_summary.get("navegador_compartilhado"), "resumo.navegador_compartilhado"),
             "documentos_validos": _boolean(raw_summary.get("documentos_validos"), "resumo.documentos_validos"),
             "prints_removidos": _integer(raw_summary.get("prints_removidos"), "resumo.prints_removidos"),
@@ -150,22 +158,6 @@ def _database_path(path=None):
     if path is not None:
         return Path(path)
     return DATA_ROOT / 'executions.sqlite3'
-
-
-def _retention_days():
-    try:
-        from .settings import load_settings
-        return load_settings()['retention_days']
-    except ValueError:
-        return DEFAULT_RETENTION_DAYS
-
-
-def _max_events():
-    try:
-        from .settings import load_settings
-        return load_settings()['max_events']
-    except ValueError:
-        return DEFAULT_MAX_EVENTS
 
 
 def _connect(path):
@@ -203,16 +195,8 @@ def store_audit_execution(payload, *, path=None, now=None):
                 "INSERT INTO audit_execution VALUES (?, ?, ?, ?, ?)",
                 (sanitized["execucao_id"], sanitized["data"], sanitized["status"], encoded, current_time.isoformat()),
             )
-        cutoff = (current_time - timedelta(days=_retention_days())).isoformat()
-        connection.execute("DELETE FROM audit_execution WHERE created_at < ?", (cutoff,))
-        connection.execute(
-            """DELETE FROM audit_execution
-               WHERE execution_id NOT IN (
-                   SELECT execution_id FROM audit_execution
-                   ORDER BY occurred_at DESC LIMIT ?
-               )""",
-            (_max_events(),),
-        )
+        # Somente a manutenção remove manuais confirmadas junto dos arquivos.
+        # Mensais e registros antigos sem origem comprovada não expiram por inferência.
         connection.commit()
         return sanitized["execucao_id"], existing is None
     except Exception:
@@ -230,7 +214,7 @@ def _message(payload):
         'linux': 'Linux',
     }
     rows = [
-        (labels.get(item['id'], item['nome']), 'SUCESSO' if item['status'] == 'OK' else 'FALHA')
+        (labels.get(item['id'], item['nome']), 'SUCESSO' if item['status'] == 'OK' else ('ALERTA' if payload['severidade'] == 'aviso' else 'FALHA'))
         for item in payload['resumo']['auditorias']
     ]
     return '\n'.join(f'{name}: {status}' for name, status in sorted(rows, key=lambda row: row[0].casefold()))
@@ -248,16 +232,17 @@ def _notification(payload, root=DATA_ROOT):
     for item in reviews:
         state = 'success' if item['status'] == 'OK' else item.get('failure_stage') or 'unknown'
         available = state == 'document' and recovery_available(root, payload['execucao_id'], item['id'])
-        states.append({'id': item['id'], 'name': item['nome'], 'state': state,
+        states.append({'id': item['id'], 'name': item['nome'], 'state': state, 'attempts': item['tentativas'],
                        'can_regenerate': available,
                        'reason': ('Evidências completas e preservadas.' if available else
                                   'Documento concluído — disponível para download.' if state == 'success' else
+                                  'Documentos disponíveis com pendências; revisão não aprovada.' if payload['severidade'] == 'aviso' else
                                   'Coleta incompleta — inicie uma nova revisão.' if state == 'collection' else
                                   'Evidências desta execução indisponíveis ou incompletas.')})
     return {
         "id": f"auditoria:{payload['execucao_id']}",
         "type": "audit_automation",
-        "severity": "success" if success else "critical",
+        "severity": "success" if success else ('warning' if payload['severidade'] == 'aviso' else "critical"),
         "icon": "bi-person-check",
         "title": "Revisão de Acessos - Resumo:",
         "message": _message(payload),
@@ -267,7 +252,13 @@ def _notification(payload, root=DATA_ROOT):
         "occurred_at": payload["data"],
         "log_label": local_time.strftime('RevAcc_%Y-%m-%d_%H:%M:%S'),
         "duration_seconds": duration,
+        "mode": 'somente_montagem' if payload['resumo']['somente_montagem'] else 'completa',
+        "windows_output": payload['resumo'].get('windows_output'),
+        "attribution": payload['resumo'].get('attribution'),
+        "requested_by": attribution_author(payload['resumo']['attribution']) if payload['resumo'].get('attribution') else None,
+        "started_at": started.isoformat(),
         "reviews": states,
+        "metrics": {item['id']: item.get('metrics') for item in reviews},
         "source_execution_id": payload.get('source_execution_id'),
         "url": f"/revisao-acessos?execucao={payload['execucao_id']}",
     }

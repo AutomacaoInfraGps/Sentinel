@@ -36,18 +36,19 @@ class ProcessGuard:
             raise OSError('Protecao da captura indisponivel.')
         limits = Extended()
         limits.basic.flags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-        process_handle = None
+        process_handle = getattr(process, '_handle', None)
+        borrowed_handle = bool(process_handle)
         try:
             if not self.kernel.SetInformationJobObject(self.handle, 9, ctypes.byref(limits), ctypes.sizeof(limits)):
                 raise OSError('Protecao da captura indisponivel.')
-            process_handle = self.kernel.OpenProcess(0x0101, False, process.pid)
+            process_handle = int(process_handle) if borrowed_handle else self.kernel.OpenProcess(0x0101, False, process.pid)
             if not process_handle or not self.kernel.AssignProcessToJobObject(self.handle, process_handle):
                 raise OSError('Nao foi possivel proteger o processo de captura.')
         except Exception:
             self.close()
             raise
         finally:
-            if process_handle:
+            if process_handle and not borrowed_handle:
                 self.kernel.CloseHandle(process_handle)
 
     def close(self):

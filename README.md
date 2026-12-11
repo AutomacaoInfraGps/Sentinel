@@ -1,6 +1,6 @@
 # Sentinel - Automacao e Monitoramento de Infraestrutura
 
-> Referencia viva do projeto. Atualizado em 22/09/2026. Toda alteracao
+> Referencia viva do projeto. Atualizado em 03/12/2026. Toda alteracao
 > funcional, operacional ou estrutural deve atualizar este arquivo no mesmo
 > commit.
 
@@ -41,6 +41,11 @@ python executar_tudo.py --no-browser
 ```
 
 A aplicacao fica disponivel em `http://localhost:5000`.
+
+As dependencias Python ficam centralizadas no `requirements.txt`, inclusive
+para a Revisao de Acessos e o catalogo FortiOS.
+Para verificar a importacao real do servidor, em processo isolado e com dados
+temporarios, execute `python -B -m unittest tests.unit.web_config_import_test -v`.
 
 ## Atualizacao e cache
 
@@ -194,6 +199,16 @@ Inclui validade de certificados, replicacao do Active Directory, preventivas,
 capturas de portais internos, dashboard consolidado e envio por Microsoft
 Graph.
 
+### AlertAD - Monitoramento de contas
+
+O AlertAD acompanha autenticacoes, bloqueios e validade de senhas na aba Active
+Directory do Monitor de Admins. A V2 separa coleta recente de recuperacao
+historica, com persistencia em lotes, efeitos idempotentes e publicacao para a
+tela e o sino. Avisos de senha expirada comecam a partir do setimo dia.
+
+Funcionamento, regras, requisitos e estrutura estao no
+[README do AlertAD V2](services/alertad_v2/README.md).
+
 ### SofIA
 
 Assistente orquestrada pelo n8n em `sofia/`, protegida por Flask-Login, limite de
@@ -245,6 +260,7 @@ estao em [docs/ESTRUTURA_PROJETO.md](docs/ESTRUTURA_PROJETO.md).
 ## Documentacao
 
 - [Indice da documentacao](docs/README.md)
+- [Revisão de Acessos](services/access_review_v1/README.md)
 - [Estrutura atual](docs/ESTRUTURA_PROJETO.md)
 - [Guia de configuracao](GUIA_CONFIGURACAO.md)
 - [Autenticacao](README_AUTH.md)
@@ -253,6 +269,7 @@ estao em [docs/ESTRUTURA_PROJETO.md](docs/ESTRUTURA_PROJETO.md).
 - [Fluxo do desenvolvedor JR](GUIA_JR_HOMOLOGACAO.md)
 - [Producao e homologacao](GUIA_AMBIENTES_PROD_HML.md)
 - [Changelog](CHANGELOG.md)
+- [AlertAD V2](services/alertad_v2/README.md)
 
 ## Seguranca e arquivos locais
 
@@ -607,7 +624,9 @@ quantidade de VPNs IPsec e permite navegar diretamente para a secao de tuneis.
 Os snapshots de VPN e firewall sao carregados e agrupados uma unica vez por acesso
 a pagina, evitando releituras para cada regional durante o login/redirecionamento.
 
-- Atualize este `README.md` em toda mudanca relevante.
+- Atualize este `README.md` e o README do modulo afetado em cada entrega relevante.
+- No README do modulo, mantenha recursos atuais no corpo e planos apenas no
+  topico final de futuras melhorias, sem apresentar pendencias como implementadas.
 - Documentos ativos descrevem apenas o comportamento atual.
 - Relatorios de implementacoes concluidas e versoes antigas ficam em
   `docs/archive/`.
