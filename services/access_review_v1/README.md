@@ -40,7 +40,7 @@ Todos os operadores autorizados veem o mesmo progresso, solicitante, duração, 
 
 ### Prioridade mensal
 
-O agendamento mensal é no **dia 5, às 06h, no fuso de Brasília**. Novas solicitações manuais ficam bloqueadas a partir das **04h30**. Enquanto a mensal estiver ativa, a reserva continua impedindo outra execução.
+O agendamento mensal é no **dia 1, às 06h, no fuso de Brasília**. Novas solicitações manuais ficam bloqueadas a partir das **04h30**. Enquanto a mensal estiver ativa, a reserva continua impedindo outra execução.
 
 Uma mensal encerrada libera os pedidos. Se ela não iniciar até **06h30**, a janela é liberada e a ausência de início gera um aviso. A conferência ocorre no servidor, inclusive para páginas abertas antes do horário de bloqueio.
 

@@ -46,9 +46,23 @@ class LifecycleTest(unittest.TestCase):
         approve_documents(self.root,'windows',[document],job['id'],attribution=job['meta']['attribution'],created_at=job['created_at'])
         return document_directory(self.root,job['id'])
 
+    def test_calendar_uses_first_day_at_06_brasilia_and_rolls_month_and_year(self):
+        january = datetime(2027, 1, 1, 6, tzinfo=ZONE)
+        self.assertEqual(occurrence(2027, 1), january)
+        self.assertEqual(january.astimezone(timezone.utc).isoformat(), '2027-01-01T09:00:00+00:00')
+        self.assertEqual(next_occurrence(stamp('2026-12-31T23:59:59')), january)
+        self.assertEqual(next_occurrence(stamp('2027-01-01T06:00:00')), datetime(2027, 2, 1, 6, tzinfo=ZONE))
+        self.assertEqual(next_occurrence(stamp('2028-02-29T23:59:59')), datetime(2028, 3, 1, 6, tzinfo=ZONE))
+
+    def test_fifth_day_no_longer_blocks_manual_requests(self):
+        with patch('services.access_review_v1.persistence.time.time', return_value=stamp('2026-12-05T05:00:00')):
+            self.assertFalse(self.store.manual_policy()['blocked'])
+            self.assertIsNone(self.store.manual_policy()['warning'])
+            self.assertTrue(self.store.claim(self.job()))
+
     def test_manual_boundary_at_0430_uses_brasilia_and_is_enforced_in_database(self):
         for hour,blocked in [('04:29:59',False),('04:30:00',True),('06:29:59',True),('06:30:00',False)]:
-            with self.subTest(hour=hour), patch('services.access_review_v1.persistence.time.time',return_value=stamp('2026-12-05T'+hour)):
+            with self.subTest(hour=hour), patch('services.access_review_v1.persistence.time.time',return_value=stamp('2026-12-01T'+hour)):
                 job = self.job()
                 if blocked:
                     with self.assertRaises(MonthlyPriorityError):
@@ -59,7 +73,7 @@ class LifecycleTest(unittest.TestCase):
                     self.store.save(job)
 
     def test_queue_is_also_blocked_and_monthly_can_reserve(self):
-        with patch('services.access_review_v1.persistence.time.time',return_value=stamp('2026-12-05T05:00:00')):
+        with patch('services.access_review_v1.persistence.time.time',return_value=stamp('2026-12-01T05:00:00')):
             with self.assertRaises(MonthlyPriorityError):
                 self.store.enqueue(self.job(),exclusive=True)
             monthly = self.job('monthly')
@@ -69,15 +83,15 @@ class LifecycleTest(unittest.TestCase):
 
     def test_existing_manual_reservation_can_be_consumed_during_window(self):
         manual = self.job()
-        with patch('services.access_review_v1.persistence.time.time',return_value=stamp('2026-12-05T04:00:00')):
+        with patch('services.access_review_v1.persistence.time.time',return_value=stamp('2026-12-01T04:00:00')):
             self.store.claim(manual)
-        with patch('services.access_review_v1.persistence.time.time',return_value=stamp('2026-12-05T05:00:00')):
+        with patch('services.access_review_v1.persistence.time.time',return_value=stamp('2026-12-01T05:00:00')):
             self.assertFalse(self.store.claim(manual))
 
     def test_finished_monthly_releases_window_but_unconfirmed_origin_does_not(self):
         monthly = self.job('monthly',ended=self.now)
         self.store.save(monthly)
-        with patch('services.access_review_v1.persistence.time.time',return_value=stamp('2026-12-05T06:10:00')):
+        with patch('services.access_review_v1.persistence.time.time',return_value=stamp('2026-12-01T06:10:00')):
             self.assertTrue(self.store.manual_policy()['blocked'])
             monthly['meta']['scheduled_for']=occurrence(2026,12).isoformat()
             self.store.save(monthly)
@@ -88,9 +102,9 @@ class LifecycleTest(unittest.TestCase):
         config.parent.mkdir()
         config.write_text(json.dumps({'areas':['windows'],'automate_stop_grace_seconds':300}))
         manual=self.job()
-        with patch('services.access_review_v1.persistence.time.time',return_value=stamp('2026-12-05T04:00:00')):
+        with patch('services.access_review_v1.persistence.time.time',return_value=stamp('2026-12-01T04:00:00')):
             self.store.claim(manual)
-        self.assertEqual(manual['meta']['manual_stop_before'],stamp('2026-12-05T05:54:00'))
+        self.assertEqual(manual['meta']['manual_stop_before'],stamp('2026-12-01T05:54:00'))
         self.assertEqual(next_occurrence(stamp('2026-12-31T22:00:00')),occurrence(2027,1))
 
     def test_monthly_inside_pad_reserves_trusted_origin_without_http_and_blocks_manual(self):
