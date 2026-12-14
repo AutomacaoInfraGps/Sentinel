@@ -1,5 +1,9 @@
 [CmdletBinding()]
-param([switch]$SomentePlano)
+param(
+    [switch]$SomentePlano,
+    [switch]$RetomarCargaConfirmada,
+    [string]$BackupDirectory
+)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -9,6 +13,7 @@ if ($SomentePlano) {
     Write-Output 'Backup restrito; 039; desabilitar tarefa e parar web; carga e conferencia SQL.'
     Write-Output 'Criar flags exclusivas; retirar JSON para backup restrito; iniciar web SQL e conferir HTTP.'
     Write-Output 'Commit incerto: manter tarefa desabilitada. Nunca voltar automaticamente ao JSON.'
+    Write-Output 'RetomarCargaConfirmada: somente conferencia da carga existente e ativacao; sem DDL ou nova carga.'
     return
 }
 
@@ -28,8 +33,9 @@ $taskSid = if ($taskUser -match '^S-1-') {
 } else {
     [Security.Principal.NTAccount]::new($taskUser).Translate([Security.Principal.SecurityIdentifier])
 }
-if ($identity.User.Value -ne $taskSid.Value -or -not $task.Settings.Enabled) {
-    throw 'Conta diferente da tarefa ou tarefa ja desabilitada. Nao iniciar corte.'
+$expectedTaskEnabled = -not $RetomarCargaConfirmada
+if ($identity.User.Value -ne $taskSid.Value -or [bool]$task.Settings.Enabled -ne $expectedTaskEnabled) {
+    throw 'Conta diferente da tarefa ou estado inesperado da tarefa. Nao iniciar corte.'
 }
 
 $root = 'C:\Automacao'
@@ -90,16 +96,49 @@ if ((Test-Path -LiteralPath $config) -or (Test-Path -LiteralPath $required)) {
 
 Set-Location -LiteralPath $root
 $null = Invoke-Migration @()
-if ((Read-Host 'Ensaio isolado aprovado e outros escritores pausados? Digite ATIVAR SQL') -cne 'ATIVAR SQL') {
+$confirmation = if ($RetomarCargaConfirmada) { 'RETOMAR SQL' } else { 'ATIVAR SQL' }
+if ((Read-Host ('Ensaio aprovado e outros escritores pausados? Digite ' + $confirmation)) -cne $confirmation) {
     throw 'Cancelado. Nenhuma alteracao executada.'
 }
 
 $stage = 'preflight_sql'
-$loadAttempted = $false
+$loadAttempted = [bool]$RetomarCargaConfirmada
 $sqlSelected = $false
-$taskDisabled = $false
+$taskDisabled = [bool]$RetomarCargaConfirmada
 $folder = $null
 try {
+    if ($RetomarCargaConfirmada) {
+        $stage = 'validacao_retomada'
+        if (-not [IO.Path]::IsPathRooted($BackupDirectory)) { throw 'Backup absoluto obrigatorio.' }
+        $item = Get-Item -LiteralPath $BackupDirectory -Force
+        if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+            $item.Parent.FullName -ne $backupRoot -or
+            $item.Name -cnotmatch '^regional-cutover-[0-9]{8}_[0-9]{6}_[0-9]{3}$') {
+            throw 'Pasta da carga anterior invalida.'
+        }
+        $folder = $item.FullName
+        $frozen = Join-Path $folder 'estrutura-regionais-antes-corte.json'
+        $retired = Join-Path $folder 'estrutura-regionais-retirado.json'
+        $dump = Join-Path $folder 'sentinel.dump'
+        foreach ($file in @($frozen, $dump)) {
+            $saved = Get-Item -LiteralPath $file -Force
+            if ($saved.PSIsContainer -or $saved.Length -le 0 -or
+                ($saved.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Copia anterior invalida.' }
+        }
+        if (Test-Path -LiteralPath $retired) { throw 'Retirada anterior ja iniciada. Conferencia manual necessaria.' }
+        $stoppedProbe = @'
+import json, sys
+from scripts.database.migrate_vm_runtime import require_stopped_web
+try:
+    require_stopped_web()
+    print('{"parada_web_confirmada": true}')
+except Exception:
+    print('{"parada_web_confirmada": false}')
+    sys.exit(1)
+'@
+        $stoppedProbe | & $python -B -X utf8 -
+        if ($LASTEXITCODE -ne 0) { throw 'Parada web nao confirmada para retomada.' }
+    } else {
     $sql = @'
 BEGIN TRANSACTION READ ONLY;
 DO $$
@@ -147,6 +186,7 @@ COMMIT;
     & $service -Action stop -ProjectDir $root -Port 5000
     # The migration independently checks listeners and Windows web/monitor processes.
     Copy-Item -LiteralPath $source -Destination $frozen -ErrorAction Stop
+    }
     $simulation = Invoke-Migration @('--source', $frozen)
     if ($simulation.modo -ne 'simulacao_sem_banco' -or
         $simulation.digest_carga -cnotmatch '^[0-9a-f]{64}$') { throw 'Simulacao invalida.' }
@@ -155,17 +195,21 @@ COMMIT;
         throw 'Origem alterada depois da parada.'
     }
 
-    $stage = 'carga_sql'
-    $loadAttempted = $true
-    $load = Invoke-Migration @('--apply', '--expected-digest', $simulation.digest_carga,
-        '--writers-stopped', '--runtime-account-confirmed')
-    if ($load.modo -ne 'carga_sql_confirmada' -or -not $load.commit_executado) {
-        throw 'Commit nao confirmado.'
+    if (-not $RetomarCargaConfirmada) {
+        $stage = 'carga_sql'
+        $loadAttempted = $true
+        $load = Invoke-Migration @('--apply', '--expected-digest', $simulation.digest_carga,
+            '--writers-stopped', '--runtime-account-confirmed')
+        if ($load.modo -ne 'carga_sql_confirmada' -or -not $load.commit_executado) {
+            throw 'Commit nao confirmado.'
+        }
     }
     $stage = 'conferencia_sql'
-    $checked = Invoke-Migration @('--check-database')
+    $checked = Invoke-Migration @('--check-database', '--verify-source')
     if ($checked.revisao -ne 1 -or $checked.digest_carga -ne $simulation.digest_carga -or
-        -not $checked.cadastro_sql_confere) { throw 'Conteudo SQL divergente.' }
+        -not $checked.cadastro_sql_confere -or -not $checked.conteudo_integral_confere_com_origem) {
+        throw 'Conteudo SQL divergente.'
+    }
     if ((Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash -ne $sourceHash) {
         throw 'Escritor alterou o JSON durante a carga. Nao ativar automaticamente.'
     }

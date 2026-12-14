@@ -600,3 +600,34 @@ JSON sem conferir o estado. Os testes do orquestrador cobrem sintaxe/plano e
 contratos de seguranca; nao executam corte real nem simulam todos os defeitos
 possiveis de Windows/PostgreSQL. A carga subjacente e coberta pelos testes e
 pelo ensaio SQL real anterior, nao por executar ativacao no desenvolvimento.
+
+## Retomada apos commit confirmado e conferencia interrompida
+
+O leitor de links normaliza horarios SQL com fuso para UTC antes de recompor
+o hash da evidencia. PostgreSQL pode devolver timestamptz em -03:00, embora o
+marcador tenha sido produzido em UTC; o instante equivalente nao pode invalidar
+esse marcador. A normalizacao ocorre somente na leitura, sem recalcular ou
+gravar marcadores e sem reinterpretar datas sem fuso. Instante/conteudo realmente
+divergente continua recusado. A falha identificada no leitor foi reproduzida com
+dados sinteticos; a conferencia real ainda precisa passar depois da correcao.
+
+Quando a carga confirmou commit mas parou ANTES de criar flags/retirar JSON,
+usar o mesmo script com `-RetomarCargaConfirmada -BackupDirectory <pasta>`.
+Esse modo exige tarefa ja desabilitada, conta/elevacao corretas, flags ausentes,
+web/monitor parados e pasta regional-cutover estrita sob o diretorio de backups.
+Recusa copia congelada/dump ausente ou redirecionado e retirada ja iniciada.
+Pede RETOMAR SQL com os demais escritores ainda pausados.
+
+A retomada NAO executa backup novo, DDL, --apply ou initialize. Compara os bytes
+do JSON vivo com a copia congelada e confere agregado/projecoes/marcadores em
+SQL somente de leitura. `--check-database --verify-source` compara tambem o
+payload completo com a origem canonica, incluindo campos fora do digest publico;
+nao resolve credenciais nem grava. Divergencia conserva a parada e impede flags.
+
+Somente com revisao inicial, digest e conteudo integral correspondentes continua
+na selecao SQL, retirada do JSON e reinicio do procedimento original. Falha nao
+autoriza voltar ao legado. Esse modo nao recupera automaticamente cortes que
+ja criaram alguma flag ou retiraram o arquivo. Testes cobrem offsets SQL -03:00
+e +05:45, formato inet /32, hash UTC preservado e horario realmente diferente
+recusado. O ensaio anterior sem commit nao exercitava essa leitura posterior;
+a regressao agora executa o inspetor real com esses formatos de retorno SQL.

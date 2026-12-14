@@ -48,10 +48,10 @@ class RegionalActivationSafetyContractTest(unittest.TestCase):
 
     def test_confirmation_identity_and_existing_flags_precede_writes(self):
         for guard in ('WindowsBuiltInRole]::Administrator', '$identity.User.Value -ne $taskSid.Value',
-                      '$task.Settings.Enabled', "-cne 'ATIVAR SQL'", 'Test-Path -LiteralPath $config',
+                      '$task.Settings.Enabled', '-cne $confirmation', 'Test-Path -LiteralPath $config',
                       "to_regclass('operacional.estrutura_regional_runtime') IS NOT NULL"):
             self.assertIn(guard, self.script)
-        self.assertLess(self.script.index("-cne 'ATIVAR SQL'"), self.script.index('New-Item -ItemType'))
+        self.assertLess(self.script.index('-cne $confirmation'), self.script.index('New-Item -ItemType'))
 
     def test_backup_is_restricted_before_writes_and_ddl_precedes_downtime(self):
         self.assertLess(self.script.index('Set-Acl -LiteralPath $folder'),
@@ -66,7 +66,7 @@ class RegionalActivationSafetyContractTest(unittest.TestCase):
                         self.script.index('$loadAttempted = $true'))
         self.assertLess(self.script.index('$loadAttempted = $true'),
                         self.script.index("Invoke-Migration @('--apply'"))
-        self.assertLess(self.script.index("Invoke-Migration @('--check-database')"),
+        self.assertLess(self.script.index("Invoke-Migration @('--check-database', '--verify-source')"),
                         self.script.index('Write-NewFlag $required'))
         self.assertLess(self.script.index('$sqlSelected = $true'),
                         self.script.index("$stage = 'reinicio_sql'"))
@@ -86,6 +86,21 @@ class RegionalActivationSafetyContractTest(unittest.TestCase):
         self.assertIn("'regional-structure-storage.json'", self.script)
         self.assertIn("'regional-structure-sql-only.json'", self.script)
         self.assertNotIn('Restore-Item', self.script)
+
+    def test_resume_is_explicit_and_cannot_repeat_initialization_or_ddl(self):
+        self.assertIn("{ 'RETOMAR SQL' }", self.script)
+        self.assertIn('$expectedTaskEnabled = -not $RetomarCargaConfirmada', self.script)
+        self.assertIn('$loadAttempted = [bool]$RetomarCargaConfirmada', self.script)
+        self.assertIn("$item.Name -cnotmatch '^regional-cutover-", self.script)
+        self.assertIn('$item.Parent.FullName -ne $backupRoot', self.script)
+        self.assertIn('require_stopped_web()', self.script)
+        resume = self.script.split('if ($RetomarCargaConfirmada) {\n        $stage', 1)[1].split('} else {', 1)[0]
+        self.assertNotIn('Invoke-Pg', resume)
+        self.assertNotIn('--apply', resume)
+        self.assertNotIn('Copy-Item', resume)
+        load_block = self.script.split('if (-not $RetomarCargaConfirmada) {', 1)[1].split("$stage = 'conferencia_sql'", 1)[0]
+        self.assertIn("Invoke-Migration @('--apply'", load_block)
+        self.assertIn('conteudo_integral_confere_com_origem', self.script)
 
 
 if __name__ == '__main__':

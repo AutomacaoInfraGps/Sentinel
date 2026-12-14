@@ -2,6 +2,7 @@
 
 from contextlib import ExitStack
 from copy import deepcopy
+from datetime import timedelta, timezone
 import io
 import json
 from pathlib import Path
@@ -279,6 +280,59 @@ class RegionalStructureMigrationTest(unittest.TestCase):
         with patch('services.operational_postgres._identity'), self.assertRaises(repository.RegionalStructureError):
             cli.inspect_database(repo)
 
+    def test_post_commit_inspector_accepts_realistic_sql_timezone_and_inet_results(self):
+        from tests.unit.operational_link_postgres_audit_test import record
+        from services.operational_link_postgres import _row_digest
+        payload = sample()
+        payload['regionais']['REG_TESTE']['links_internet_auto'] = [
+            record(password={'credential_ref': 'synthetic/link/password'})]
+        source = repository._server_projection(payload)
+        links = repository._link_projection(payload, source.published_at)
+        row = list(links.rows[0])
+        offset = timezone(timedelta(hours=-3))
+        row[9] += '/32'
+        for index in (21, 22):
+            row[index] = row[index].astimezone(offset)
+        conn, cursor = MagicMock(), MagicMock()
+        conn.__enter__.return_value = conn
+        conn.cursor.return_value.__enter__.return_value = cursor
+        cursor.fetchone.side_effect = [(1, 1, payload), (source.published_at.astimezone(offset), source.digest)]
+        cursor.fetchall.side_effect = [[(*item, True) for item in source.regionals],
+                                       [(*item, True) for item in source.servers], [(*row, True)],
+                                       [(*row[:2], row[22], _row_digest(links.rows[0]))]]
+        repo = repository.RegionalStructureRepository(connection_factory=lambda **kwargs: conn)
+        with patch('services.operational_postgres._identity'):
+            result = cli.inspect_database(repo, expected_payload=payload)
+        self.assertEqual(result['links_atuais_validados'], 1)
+        self.assertTrue(result['conteudo_integral_confere_com_origem'])
+        self.assertNotIn('PRIVATE', json.dumps(result))
+        conn.commit.assert_not_called()
+
+    def test_resume_conference_compares_full_payload_not_just_public_digest(self):
+        conn, cursor = MagicMock(), MagicMock()
+        conn.__enter__.return_value = conn
+        conn.cursor.return_value.__enter__.return_value = cursor
+        expected = sample()
+        modified = deepcopy(expected)
+        modified['campo_raiz'] = ['changed unknown field']
+        self.assertEqual(cli.build_snapshot(json.dumps(expected).encode()).digest,
+                         cli.build_snapshot(json.dumps(modified).encode()).digest)
+        cursor.fetchone.return_value = (1, 1, modified)
+        repo = repository.RegionalStructureRepository(connection_factory=lambda **kwargs: conn)
+        with patch('services.operational_postgres._identity'), self.assertRaises(repository.RegionalStructureError):
+            cli.inspect_database(repo, expected_payload=expected)
+
+    def test_verify_source_is_only_read_only_and_never_initializes(self):
+        with patch.object(cli, 'inspect_database', return_value={'conteudo_integral_confere_com_origem': True}) as inspect, \
+                patch.object(cli.storage, 'require_canonical_source'), \
+                patch.object(repository, 'RegionalStructureRepository') as repo:
+            status, report = self.run_cli('--check-database', '--verify-source', '--source', str(self.source))
+        self.assertEqual(status, 0)
+        self.assertTrue(report['conteudo_integral_confere_com_origem'])
+        self.assertEqual(inspect.call_args.kwargs['expected_payload'], sample())
+        repo.return_value.initialize.assert_not_called()
+        self.assertEqual(self.run_cli('--verify-source')[0], 1)
+
     def test_safe_sqlstate_diagnostic_does_not_export_driver_message(self):
         class DriverFailure(Exception):
             sqlstate = '42501'
@@ -292,6 +346,17 @@ class RegionalStructureMigrationTest(unittest.TestCase):
             report = cli.failure_details(error, 'inicializacao_sql', True)
         self.assertEqual(report['sqlstate'], '42501')
         self.assertNotIn('PRIVATE', json.dumps(report))
+
+    def test_link_failure_code_survives_safe_repository_wrapping(self):
+        from services.link_reader import LinkReadError
+        try:
+            try:
+                raise LinkReadError('observacao_invalida')
+            except Exception:
+                raise repository.RegionalStructureError() from None
+        except Exception as error:
+            report = cli.failure_details(error, 'conferencia_sql', False)
+        self.assertEqual(report['diagnostico_links'], 'observacao_invalida')
 
     def test_ddl_retains_production_guard_and_only_allows_named_rehearsal_database(self):
         sql = (cli.ROOT / 'scripts/database/sql/039_regional_structure_repository.sql').read_text()

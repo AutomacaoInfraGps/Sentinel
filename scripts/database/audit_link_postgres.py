@@ -44,6 +44,9 @@ def _index(rows):
                 raise SnapshotError('Observacao de links sem fuso.')
         normalized = list(row)
         normalized[9] = _ip(row[9])
+        for index in (21, 22):
+            if normalized[index] is not None:
+                normalized[index] = normalized[index].astimezone(timezone.utc)
         key = tuple(row[:2])
         if key in indexed:
             raise SnapshotError('Identidades de links duplicadas.')

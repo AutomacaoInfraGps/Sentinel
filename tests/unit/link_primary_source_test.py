@@ -2,7 +2,7 @@
 
 from contextlib import ExitStack
 from copy import deepcopy
-from datetime import timedelta
+from datetime import timedelta, timezone
 from pathlib import Path
 import os
 import tempfile
@@ -81,6 +81,23 @@ class LinkPrimarySourceTest(unittest.TestCase):
         self.assertEqual(result[observation[:2]]['coletado_em'], observation[22])
         with self.assertRaises(reader.LinkReadError):
             self.prepare(rows=rows)
+
+    def test_sql_session_offsets_do_not_change_utc_evidence_hash(self):
+        for hours in (-3, 5.75):
+            offset = timezone(timedelta(hours=hours))
+            row = list(self.publication.rows[0])
+            row[21] = row[21].astimezone(offset)
+            row[22] = row[22].astimezone(offset)
+            markers = [(*row[:2], row[22], self.markers[0][3])]
+            with self.subTest(hours=hours):
+                selected = self.prepare(rows=[(*row, True)], markers=markers)
+                self.assertEqual(selected, self.prepare())
+                self.assertEqual(selected[row[0], row[1]]['coletado_em'].utcoffset(), timedelta(0))
+                self.assertEqual(row[22].utcoffset(), timedelta(hours=hours))
+                changed = list(row)
+                changed[21] = changed[22] = row[22] + timedelta(seconds=1)
+                with self.assertRaises(reader.LinkReadError):
+                    self.prepare(rows=[(*changed, True)], markers=markers)
 
     def test_missing_markers_records_presence_or_duplicate_rows_fail_closed(self):
         for rows, markers in (([], self.markers), (self.rows, []),

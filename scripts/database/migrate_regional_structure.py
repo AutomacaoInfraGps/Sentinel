@@ -81,13 +81,15 @@ def verify_references(snapshot, *, store=None):
     return len(values)
 
 
-def inspect_database(repo):
+def inspect_database(repo, *, expected_payload=None):
     from scripts.database.audit_server_postgres import _read_rows, compare_rows
     from scripts.database.audit_link_postgres import FIELDS
     from services.link_reader import prepare_primary_snapshot
     with repo._cursor() as cursor:
         cursor.execute(repository.READ_SQL)
         authority = repository._decode(cursor.fetchone())
+        if expected_payload is not None and authority.payload != expected_payload:
+            raise repository.RegionalStructureError('conflito')
         source = build_snapshot(json.dumps(authority.payload, ensure_ascii=True).encode(), allow_empty=True)
         server_projection = repository._server_projection(authority.payload)
         comparison = compare_rows(server_projection, *_read_rows(cursor))
@@ -101,8 +103,11 @@ def inspect_database(repo):
         markers = cursor.fetchall()
         from datetime import datetime, timezone
         links = prepare_primary_snapshot(authority.payload, rows, markers, datetime.now(timezone.utc))
-    return {**source.summary(), 'revisao': authority.revision, 'cadastro_sql_confere': True,
-            'links_atuais_validados': len(links), 'cadastro_json_lido': False}
+    result = {**source.summary(), 'revisao': authority.revision, 'cadastro_sql_confere': True,
+              'links_atuais_validados': len(links), 'cadastro_json_lido': False}
+    if expected_payload is not None:
+        result.update(conteudo_integral_confere_com_origem=True, cadastro_json_lido=True)
+    return result
 
 
 def allowed_runtime():
@@ -149,12 +154,16 @@ def rehearsal_repository(database, *, connection_factory=None):
 
 
 def failure_details(error, stage, commit_possible):
+    from services.link_reader import LinkReadError
     state = None
     web_reason = None
+    link_reason = None
     seen = set()
     current = error
     while current is not None and id(current) not in seen and len(seen) < 16:
         seen.add(id(current))
+        if isinstance(current, LinkReadError):
+            link_reason = current.code
         candidate = getattr(current, 'sqlstate', None)
         if isinstance(candidate, str) and re.fullmatch('[0-9A-Z]{5}', candidate):
             state = candidate
@@ -169,6 +178,8 @@ def failure_details(error, stage, commit_possible):
             'orientacao': 'Nao repetir gravacao sem conferencia SQL; nenhum backend e ativado pelo script.'}
     if web_reason is not None:
         result['diagnostico_web'] = web_reason
+    if link_reason is not None:
+        result['diagnostico_links'] = link_reason
     return result
 
 
@@ -182,18 +193,29 @@ def main(argv=None):
     parser.add_argument('--expected-digest')
     parser.add_argument('--writers-stopped', action='store_true')
     parser.add_argument('--runtime-account-confirmed', action='store_true')
+    parser.add_argument('--verify-source', action='store_true',
+                        help='With --check-database, compare the complete canonical source without writing.')
     args = parser.parse_args(argv)
     stage, commit_possible = 'validacao_contexto', False
     try:
         sql = args.check_database or args.rehearse_db is not None or args.apply
+        if args.verify_source and not args.check_database:
+            raise repository.RegionalStructureError('dados_invalidos')
         if sql and not allowed_runtime():
             raise repository.RegionalStructureError()
         if args.rehearse_db is not None and not REHEARSAL_NAME.fullmatch(args.rehearse_db):
             raise repository.RegionalStructureError('dados_invalidos')
         if args.check_database:
             stage = 'conferencia_sql'
+            expected = None
+            if args.verify_source:
+                storage.require_canonical_source(args.source)
+                expected = build_snapshot(args.source.read_bytes()).payload
+            repo = repository.RegionalStructureRepository()
+            checked = (inspect_database(repo, expected_payload=expected) if args.verify_source
+                       else inspect_database(repo))
             report = {'modo': 'conferencia_sql_somente_leitura', 'postgresql_acessado': True,
-                      **inspect_database(repository.RegionalStructureRepository())}
+                      **checked}
         else:
             stage = 'configuracao_backend'
             if storage.enabled():
