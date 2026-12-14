@@ -1,0 +1,130 @@
+"""Inactive SQL authority for explicit approvals, never observed account state."""
+
+from contextlib import contextmanager
+from copy import deepcopy
+from dataclasses import dataclass
+import json
+import os
+
+MAX_REVISION = 2**63 - 1
+READ_SQL = 'SELECT version,revisao,baseline FROM operacional.admin_baseline_runtime WHERE id=1'
+
+
+class AdminBaselineError(RuntimeError):
+    def __init__(self, code='indisponivel'):
+        self.code = code if code in {'dados_invalidos', 'conflito', 'nao_inicializado'} else 'indisponivel'
+        super().__init__('Baseline SQL nao confirmada (' + self.code + '). Nenhuma aprovacao confirmada.')
+
+
+@dataclass(frozen=True, repr=False)
+class BaselineSnapshot:
+    revision: int
+    payload: dict
+
+
+def _identifier(value):
+    if (not isinstance(value, str) or not value or len(value) > 240
+            or value != value.strip() or '\x00' in value):
+        raise AdminBaselineError('dados_invalidos')
+
+
+def validate_baseline(payload):
+    if not isinstance(payload, dict):
+        raise AdminBaselineError('dados_invalidos')
+    for device, accounts in payload.items():
+        _identifier(device)
+        if not isinstance(accounts, list):
+            raise AdminBaselineError('dados_invalidos')
+        for account in accounts:
+            _identifier(account)
+        if len(set(accounts)) != len(accounts):
+            raise AdminBaselineError('dados_invalidos')
+    if len(json.dumps(payload, ensure_ascii=True, separators=(',', ':')).encode()) > 8_000_000:
+        raise AdminBaselineError('dados_invalidos')
+    return deepcopy(payload)
+
+
+def _revision(value):
+    if type(value) is not int or not 1 <= value <= MAX_REVISION:
+        raise AdminBaselineError('dados_invalidos')
+
+
+def _decode(row):
+    if row is None:
+        raise AdminBaselineError('nao_inicializado')
+    if len(row) != 3 or type(row[0]) is not int or row[0] != 1:
+        raise AdminBaselineError()
+    _revision(row[1])
+    return BaselineSnapshot(row[1], validate_baseline(row[2]))
+
+
+def _default_connection(*, read_only=False):
+    if (os.environ.get('COMPUTERNAME', '').upper() != 'RIGEL'
+            or os.environ.get('SENTINEL_RUNTIME_MODE', 'production').strip().lower() != 'production'):
+        raise AdminBaselineError()
+    from services.operational_postgres import connect_collector
+    return connect_collector(read_only=read_only)
+
+
+class AdminBaselineRepository:
+    def __init__(self, *, connection_factory=None, identity_validator=None):
+        self._connection_factory = connection_factory or _default_connection
+        self._identity_validator = identity_validator
+
+    @contextmanager
+    def _cursor(self, *, write=False):
+        try:
+            from services.operational_postgres import _identity
+            with self._connection_factory(read_only=not write) as connection:
+                with connection.cursor() as cursor:
+                    cursor.execute('SET TRANSACTION ISOLATION LEVEL READ COMMITTED' if write else
+                                   'SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY')
+                    cursor.execute("SET LOCAL lock_timeout='2s'")
+                    cursor.execute("SET LOCAL statement_timeout='5s'")
+                    (self._identity_validator or _identity)(cursor)
+                    yield cursor
+        except AdminBaselineError:
+            raise
+        except Exception as error:
+            raise AdminBaselineError('conflito' if getattr(error, 'sqlstate', None) == '23505'
+                                     else 'indisponivel') from None
+
+    def read(self):
+        with self._cursor() as cursor:
+            cursor.execute(READ_SQL)
+            snapshot = _decode(cursor.fetchone())
+        return snapshot
+
+    def initialize(self, payload, *, verify_source=None):
+        payload = validate_baseline(payload)
+        if verify_source is not None and not callable(verify_source):
+            raise AdminBaselineError('dados_invalidos')
+        with self._cursor(write=True) as cursor:
+            cursor.execute('INSERT INTO operacional.admin_baseline_runtime (id,version,baseline) '
+                           'VALUES (1,1,%s::jsonb) RETURNING version,revisao,baseline',
+                           (json.dumps(payload, ensure_ascii=True),))
+            snapshot = _decode(cursor.fetchone())
+            if snapshot.revision != 1 or snapshot.payload != payload:
+                raise AdminBaselineError('conflito')
+            if verify_source is not None and verify_source() is False:
+                raise AdminBaselineError('conflito')
+        return snapshot
+
+    def save(self, payload, *, expected_revision):
+        _revision(expected_revision)
+        if expected_revision == MAX_REVISION:
+            raise AdminBaselineError('dados_invalidos')
+        payload = validate_baseline(payload)
+        with self._cursor(write=True) as cursor:
+            cursor.execute('UPDATE operacional.admin_baseline_runtime '
+                           'SET baseline=%s::jsonb,revisao=revisao+1,atualizado_em=CURRENT_TIMESTAMP '
+                           'WHERE id=1 AND version=1 AND revisao=%s '
+                           'RETURNING version,revisao,baseline',
+                           (json.dumps(payload, ensure_ascii=True), expected_revision))
+            row = cursor.fetchone()
+            if row is None:
+                raise AdminBaselineError('conflito')
+            snapshot = _decode(row)
+            if snapshot.revision != expected_revision + 1 or snapshot.payload != payload:
+                raise AdminBaselineError('conflito')
+        return snapshot
