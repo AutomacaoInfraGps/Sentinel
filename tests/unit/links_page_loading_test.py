@@ -39,6 +39,7 @@ class LinksPageLoadingTests(unittest.TestCase):
         self.flash = Mock()
         self.ns = load_page_functions({
             "datetime": datetime, "gerenciador_regionais": self.manager,
+            "_display_regional_catalog": lambda: self.manager.recarregar_regionais()['regionais'],
             "_obter_links_internet_exibicao": lambda regional: regional.get("links_internet_auto", []),
             "_preparar_link_para_template": dict,
             "_formatar_nome_link_dashboard": lambda link: link["nome"],

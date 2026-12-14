@@ -25,6 +25,11 @@ def load_functions(names, namespace):
 
 
 class NotificationNavigationPerformanceTest(unittest.TestCase):
+    def setUp(self):
+        isolate = patch('services.regional_structure_storage.enabled', return_value=False)
+        isolate.start()
+        self.addCleanup(isolate.stop)
+
     def test_map_catalog_loop_reloads_once_and_projects_same_servers_and_links(self):
         catalog = {f'REG_{i}': {'servidores': [{'id': str(i)}], 'links': [{'nome': 'WAN'}]}
                    for i in range(51)}

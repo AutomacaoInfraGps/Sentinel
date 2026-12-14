@@ -278,12 +278,16 @@ def _regional_metadata_leitura_sql(record, *, audit_surface):
         return record
 
 
+@timed_stage('regional_catalog')
 def _display_regional_catalog():
     # Reutilizacao limitada a uma leitura HTTP; nunca entre usuarios/requisicoes.
     reuse = has_request_context() and request.method in {'GET', 'HEAD'}
     if reuse and hasattr(g, 'display_regional_catalog'):
         return g.display_regional_catalog
-    catalog = gerenciador_regionais.recarregar_regionais().get('regionais') or {}
+    from services.regional_structure_storage import enabled, read_structure, SOURCE_PATH
+    payload = (read_structure(SOURCE_PATH) if enabled()
+               else gerenciador_regionais.recarregar_regionais())
+    catalog = payload.get('regionais') or {}
     if reuse:
         g.display_regional_catalog = catalog
     return catalog
@@ -945,7 +949,8 @@ def _executar_sincronizacao_links_todas_regionais(
     include_configuration=True,
 ):
     app_obj = current_app._get_current_object() if has_app_context() else app
-    regionais = gerenciador_regionais.listar_regionais()
+    cadastro = gerenciador_regionais.recarregar_regionais().get('regionais') or {}
+    regionais = list(cadastro)
     adom = _get_fortimanager_adom()
     fortimanager_devices = _list_fortimanager_devices(adom)
     resultados = {}
@@ -956,7 +961,7 @@ def _executar_sincronizacao_links_todas_regionais(
     regionais_validas = []
 
     for codigo_regional in regionais:
-        regional_info = gerenciador_regionais.obter_regional(codigo_regional)
+        regional_info = cadastro.get(codigo_regional)
         if not regional_info:
             resultados[codigo_regional] = {
                 'success': False,
@@ -2157,8 +2162,7 @@ def _coletar_links_multiregional():
     links_por_regional = {}
     links = []
 
-    cadastro = gerenciador_regionais.recarregar_regionais()
-    regionais_snapshot = dict(cadastro.get("regionais") or {})
+    regionais_snapshot = dict(_display_regional_catalog())
     for codigo_regional, regional_info in regionais_snapshot.items():
         if not regional_info:
             continue
@@ -3982,7 +3986,7 @@ def servidores():
 def _inventario_servidores():
     from services.server_inventory import build_inventory
 
-    catalog = gerenciador_regionais.recarregar_regionais()
+    catalog = {'regionais': _display_regional_catalog()}
     codes = list(catalog.get('regionais', {}))
     groups = _current_user_groups()
     allowed = {code for code in codes if can_access_regional(groups, code, codes)}
@@ -6151,7 +6155,8 @@ def listar_regionais():
         previous_stage_at = now
 
     try:
-        available_regionals = gerenciador_regionais.listar_regionais()
+        regionais_map = dict(_display_regional_catalog())
+        available_regionals = list(regionais_map)
         scope = access_scope(_current_user_groups(), available_regionals)
         allowed_regionals = scope.get("allowed") or set()
         regionais = [
@@ -6163,7 +6168,6 @@ def listar_regionais():
         operational_state = load_operational_state()
         log_stage("snapshot")
 
-        regionais_map = dict((gerenciador_regionais.regionais.get("regionais") or {}))
         firewalls_agrupados = _agrupar_firewalls_regionais_cache(
             regionais_map,
             operational_state=operational_state,
@@ -6568,9 +6572,7 @@ def detalhar_regional(codigo_regional):
         previous_stage_at = now
 
     try:
-        regionais_map = dict(
-            gerenciador_regionais.regionais.get("regionais") or {}
-        )
+        regionais_map = dict(_display_regional_catalog())
         available_regionals = list(regionais_map)
         regional_info = regionais_map.get(codigo_regional)
         if not regional_info:
@@ -8440,10 +8442,7 @@ def listar_switches():
             except Exception:
                 return str(valor)
 
-        regionais_configuradas = {}
-        for codigo in gerenciador_regionais.listar_regionais():
-            info = gerenciador_regionais.obter_regional(codigo) or {}
-            regionais_configuradas[codigo] = info
+        regionais_configuradas = dict(_display_regional_catalog())
 
         # A aba de Infraestrutura deve refletir o inventario persistido pela
         # ultima consulta ao Zabbix. A instancia em memoria pode ter sido
@@ -9155,11 +9154,7 @@ def listar_firewalls(return_data=False, force_refresh=False):
                 current_app.logger.warning("Catálogo de firmware do FortiManager indisponível: %s", exc)
             
             # Mapear regionais para facilitar busca
-            regionais_map = {}
-            for regional_code in gerenciador_regionais.listar_regionais():
-                regional_info = gerenciador_regionais.obter_regional(regional_code)
-                if regional_info:
-                    regionais_map[regional_code] = regional_info
+            regionais_map = {code: info for code, info in _display_regional_catalog().items() if info}
             
             # Mapeamento manual para casos onde nome do device é abreviação diferente da regional
             # Para cada device no FortiManager, matchear com regional

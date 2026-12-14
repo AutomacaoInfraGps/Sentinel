@@ -631,3 +631,34 @@ ja criaram alguma flag ou retiraram o arquivo. Testes cobrem offsets SQL -03:00
 e +05:45, formato inet /32, hash UTC preservado e horario realmente diferente
 recusado. O ensaio anterior sem commit nao exercitava essa leitura posterior;
 a regressao agora executa o inspetor real com esses formatos de retorno SQL.
+
+## Custo das leituras depois do corte
+
+A revisao de desempenho encontrou multiplicacao de trabalho no caminho SQL:
+listar_regionais recarregava o agregado, e obter_regional recarregava novamente
+para cada item. Com 51 regionais, a tela de switches podia fazer 52 recargas.
+Cada sessao ainda consultava as 76 referencias individuais por store.get,
+reabrindo e bloqueando o arquivo do cofre a cada referencia. Esses numeros sao
+contagens do caminho de codigo, nao tempos medidos no Rigel nem prova de causa
+unica para qualquer lentidao.
+
+Leituras de exibicao SQL agora usam o agregado com referencias, sem decifrar
+credenciais de servidores. Escopo e demais usos compartilham essa leitura
+somente no GET/HEAD corrente, nunca entre usuarios/requisicoes ou por TTL.
+POST e chamadas fora de requisicao continuam lendo novamente. Erro SQL nao usa
+JSON nem dados de uma requisicao anterior. Regionais, detalhe, inventario de
+servidores, links, switches e mapeamento de firewalls usam esse caminho.
+
+Quando credenciais sao realmente necessarias, a sessao usa get_many para ler o
+cofre em lote. A compatibilidade com stores antigos que so oferecem get e
+mantida; falha de get_many nao aciona fallback individual. Retornos incompletos,
+extras ou valores invalidos continuam bloqueando a operacao. Save preserva
+verificacao das referencias e CAS; nao ganha cache que contorne indisponibilidade.
+O preparo da coleta geral de links usa um unico snapshot resolvido, mantendo
+a recarga independente feita antes de persistir o resultado coletado.
+
+O tempo regional_catalog passa a integrar o Server-Timing e o log agregado
+[performance] existentes. Comparar endpoint/app_ms/regional_catalog_ms depois
+do reinicio permite medir o efeito real sem exportar parametros ou identidades.
+Os testes verificam chamadas e isolamento com dados sinteticos; nao simulam
+latencia real de DPAPI, disco, PostgreSQL ou equipamentos.

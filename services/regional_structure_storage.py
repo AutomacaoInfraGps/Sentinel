@@ -136,6 +136,19 @@ def _references(value):
             yield from _references(item)
 
 
+def _read_secrets(store, references):
+    references = tuple(sorted(set(references)))
+    if not references:
+        return {}
+    get_many = getattr(store, 'get_many', None)
+    secrets = (get_many(references) if callable(get_many)
+               else {ref: store.get(ref) for ref in references})
+    if (not isinstance(secrets, dict) or set(secrets) != set(references)
+            or any(not isinstance(value, str) or not value for value in secrets.values())):
+        raise RegionalStructureError()
+    return secrets
+
+
 class RegionalStructureSession:
     """One thread's aggregate/revision; vault entries are immutable from this writer."""
     def __init__(self, *, store_factory, repository=None):
@@ -164,9 +177,7 @@ class RegionalStructureSession:
             raw = validate_structure(snapshot.payload)
             references = set(_references(raw))
             store = self._store_factory() if references else None
-            secrets = {ref: store.get(ref) for ref in references}
-            if any(not isinstance(value, str) or not value for value in secrets.values()):
-                raise RegionalStructureError()
+            secrets = _read_secrets(store, references)
             payload = resolve_credential_references(raw, secret_store=store, resolved_secrets=secrets)
         except RegionalStructureError:
             raise
@@ -229,9 +240,8 @@ class RegionalStructureSession:
             store = self._store_factory() if references else None
             for reference, value in pending.items():
                 store.put(reference, value)
-            secrets = {ref: store.get(ref) for ref in references}
-            if (any(not isinstance(value, str) or not value for value in secrets.values())
-                    or any(secrets[ref] != value for ref, value in pending.items())):
+            secrets = _read_secrets(store, references)
+            if any(secrets[ref] != value for ref, value in pending.items()):
                 raise RegionalStructureError()
             snapshot = self._repo.save(payload, expected_revision=revision)
         except RegionalStructureError:

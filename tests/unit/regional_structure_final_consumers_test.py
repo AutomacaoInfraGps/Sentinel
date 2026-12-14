@@ -113,6 +113,7 @@ class RegionalWebFailureTest(unittest.TestCase):
                         getattr(manager, method).side_effect = error
                     type(manager).regionais = PropertyMock(side_effect=error)
                     namespace = {'gerenciador_regionais': manager, 'RegionalStructureError': RegionalStructureError,
+                                 '_display_regional_catalog': Mock(side_effect=error),
                                  'jsonify': jsonify, 'request': request, 'time': time,
                                  '_background_async_requested': lambda: False,
                                  '_executar_sincronizacao_links_todas_regionais': Mock(side_effect=error),
