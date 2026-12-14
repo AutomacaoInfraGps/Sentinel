@@ -162,7 +162,16 @@ def _rows(records, captured):
 def capture_current(root=ROOT, now=None):
     root = Path(root)
     path = root / 'estrutura_regionais.json'
-    catalog, catalog_hash = _read(path)
+    from services import regional_structure_storage as storage
+    primary = storage.enabled()
+    source = None
+    if primary:
+        source = storage.capture_connectivity_source(path)
+        if source.backend != 'postgresql':
+            raise CaptureError('Origem regional mudou durante a captura.')
+        catalog, catalog_hash = _json(source.content), sha256(source.content).hexdigest()
+    else:
+        catalog, catalog_hash = _read(path)
     targets = _targets(catalog)
     observations, origin_hashes = [], []
     for code, identifier, address in targets:
@@ -184,7 +193,9 @@ def capture_current(root=ROOT, now=None):
                             duracao_ultima_verificacao_segundos=observation.get('tempo_resposta'),
                             erro_coleta_codigo=observation.get('erro_coleta_codigo')))
     records = _rows(records, captured)
-    if sha256(path.read_bytes()).hexdigest() != catalog_hash:
+    unchanged = (storage.connectivity_source_unchanged(path, source) if primary else
+                 not storage.enabled() and sha256(path.read_bytes()).hexdigest() == catalog_hash)
+    if not unchanged:
         raise CaptureError('Cadastro mudou durante a captura. Repita a operacao.')
     payload = dict(version=1, fonte=SOURCE, capturado_em=captured, sha256_cadastro=catalog_hash,
                    sha256_observacoes_origem=_hash(sorted(origin_hashes)), sha256_projecao=_hash(records),
@@ -280,12 +291,19 @@ def main(argv=None):
             payload, _ = _read(args.source)
             payload = validate_capture(_encode(payload))
         else:
+            from services.regional_structure_storage import enabled
+            primary = enabled()
             payload = capture_current()
+            if enabled() != primary:
+                raise CaptureError('Origem regional mudou durante a captura.')
             validate_capture(_encode(payload))
         if args.capture:
             with args.capture.open('xb') as stream:
                 stream.write(_encode(payload))
         result = {'modo': 'captura_congelada_sem_postgresql' if args.capture else 'simulacao_sem_conexao_ao_banco', **summary(payload)}
+        if not args.source and primary:
+            result.update(modo='captura_congelada_com_origem_sql' if args.capture else 'conferencia_origem_sql_somente_leitura', postgresql_acessado=True,
+                          origem_catalogo_regional='postgresql', base_hash_catalogo_regional='projecao_sql_versionada')
         if args.check_database:
             from services.operational_postgres import connect_collector
 

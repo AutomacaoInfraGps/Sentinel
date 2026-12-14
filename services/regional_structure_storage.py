@@ -125,6 +125,28 @@ def regional_source_unchanged(path, capture):
     return _capture_regional_source(path, sql) == capture
 
 
+def capture_connectivity_source(path):
+    if not enabled():
+        return RegionalSourceCapture(Path(path).read_bytes(), 'json', None)
+    require_canonical_source(path)
+    snapshot = RegionalStructureRepository().read()
+    payload = validate_structure(snapshot.payload)
+    projection = {'origem_cadastro': {'backend': 'postgresql', 'revisao': snapshot.revision},
+                  'regionais': {code: {'servidores': [
+                      {key: server[key] for key in ('id', 'ip', 'ativo') if key in server}
+                      for server in entry.get('servidores', [])]}
+                      for code, entry in payload['regionais'].items()}}
+    raw = json.dumps(projection, sort_keys=True, ensure_ascii=True, allow_nan=False,
+                     separators=(',', ':')).encode('utf-8')
+    return RegionalSourceCapture(raw, 'postgresql', snapshot.revision)
+
+
+def connectivity_source_unchanged(path, capture):
+    if enabled() != (capture.backend == 'postgresql'):
+        raise RegionalStructureError('conflito')
+    return capture_connectivity_source(path) == capture
+
+
 def _references(value):
     if is_credential_reference(value):
         yield value['credential_ref']

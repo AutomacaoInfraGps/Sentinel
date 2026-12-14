@@ -725,3 +725,36 @@ O aviso de inventario indisponivel orienta aguardar a coleta ou solicitar uma
 atualizacao. maintenance_read integra o diagnostico agregado, sem identidades.
 A ausencia dessa chamada remota no HTML e coberta por testes sinteticos; o tempo
 resultante de navegacao ainda precisa ser medido no Rigel apos publicacao.
+
+## Retomada da conectividade apos o corte regional
+
+A conferencia de producao confirmou 51 regionais, 76 servidores, 83 links e
+17 leitores prontos, sem leitura do cadastro JSON pela auditoria regional.
+Entretanto, a telemetria de conectividade mostrava apenas cache local.
+Na revisao, capture_server_connectivity.capture_current e o monitor ICMP
+poll_catalog ainda abriam diretamente estrutura_regionais.json, ja retirado.
+Essa dependencia e uma causa concreta de interrupcao da captura/publicacao;
+a telemetria, isoladamente, nao comprova que seja a unica causa de fallback.
+
+Ambos agora selecionam a autoridade regional configurada. No modo SQL, uma
+projecao privada versionada inclui somente codigo regional, ID, IP e ativo.
+Nomes, senhas, referencias de cofre e declaracoes tecnicas nao integram essa
+projecao. O hash sha256_cadastro passa a representar os bytes dessa projecao,
+incluindo sua revisao, nao os bytes de um arquivo legado. A revisao e o conteudo
+sao conferidos novamente antes de aceitar a captura ou iniciar as sondagens.
+Mudanca de backend, revisao, conteudo ou indisponibilidade bloqueia a operacao;
+nao ha retorno ao cadastro JSON. O modo legado explicito preserva sua leitura.
+
+A captura continua sem executar ping. O monitor mantem as sondagens automaticas
+existentes, deduplicacao, limite paralelo e respeito a servidores inativos.
+O espelho automatico e a auditoria SQL reutilizam a mesma captura adaptada.
+O envelope de observacoes, fonte inicial, tabelas e regras de sincronizacao nao
+mudam; nao ha carga inicial ou DDL a repetir. A CLI informa o acesso SQL quando
+le o cadastro primario. A conexao SQL usa o acesso existente, sem decifrar
+credenciais dos servidores.
+
+As observacoes ICMP locais ainda sao fonte do espelho e podem ser preferidas
+quando mais novas. Esta correcao nao declara conectividade SQL exclusiva nem
+remove seus arquivos de observacao. Publicar e reiniciar o web retoma os workers
+instalados; conferir depois com audit_server_connectivity_postgres.py, somente
+leitura. Testes sinteticos nao comprovam recuperacao ja ocorrida no Rigel.

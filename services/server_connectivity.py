@@ -133,7 +133,9 @@ def poll_catalog(catalog_path):
                 return last
         except (OSError, ValueError, KeyError, TypeError):
             pass
-        catalog = json.loads(Path(catalog_path).read_text(encoding='utf-8-sig'))
+        from services import regional_structure_storage as storage
+        source = storage.capture_connectivity_source(catalog_path)
+        catalog = json.loads(source.content.decode('utf-8-sig'))
         if not isinstance(catalog, dict) or not isinstance(catalog.get('regionais'), dict):
             raise ValueError('Cadastro de servidores invalido')
         targets = set()
@@ -151,6 +153,8 @@ def poll_catalog(catalog_path):
                     targets.add(str(ipaddress.ip_address(str(server.get('ip') or '').strip())))
                 except ValueError:
                     invalid += 1
+        if not storage.connectivity_source_unchanged(catalog_path, source):
+            raise ValueError('Cadastro mudou antes da coleta de conectividade')
         del catalog
         started = monotonic()
         status = {
