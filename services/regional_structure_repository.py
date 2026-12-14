@@ -132,6 +132,20 @@ def _synchronize_servers(cursor, snapshot):
         raise RegionalStructureError('conflito')
 
 
+def _link_projection(payload, published_at):
+    from services.operational_link_postgres import prepare_link_snapshot
+    try:
+        return prepare_link_snapshot(payload, published_at, allow_no_observations=True)
+    except ValueError:
+        raise RegionalStructureError('dados_invalidos') from None
+
+
+def _synchronize_links(cursor, snapshot):
+    if snapshot is not None:
+        from services.operational_link_postgres import write_link_snapshot_in_transaction
+        write_link_snapshot_in_transaction(cursor, snapshot)
+
+
 class RegionalStructureRepository:
     def __init__(self, *, connection_factory=None):
         self._connection_factory = connection_factory or _default_connection
@@ -166,6 +180,7 @@ class RegionalStructureRepository:
     def initialize(self, payload):
         payload = validate_structure(payload)
         projection = _server_projection(payload)
+        links = _link_projection(payload, projection.published_at)
         with self._cursor(write=True) as cursor:
             cursor.execute('INSERT INTO operacional.estrutura_regional_runtime (id,version,estrutura) '
                            'VALUES (1,1,%s::jsonb) RETURNING version,revisao,estrutura',
@@ -174,6 +189,7 @@ class RegionalStructureRepository:
             if result.revision != 1 or result.payload != payload:
                 raise RegionalStructureError('conflito')
             _synchronize_servers(cursor, projection)
+            _synchronize_links(cursor, links)
         return result
 
     def save(self, payload, *, expected_revision):
@@ -182,6 +198,7 @@ class RegionalStructureRepository:
             raise RegionalStructureError('dados_invalidos')
         payload = validate_structure(payload)
         projection = _server_projection(payload)
+        links = _link_projection(payload, projection.published_at)
         with self._cursor(write=True) as cursor:
             # One conditional update serializes writers and rejects stale aggregate snapshots.
             cursor.execute('UPDATE operacional.estrutura_regional_runtime '
@@ -196,4 +213,5 @@ class RegionalStructureRepository:
             if result.revision != expected_revision + 1 or result.payload != payload:
                 raise RegionalStructureError('conflito')
             _synchronize_servers(cursor, projection)
+            _synchronize_links(cursor, links)
         return result

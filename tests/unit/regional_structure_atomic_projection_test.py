@@ -60,10 +60,11 @@ class AtomicModel:
         self.state = {'aggregate': None, 'marker': None, 'regionals': [], 'servers': []}
         self.calls, self.commits, self.rollbacks = [], 0, 0
         self.fail, self.bad_counts, self.commit_failure = None, False, False
+        self.cursor_type = AtomicCursor
 
     @contextmanager
     def connection(self, *, read_only):
-        cursor = AtomicCursor(deepcopy(self.state), self.calls,
+        cursor = self.cursor_type(deepcopy(self.state), self.calls,
                               fail=self.fail, bad_counts=self.bad_counts)
         try:
             yield cursor

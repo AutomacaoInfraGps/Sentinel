@@ -349,3 +349,36 @@ cadastro vazio, fonte/versao/revisao invalidas, divergencias, erro SQL e mudanca
 de backend, proibindo acesso ao arquivo e ao cofre. Nao substituem teste SQL
 real, teste de privilegios ou CRUD pelo navegador. Nao aplicar 039 ou flags;
 o corte continua dependendo da revisao dos demais consumidores e da ativacao.
+
+## Observacoes confirmadas de links na transacao regional
+
+O repositorio regional prepara a projecao de links antes de conectar e grava as
+observacoes confirmadas depois das regionais/servidores, com o mesmo cursor e
+commit do agregado. Falha no link, marcador ou commit reverte a transacao inteira.
+O escritor reutilizado nao configura uma nova transacao nem grava o checkpoint
+JSON de links. A validacao do agregado continua recusando segredos em texto puro.
+
+Somente links_internet_auto com coleta_status_confirmada=true e evidencia
+nativa reconhecida sao projetados. A lista manual links continua no agregado,
+sem ser convertida em observacao de rede. A publicacao regional nao substitui
+coletado_em: os horarios continuam sendo os da resposta confirmada, pelas regras
+anteriores. Observacoes SQL mais novas sao preservadas; conflito no mesmo instante
+e recusado. Ausencia de links ou falta de coleta confirmada nao apaga historico,
+nao gera nova medicao e nao impede gravar o cadastro. O modo legado continua
+recusando uma publicacao sem nenhuma observacao confirmada.
+
+O publicador/sincronizador e o importador inicial legados de links usam o mesmo
+protocolo cooperativo de lock/autoridade dos servidores. Uma autoridade SQL
+inicializada bloqueia esses escritores antes de alterar tabelas. Enfileiramento
+e consumo pelo worker tambem verificam o modo local: no SQL primario, nao ha
+novo checkpoint nem submissao legada; itens antigos da fila nao abrem conexao.
+Isso nao substitui parar todos os processos antigos na ativacao.
+
+Os testes sinteticos cobrem commit conjunto, rollback depois de inserir link,
+conflito de horario, preservacao de observacao mais nova, ausencia sem exclusao,
+falha de commit, bloqueio dos escritores legados e descarte de fila. Nao houve
+consulta a equipamentos, DDL, carga ou execucao desta integracao em PostgreSQL real.
+
+O leitor de links ainda precisa deixar de exigir seu checkpoint legado no modo
+primario; sua autoridade e os tratamentos externos de coleta ainda estao pendentes.
+Esta etapa nao autoriza executar 039, criar flags nem retirar arquivos operacionais.
