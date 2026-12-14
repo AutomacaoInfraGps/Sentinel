@@ -382,3 +382,45 @@ consulta a equipamentos, DDL, carga ou execucao desta integracao em PostgreSQL r
 O leitor de links ainda precisa deixar de exigir seu checkpoint legado no modo
 primario; sua autoridade e os tratamentos externos de coleta ainda estao pendentes.
 Esta etapa nao autoriza executar 039, criar flags nem retirar arquivos operacionais.
+
+## Leitor de links sem checkpoint no modo primario
+
+O worker de links agora respeita a origem regional selecionada. No legado,
+preserva a conferencia entre arquivo, checkpoint e SQL. No modo primario, le
+agregado, observacoes normalizadas e marcadores na mesma transacao REPEATABLE
+READ READ ONLY, sem ler o JSON regional ou checkpoint, resolver cofre ou coletar
+equipamentos. Erro ou troca de backend durante a leitura invalida o resultado.
+
+Somente identidades atuais com coleta confirmada entram na projecao. Linhas
+historicas, links manuais e links sem confirmacao nao sao adotados como atuais.
+SQL mais recente pode ser usado somente com cadastro/vinculo compativel,
+indicador ativo igual, horario valido e marcador correspondente ao conteudo SQL.
+Coleta futura, fonte mais nova que SQL, conflito no mesmo instante, ausencia,
+duplicidade ou marcador divergente bloqueiam a leitura. O builder nativo e
+reutilizado para validar os campos da observacao SQL, sem criar arquivo.
+
+Sem observacoes confirmadas no agregado, a projecao e vazia: isso nao declara
+historico SQL removido ou validado. Os controles existentes de identidade,
+manutencao, dados locais mais recentes e diagnosticos brutos nas telas permanecem.
+O nome historico do contador cache_local indica registro de entrada conservado;
+nao significa autorizacao para reler JSON quando o cadastro primario esta em SQL.
+
+As fixtures legadas de links isolam tambem as flags regionais em pasta temporaria.
+Uma regressao executa a suite legada com selecao SQL externa simulada e conexoes
+reais proibidas. O caminho primario usa somente cursor e dados sinteticos nos
+testes. Isso nao comprova privilegios, locks ou corte em PostgreSQL real.
+
+## Reta final do corte regional
+
+1. Concluir a preparacao de carga/ativacao e revisar os consumidores/tratamentos
+   externos restantes, incluindo auditorias explicitas ainda voltadas ao legado.
+2. Ensaiar carga, consistencia, privilegios e concorrencia em banco isolado
+   restaurado de backup, sem equipamentos e sem ativar o aplicativo produtivo.
+3. Fazer o corte aprovado com escritores pausados, carga atomica, selecao SQL,
+   reinicio e conferencia funcional/SQL. Nenhuma etapa e autorizada por atualizar
+   codigo ou por um teste sintetico passar.
+
+Baterias unitarias devem rodar no desenvolvimento com dependencias isoladas.
+No Rigel, usar conferencias operacionais somente de leitura e o ensaio isolado,
+nao suites legadas que possam herdar configuracao, cofre ou banco produtivo.
+039 e flags regionais continuam pendentes do procedimento de corte.

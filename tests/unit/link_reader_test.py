@@ -13,6 +13,7 @@ from unittest.mock import MagicMock, patch
 from scripts.database import audit_link_reader as audit
 from services import link_reader as reader
 from services import operational_postgres
+from services import regional_structure_storage as regional_storage
 from services.operational_link_postgres import prepare_link_snapshot, _row_digest
 from tests.unit.operational_link_postgres_audit_test import record, payload, NOW
 
@@ -31,6 +32,8 @@ class LinkReaderTest(unittest.TestCase):
         self.markers = [(*row[:2], row[22], _row_digest(row)) for row in self.publication.rows]
         self.snapshot = reader.prepare_snapshot(self.publication, self.rows, self.markers, self.current, self.now)
         for context in (
+            patch.object(regional_storage, 'CONFIG_PATH', self.config.parent / 'regional-storage.json'),
+            patch.object(regional_storage, 'REQUIRED_PATH', self.config.parent / 'regional-sql-only.json'),
             patch.object(reader, 'CONFIG_PATH', self.config), patch.object(reader, '_snapshot', {}),
             patch.object(reader, 'STATUS_PATH', self.status), patch.object(reader, '_read_counts', {'postgresql': 0, 'cache_local': 0}),
             patch.object(reader, '_last_projection', None), patch.object(reader, '_worker', None),
