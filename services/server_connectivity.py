@@ -14,6 +14,7 @@ from core.secret_store import _InterprocessFileLock
 from services.server_connectivity_signal import request_sync
 from services import server_connectivity_reader
 from services import server_connectivity_read_audit
+from services.request_timing import timed_stage
 
 
 ROOT = Path(__file__).resolve().parents[1] / 'output' / 'server_connectivity'
@@ -132,7 +133,9 @@ def poll_catalog(catalog_path):
                 return last
         except (OSError, ValueError, KeyError, TypeError):
             pass
-        catalog = json.loads(Path(catalog_path).read_text(encoding='utf-8-sig'))
+        from services import regional_structure_storage as storage
+        source = storage.capture_connectivity_source(catalog_path)
+        catalog = json.loads(source.content.decode('utf-8-sig'))
         if not isinstance(catalog, dict) or not isinstance(catalog.get('regionais'), dict):
             raise ValueError('Cadastro de servidores invalido')
         targets = set()
@@ -150,6 +153,8 @@ def poll_catalog(catalog_path):
                     targets.add(str(ipaddress.ip_address(str(server.get('ip') or '').strip())))
                 except ValueError:
                     invalid += 1
+        if not storage.connectivity_source_unchanged(catalog_path, source):
+            raise ValueError('Cadastro mudou antes da coleta de conectividade')
         del catalog
         started = monotonic()
         status = {
@@ -213,6 +218,7 @@ def _prefer_newer_observation(local, database):
         return local
 
 
+@timed_stage('connectivity_projection')
 def project(server, *, regional=None, audit_surface=None):
     """Overlay observations, preserving identity, maintenance and legacy fallback."""
     item = dict(server)

@@ -46,7 +46,8 @@ class ApCardsReaderTest(unittest.TestCase):
         with Flask(__name__).app_context():
             result = route()
         namespace['flash'].assert_not_called()
-        manager.listar_regionais.assert_called_once_with()
+        manager.listar_regionais.assert_not_called()
+        manager.obter_regional.assert_not_called()
         namespace['load_data'].assert_called_once_with('unifi')
         namespace['_mapa_aplicar_manutencoes_regionais'].assert_called_once()
         self.assertEqual(self.source, self.before)

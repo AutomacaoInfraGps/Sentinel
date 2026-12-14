@@ -38,6 +38,7 @@ class ApRegionalReaderTest(unittest.TestCase):
         namespace = {
             'time': time, 'datetime': datetime, 'current_app': current_app,
             'gerenciador_regionais': manager, 'gerenciador_switches': switches,
+            '_display_regional_catalog': lambda: regions,
             'load_operational_state': lambda: {}, '_fresh_operational_records': lambda *args, **kwargs: [],
             '_obter_links_detalhe_regional': lambda *args, **kwargs: [],
             '_obter_vpns_detalhe_regional': lambda *args, **kwargs: [],

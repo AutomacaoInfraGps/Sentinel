@@ -11,6 +11,8 @@ import unittest
 from unittest.mock import patch
 
 from services import notification_state_reader as reader
+from services import notification_state_primary as primary
+from services import operational_postgres
 from tests.unit import notification_state_reader_test as fixtures
 
 
@@ -103,6 +105,34 @@ class NotificationStateViewsReaderTest(unittest.TestCase):
         callers = [node.name for node in tree.body if isinstance(node, ast.FunctionDef) and any(
             isinstance(item, ast.ImportFrom) and item.module == 'services.notification_state_reader' for item in ast.walk(node))]
         self.assertEqual(callers, ['decorate_with_read_state'])
+
+
+class NotificationReaderFixtureIsolationTest(unittest.TestCase):
+    def test_both_legacy_suites_ignore_ambient_sql_only_configuration(self):
+        with tempfile.TemporaryDirectory() as folder:
+            config = Path(folder) / 'production-storage.json'
+            guard = Path(folder) / 'production-sql-only.json'
+            config.write_text('{"backend":"postgresql"}', encoding='utf-8')
+            guard.write_text('{"version":1}', encoding='utf-8')
+            original = config.read_bytes(), guard.read_bytes()
+            with patch.object(primary, 'CONFIG_PATH', config), \
+                    patch.object(primary, 'REQUIRED_PATH', guard), \
+                    patch.dict(os.environ, {'COMPUTERNAME': 'RIGEL', 'SENTINEL_RUNTIME_MODE': 'production'}), \
+                    patch.object(operational_postgres, 'connect_collector',
+                                 side_effect=AssertionError('No production connection')) as connect:
+                self.assertTrue(primary.enabled())
+                suite = unittest.TestSuite([
+                    unittest.defaultTestLoader.loadTestsFromTestCase(fixtures.NotificationStateReaderTest),
+                    unittest.defaultTestLoader.loadTestsFromTestCase(NotificationStateViewsReaderTest),
+                ])
+                result = unittest.TestResult()
+                suite.run(result)
+                self.assertTrue(result.wasSuccessful(), 'Legacy notification fixture inherited SQL backend')
+                self.assertGreater(result.testsRun, 6)
+                connect.assert_not_called()
+                self.assertTrue(primary.enabled())
+            self.assertEqual((config.read_bytes(), guard.read_bytes()), original)
+            self.assertEqual(set(Path(folder).iterdir()), {config, guard})
 
 
 if __name__ == '__main__':

@@ -202,6 +202,8 @@ class ConnectivityReaderTest(unittest.TestCase):
         tree = ast.parse((root / 'web_config.py').read_text(encoding='utf-8-sig'))
         nodes = [node for node in tree.body if isinstance(node, ast.FunctionDef)
                  and node.name in {'_mapa_servidor_tempo_real', '_servidor_para_exibicao'}]
+        for node in nodes:
+            node.decorator_list = []
         namespace = {'server_connectivity': shared}
         exec(compile(ast.Module(body=nodes, type_ignores=[]), '<projection>', 'exec'), namespace)
         with patch.object(shared, 'read_observation', return_value=None), patch.object(reader, 'lookup', return_value=None) as lookup:

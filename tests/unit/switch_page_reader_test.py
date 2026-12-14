@@ -65,6 +65,8 @@ class SwitchPageReaderTest(unittest.TestCase):
         flash = MagicMock()
         function = load_function('listar_switches', {
             'gerenciador_regionais': regionals, 'gerenciador_switches': manager,
+            '_display_regional_catalog': lambda: {
+                code: regionals.obter_regional(code) for code in regionals.listar_regionais()},
             '_mapa_ler_json_output': lambda name: cached,
             '_fresh_operational_records': lambda group: deepcopy(operational or []),
             '_agrupar_switches_por_regionais_configuradas': group,

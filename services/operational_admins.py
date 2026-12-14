@@ -1,6 +1,6 @@
 """Opt-in, one-way polling of admin cache and baseline; no approvals or device calls."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -18,6 +18,7 @@ from scripts.database.import_vpn_catalog import _aware_time
 from services.operational_postgres import (
     PROJECT_ROOT, SnapshotError, _identity, _safe_warning, connect_collector, shadow_enabled,
 )
+from services.regional_structure_storage import capture_regional_source, regional_source_unchanged
 
 CONFIG_PATH = PROJECT_ROOT / 'instance/operational-postgres-admins-shadow.json'
 PUBLICATION_PATH = PROJECT_ROOT / 'output/admins_postgres_publication.json'
@@ -37,6 +38,7 @@ class AdminSnapshot:
     digest: str
     config_hash: str
     catalog: object
+    regional_source: object = field(default=None, repr=False)
 
     def receipt(self):
         return {'version': 1, 'capturado_em': self.captured_at.isoformat(),
@@ -49,7 +51,8 @@ class AdminSnapshot:
         summary = self.catalog.summary()
         for key in ('digest_carga', 'sincronizacao_automatica_admins'):
             summary.pop(key)
-        return {**summary, **self.receipt()}
+        provenance = self.regional_source.provenance() if self.regional_source else {}
+        return {**summary, **self.receipt(), **provenance}
 
 
 def prepare_admin_snapshot(catalog, baseline_path, captured_at):
@@ -80,11 +83,14 @@ def read_current_snapshot(source_timezone=None, captured_at=None):
         baseline = PROJECT_ROOT / baseline
     paths = (PROJECT_ROOT / 'output/dashboard_admins_cache.json', baseline,
              PROJECT_ROOT / 'output/dashboard_firewalls_cache.json', PROJECT_ROOT / 'estrutura_regionais.json')
-    raw = tuple(path.read_bytes() for path in paths)
-    catalog = build_admin_catalog(*raw, source_timezone)
-    if tuple(path.read_bytes() for path in paths) != raw:
+    raw = tuple(path.read_bytes() for path in paths[:3])
+    regionals = capture_regional_source(paths[3])
+    catalog = build_admin_catalog(*raw, regionals.content, source_timezone)
+    if (tuple(path.read_bytes() for path in paths[:3]) != raw
+            or not regional_source_unchanged(paths[3], regionals)):
         raise SnapshotError('Fonte mudou durante a leitura. Banco preservado.')
-    return prepare_admin_snapshot(catalog, baseline, captured_at or datetime.now(timezone.utc))
+    return replace(prepare_admin_snapshot(catalog, baseline, captured_at or datetime.now(timezone.utc)),
+                   regional_source=regionals)
 
 
 def _same_revision(first, second):

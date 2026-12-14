@@ -73,12 +73,15 @@ class AdVaultTest(unittest.TestCase):
 
     def test_web_registration_uses_only_the_current_identity_store(self):
         vault = Mock()
+        vault.get_many.return_value = {'access-review/zabbix/username': 'SYNTHETIC_USER',
+                                      'access-review/zabbix/password': 'SYNTHETIC_PASSWORD'}
         with patch.object(sys, 'argv', ['configure_credentials', 'zabbix']), \
              patch.object(configure_credentials, 'getpass', side_effect=['SYNTHETIC_USER', 'SYNTHETIC_PASSWORD']), \
              patch.object(configure_credentials, 'review_secret_store', return_value=vault), \
              patch.object(configure_credentials, 'ad_secret_store') as ad:
             configure_credentials.main()
         ad.assert_not_called()
+        vault.get_many.assert_called_once()
         vault.put_many.assert_called_once_with({'access-review/zabbix/username': 'SYNTHETIC_USER',
                                                 'access-review/zabbix/password': 'SYNTHETIC_PASSWORD'})
 

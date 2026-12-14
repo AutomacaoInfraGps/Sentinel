@@ -2,11 +2,17 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from dashboard_security_sections import build_security_dashboard
 
 
 class SecurityDashboardTests(unittest.TestCase):
+    def setUp(self):
+        isolate = patch('services.regional_structure_storage.enabled', return_value=False)
+        isolate.start()
+        self.addCleanup(isolate.stop)
+
     def test_firewall_rows_include_all_licenses_and_availability(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)

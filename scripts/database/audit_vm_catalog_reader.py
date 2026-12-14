@@ -13,6 +13,36 @@ if str(ROOT) not in sys.path:
 from services import vm_catalog_reader as reader
 
 
+def _primary_audit(check_database):
+    from scripts.database.audit_readers import summarize_vm_primary_status
+    from services import vm_storage
+    report = {
+        'modo': 'auditoria_persistencia_sql_primaria_vms',
+        'backend': 'postgresql_exclusivo', 'fallback_local_permitido': False,
+        'base_conferencia': 'conteudo_sql_e_marcador',
+        'postgresql_acessado': False, 'cadastro_json_lido': False,
+        'hipervisores_consultados': False, 'arquivos_modificados': False,
+        'identidades_ips_e_credenciais_exportados': False,
+        'credenciais_decifradas': False,
+    }
+    try:
+        status = json.loads(reader.STATUS_PATH.read_text(encoding='utf-8-sig'))
+        report.update(summarize_vm_primary_status(status, now=datetime.now(timezone.utc),
+                                                   max_age=reader.SNAPSHOT_TTL_SECONDS))
+    except (OSError, ValueError, KeyError, TypeError):
+        report.update(telemetria_disponivel=False, prontidao_confirmada=False)
+    if check_database:
+        from scripts.database.migrate_vm_runtime import inspect
+        try:
+            report['postgresql_acessado'] = True
+            report.update(inspect(vm_storage.repository()))
+            report['estado_sql_confirmado'] = True
+        except Exception:
+            report.update(estado_sql_confirmado=False, diagnostico='falha_na_leitura')
+    print(json.dumps(report, indent=2, ensure_ascii=True))
+    return 0 if (report.get('estado_sql_confirmado') if check_database else report['prontidao_confirmada']) else 1
+
+
 def _time(value):
     stamp = datetime.fromisoformat(value)
     if stamp.utcoffset() is None:
@@ -49,6 +79,14 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--check-database', action='store_true')
     args = parser.parse_args(argv)
+    from services import vm_storage
+    try:
+        if vm_storage.enabled():
+            return _primary_audit(args.check_database)
+    except Exception:
+        print(json.dumps({'modo': 'auditoria_persistencia_vms', 'configuracao_confirmada': False,
+                          'fallback_local_permitido': False}))
+        return 1
     active = reader.enabled()
     report = {'modo': 'auditoria_preparacao_leitor_cadastro_vms',
               'leitura_postgresql_habilitada': active, 'integracao_telas_ativada': active,

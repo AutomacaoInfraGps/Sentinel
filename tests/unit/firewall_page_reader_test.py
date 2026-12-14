@@ -15,6 +15,7 @@ from flask import Flask, current_app, request
 from scripts.database import audit_firewall_reader as audit
 from services import firewall_reader as reader
 from services.firewall_licenses import license_alert_flags
+from services.regional_structure_repository import RegionalStructureError
 from tests.unit import firewall_reader_test as fixtures
 from tests.unit.vpn_manager_only_test import load_function
 
@@ -25,7 +26,8 @@ class FirewallPageReaderTest(unittest.TestCase):
     enable = fixtures.FirewallReaderTest.enable
     load = fixtures.FirewallReaderTest.load
 
-    def view(self, *, records=None, operational=False, return_data=False, force=False, allowed=None, maintenance=False):
+    def view(self, *, records=None, operational=False, return_data=False, force=False, allowed=None, maintenance=False,
+             unavailable=False, no_cache=False):
         records = deepcopy([self.record] if records is None else records)
         cache = dict(deepcopy(self.payload), firewalls_por_regional={
             'REG_PRIVATE': records,
@@ -46,9 +48,11 @@ class FirewallPageReaderTest(unittest.TestCase):
         namespace = {
             'datetime': datetime, 'deepcopy': deepcopy, 'request': request, 'current_app': current_app,
             '_FIREWALL_ALERTA_DIAS': 60, 'license_alert_flags': license_alert_flags,
-            '_fresh_operational_records': fresh, '_carregar_cache_dashboard': MagicMock(return_value=cache),
+            '_fresh_operational_records': fresh, '_carregar_cache_dashboard': MagicMock(return_value=None if no_cache else cache),
             '_filter_regional_dict_for_current_user': filtering,
             'gerenciador_switches': MagicMock(), 'apply_device_maintenance': apply,
+            '_maintenance_for_display': MagicMock(return_value=None if unavailable else []),
+            'RegionalStructureError': RegionalStructureError,
             'format_firmware': lambda firmware: firmware,
             'assess_firewall_release': lambda *args: {'state': 'unavailable', 'checked_at_display': 'original'},
             '_get_fortimanager_adom': lambda: 'synthetic', 'FortiManagerClient': client,
@@ -61,9 +65,26 @@ class FirewallPageReaderTest(unittest.TestCase):
         with Flask(__name__).test_request_context('/firewalls?refresh=1' if force else '/firewalls'), \
                 patch('sys.stdout', new_callable=io.StringIO):
             result = function(return_data=return_data)
+        if not force and not return_data:
+            namespace['gerenciador_switches'].obter_hosts_em_manutencao_direta.assert_not_called()
         if not return_data:
             self.assertEqual(cache, before)
         return result, fresh, filtering, client, save, flash
+
+    def test_normal_navigation_without_inventory_never_starts_fortimanager_collection(self):
+        result, _, _, client, save, flash = self.view(no_cache=True)
+        client.assert_not_called()
+        save.assert_not_called()
+        flash.assert_called_once()
+        self.assertEqual(result['firewalls_por_regional'], {})
+
+    def test_unavailable_maintenance_preserves_existing_overlay_without_network(self):
+        record = dict(self.record, em_manutencao=True, status_disponibilidade='maintenance')
+        result, _, _, client, _, _ = self.view(records=[record], unavailable=True)
+        client.assert_not_called()
+        item = result['firewalls_por_regional']['REG_PRIVATE'][0]
+        self.assertTrue(item['em_manutencao'])
+        self.assertEqual(item['status_disponibilidade'], 'maintenance')
 
     def test_page_filters_before_projection_formats_existing_data_and_never_opens_sql(self):
         self.load()

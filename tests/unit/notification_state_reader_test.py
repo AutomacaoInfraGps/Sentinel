@@ -11,6 +11,7 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 from services import notification_state_reader as reader
+from services import notification_state_primary as primary
 from scripts.database import audit_notification_state_reader as audit
 from tests.unit.operational_notification_state_catalog_test import build, payload
 from tests.unit.operational_notification_state_shadow_test import Database
@@ -24,7 +25,12 @@ class NotificationStateReaderTest(unittest.TestCase):
         self.now = datetime.now(timezone.utc)
         self.catalog = build()
         self.states = payload()['users']
-        for p in (patch.object(reader, 'CONFIG_PATH', root / 'read.json'),
+        for p in (patch.object(primary, 'CONFIG_PATH', root / 'bell-storage.json'),
+                  patch.object(primary, 'REQUIRED_PATH', root / 'bell-sql-only.json'),
+                  patch.object(primary, 'check_database', side_effect=AssertionError('No primary SQL checks')),
+                  patch.object(primary, 'user_state', side_effect=AssertionError('No primary SQL reads')),
+                  patch.object(primary, 'record', side_effect=AssertionError('No primary SQL writes')),
+                  patch.object(reader, 'CONFIG_PATH', root / 'read.json'),
                   patch.object(reader, 'STATUS_PATH', root / 'status.json'),
                   patch.object(reader.sync, 'SOURCE_PATH', root / 'state.json'),
                   patch.object(reader.sync, '_settings', return_value={'initial_digest': self.catalog.digest}),

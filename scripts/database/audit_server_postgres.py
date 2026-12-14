@@ -140,17 +140,37 @@ def compare_rows(snapshot, regional_rows, server_rows, marker):
 
 def read_rows(connection):
     with connection.cursor() as cursor:
-        cursor.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY')
-        cursor.execute("SET LOCAL statement_timeout='5s'")
-        _identity(cursor)
-        cursor.execute('SELECT codigo,nome,presente_no_cadastro FROM operacional.regionais')
-        regionals = cursor.fetchall()
-        fields = ','.join('host(ip)' if name == 'ip' else name for name in COLUMNS)
-        cursor.execute('SELECT ' + fields + ',presente_no_snapshot FROM operacional.servidores')
-        servers = cursor.fetchall()
-        cursor.execute(MARKER_SQL)
-        marker = cursor.fetchone()
+        _configure_read(cursor)
+        return _read_rows(cursor)
+
+
+def _configure_read(cursor):
+    cursor.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY')
+    cursor.execute("SET LOCAL statement_timeout='5s'")
+    _identity(cursor)
+
+
+def _read_rows(cursor):
+    cursor.execute('SELECT codigo,nome,presente_no_cadastro FROM operacional.regionais')
+    regionals = cursor.fetchall()
+    fields = ','.join('host(ip)' if name == 'ip' else name for name in COLUMNS)
+    cursor.execute('SELECT ' + fields + ',presente_no_snapshot FROM operacional.servidores')
+    servers = cursor.fetchall()
+    cursor.execute(MARKER_SQL)
+    marker = cursor.fetchone()
     return regionals, servers, marker
+
+
+def read_primary_rows(connection):
+    """Read authority, projection and marker in one SQL snapshot, without files/vault."""
+    from services.regional_structure_repository import READ_SQL, _decode
+    with connection.cursor() as cursor:
+        _configure_read(cursor)
+        cursor.execute(READ_SQL)
+        authority = _decode(cursor.fetchone())
+        source = prepare_server_snapshot(authority.payload, allow_empty_regionals=True)
+        state = _read_rows(cursor)
+    return source, state, authority.revision
 
 
 def inspect_rows(connection, snapshot):
@@ -172,11 +192,22 @@ def main(argv=None):
         print(json.dumps({**report, 'erro': 'Execute somente no Rigel fora do perfil HML.'}))
         return 1
     try:
-        snapshot = prepare_server_snapshot(json.loads(args.source.read_bytes().decode('utf-8-sig'),
-                                                     object_pairs_hook=_unique_keys))
+        from services import regional_structure_storage as storage
+        primary = storage.enabled()
+        if primary:
+            storage.require_canonical_source(args.source)
+        else:
+            snapshot = prepare_server_snapshot(json.loads(args.source.read_bytes().decode('utf-8-sig'),
+                                                         object_pairs_hook=_unique_keys))
         with connect_collector(read_only=True) as connection:
             report['postgresql_acessado'] = True
-            report.update(inspect_rows(connection, snapshot))
+            if primary:
+                snapshot, state, revision = read_primary_rows(connection)
+                report.update(compare_rows(snapshot, *state))
+                report.update(origem_cadastro='postgresql', revisao_cadastro_regional=revision,
+                              cadastro_json_lido=False, cadastro_e_banco_capturados_atomicamente=True)
+            else:
+                report.update(inspect_rows(connection, snapshot))
     except Exception:
         print(json.dumps({**report, 'erro': 'Cadastro ou consulta SQL indisponivel; nenhuma alteracao realizada.'}))
         return 1

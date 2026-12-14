@@ -98,7 +98,16 @@ O cadastro solicita usuário e senha com entrada oculta:
 python -m services.access_review_v1.configure_credentials ad
 ```
 
-Os demais identificadores são `zabbix`, `grafana`, `admanager`, `fortianalyzer` e `fortimanager`. As credenciais usam **DPAPI CurrentUser**, vinculadas à identidade Windows que fez o cadastro.
+Para usar uma janela com usuário visível, senha mascarada e botão **Colar**:
+
+```powershell
+python -m services.access_review_v1.configure_credentials ad --gui
+python -m services.access_review_v1.configure_credentials zabbix --gui
+```
+
+A janela requer Tkinter e sessão gráfica. Cancelar não abre o cofre; falhas na abertura não acionam outro modo de entrada. O cadastro confirma a leitura dos valores gravados, sem testar autenticação ou iniciar coleta. Não passe senhas por argumentos, código, histórico ou arquivos temporários. O botão Colar acessa a área de transferência apenas quando acionado; limpe seu histórico depois.
+
+Os outros identificadores são `zabbix`, `grafana`, `admanager`, `fortianalyzer` e `fortimanager`. Os segredos são protegidos por **DPAPI CurrentUser**, vinculado à identidade Windows que os cadastrou.
 
 - **AD:** cadastro pela conta do backend e pela conta técnica, cada uma em `.credentials/access-review-ad/<SID>/secrets.json`.
 - **Sistemas web:** cadastro pela conta técnica que executa o PAD, em `.credentials/access-review-web/<SID>/secrets.json`.
@@ -108,7 +117,15 @@ A URL assinada funciona como um segredo e permanece no cofre. O navegador do Sen
 
 ### Power Automate
 
-O processo do backend deve receber as configurações:
+Para cadastrar a URL em janela com campo mascarado e botão Colar:
+
+```powershell
+python -m services.access_review_v1.configure_automate sas --gui
+```
+
+O cadastro valida o formato e confirma a leitura no cofre, sem chamar o fluxo. Cancelar não grava acesso. Cole a URL integralmente, sem aspas, espaços ou Markdown. `--gui` não pode ser combinado com `test-sas`, que executa uma chamada HTTP.
+
+O processo do backend deve receber estas configurações, sem segredos:
 
 ```text
 SENTINEL_AD_EXECUTOR=power_automate

@@ -31,6 +31,41 @@ do repositorio existente; credenciais futuras usam a chave ja preparada.
 Nao executar novamente o antigo bloco com digest de uma VM. Nenhuma carga
 vazia ou ativacao SQL produtiva foi comprovada pelos testes locais.
 
+No modo primario, o worker existente publica uma conferencia SQL somente leitura
+do marcador e das contagens, sem consultar o JSON antigo nem decifrar credenciais.
+`audit_vm_catalog_reader.py --check-database` confere diretamente esse repositorio;
+sem a opcao, le apenas a telemetria. A auditoria consolidada tambem permanece sem
+SQL e reconhece o backend exclusivo, inclusive com zero VMs. Falha SQL ou
+telemetria vencida nao e apresentada como prontidao. As contagens nao comprovam
+CRUD no navegador, conectividade ou monitoramento de hipervisores.
+
+### Diagnostico sem nova parada
+
+Em 11/12 o operador confirmou cadastro legado vazio, as quatro tabelas runtime
+vazias, permissao de INSERT no marcador e EXECUTE no advisory lock. A tentativa
+anterior nao foi confirmada; o web foi religado com HTTP 200. Esses fatos nao
+identificam a causa da falha e nao justificam alterar chaves ou ampliar grants.
+
+`migrate_vm_runtime.py --diagnose-empty` testa o caminho SQL da inicializacao
+vazia em transacao obrigatoriamente revertida. NAO e somente leitura: tenta
+inserir o marcador privado, mas nao chama commit nem seleciona backend. Exige
+Rigel/producao, backend ainda legado, fonte valida sem registros e destino
+inteiramente vazio; recusa autocommit. Nao cria VMs, acessa credenciais ou altera
+flags. Mantem os mesmos locks, limites de tempo e conferencias de origem.
+Este modo nao exige parar o web porque nenhuma alteracao SQL pode ser confirmada
+e o runtime ainda nao usa essas tabelas. Nao substitui os requisitos da ativacao.
+
+A conexao e aberta fora de um contexto que confirme commit; rollback e close
+executam tanto no sucesso quanto na falha. Falha de rollback ou close impede
+relatorio de sucesso. Destino previamente preenchido e recusado sem limpeza.
+Os testes locais usam modelo transacional, nao provam execucao no PostgreSQL real.
+
+Erros agora mostram somente etapa fixa, codigo da aplicacao e SQLSTATE validado,
+inclusive quando o erro SQL original foi encapsulado. Mensagens livres, comandos,
+parametros e valores do driver continuam omitidos. Falha antes da inicializacao
+SQL nao e mais rotulada como possivel commit. Falha de carga real continua
+exigindo conferencia antes de repetir, independentemente do ensaio com rollback.
+
 ## Escopo desta entrega
 
 `services/vm_repository.py` implementa o contrato comum para listagem, consulta,
@@ -206,7 +241,11 @@ somente a senha, durante a operacao. Esse hash nao aparece no relatorio.
 
 --apply exige Rigel/producao, backend ainda legado, --writers-stopped,
 --runtime-account-confirmed e --expected-digest igual a simulacao revisada.
-Recusa listener ativo na porta 5000 e resultado de sondagem inconclusivo.
+No Windows, consulta listeners TCP (inclusive IPv6 e wildcard) da porta 5000 e
+processos web/monitor do projeto, sem inferir parada por timeout de conexao.
+Listener ou processo ativo bloqueia a carga. Falha/saida invalida da consulta
+tambem bloqueia. O erro informa apenas o diagnostico, sem comandos ou identidades.
+Em outros sistemas, exige recusa explicita da conexao; sondagem inconclusiva bloqueia.
 Essas confirmacoes NAO substituem parar o monitor/tarefa, CLI e coletor; ausencia
 de listener nao comprova ausencia de todos os escritores. Nao existe trava SQL
 capaz de impedir um processo legado de escrever JSON. Todos devem permanecer

@@ -37,6 +37,8 @@ class ApPageReaderTest(unittest.TestCase):
         namespace = {
             'load_data': MagicMock(return_value=payload), 'gerenciador_regionais': manager,
             '_available_regional_codes': lambda: ['REG_BAHIA', 'REG_OTHER'],
+            '_display_regional_catalog': lambda: {'REG_BAHIA': {'nome': 'REG_BAHIA'},
+                                                 'REG_OTHER': {'nome': 'REG_OTHER'}},
             '_current_access_scope': lambda: {'allowed': permitted}, 'normalize_regional_code': lambda code: code,
             '_mapa_encontrar_regional_unifi': lambda regions, label: {
                 'V021_BAHIA': 'REG_BAHIA', 'OTHER_SITE': 'REG_OTHER'}.get(label),

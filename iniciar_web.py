@@ -40,27 +40,28 @@ def instalar_dependencias(dependencias):
 
 def verificar_configuracao():
     """Verifica se o sistema está configurado"""
-    from pathlib import Path
+    from config import PROJECT_ROOT
+    from services.regional_structure_storage import source_available, read_structure, RegionalStructureError
     
     # Verifica arquivos de configuração
-    environment_file = Path("environment.json")
-    servidores_file = Path("servidores.json")
-    regionais_file = Path("estrutura_regionais.json")
+    environment_file = PROJECT_ROOT / "environment.json"
+    servidores_file = PROJECT_ROOT / "servidores.json"
+    regionais_file = PROJECT_ROOT / "estrutura_regionais.json"
     
     # Verifica se há estrutura hierárquica
     estrutura_hierarquica = False
     try:
-        from gerenciar_regionais import GerenciadorRegionais
-        gerenciador = GerenciadorRegionais()
-        regionais = gerenciador.listar_regionais()
+        regionais = read_structure(regionais_file).get('regionais') or {}
         estrutura_hierarquica = len(regionais) > 0
+    except RegionalStructureError:
+        raise
     except:
         estrutura_hierarquica = False
     
     return {
         'environment': environment_file.exists(),
         'servidores': servidores_file.exists(),
-        'regionais': regionais_file.exists(),
+        'regionais': source_available(regionais_file),
         'estrutura_hierarquica': estrutura_hierarquica
     }
 

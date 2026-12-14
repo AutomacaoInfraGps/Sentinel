@@ -32,11 +32,14 @@ class LinkSdwanCanonicalTests(unittest.TestCase):
                  '_is_internet_link_candidate', '_filtrar_links_internet',
                  '_obter_links_internet_exibicao', '_obter_links_detalhe_regional',
                  '_coletar_links_multiregional', '_ordenar_regionais_links'}
-        cls.code = compile(ast.Module(body=[node for node in tree.body if isinstance(node, ast.FunctionDef)
-                                           and node.name in names], type_ignores=[]), 'isolated-links', 'exec')
+        nodes = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name in names]
+        for node in nodes:
+            node.decorator_list = []
+        cls.code = compile(ast.Module(body=nodes, type_ignores=[]), 'isolated-links', 'exec')
 
     def setUp(self):
         self.ns = {'datetime': datetime, 'timezone': timezone, 're': re, 'ipaddress': ipaddress, 'json': json,
+                   '_display_regional_catalog': lambda: self.ns['gerenciador_regionais'].recarregar_regionais()['regionais'],
                    '_compact_identifier': lambda value: re.sub('[^A-Z0-9]', '', str(value or '').upper()),
                    '_REGIONAL_LINK_INTERFACE_INCLUDE_OVERRIDE': {}, 'current_app': MagicMock(),
                    '_extract_interface_addressing_mode': lambda value: '',

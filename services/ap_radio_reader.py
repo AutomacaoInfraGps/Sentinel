@@ -15,6 +15,7 @@ from scripts.database.import_ap_radio_catalog import SOURCE, SOURCE_COLUMNS, TAB
 from scripts.database.sync_ap_radio_catalog import MARKER_COLUMNS, RF_TABLES, _report, _state
 from services.operational_ap_radios import POLL_SECONDS, read_confirmed_catalog
 from services.unifi_radio_collection import _mac, _received_at
+from services.request_timing import timed_stage
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG_PATH = ROOT / 'instance/operational-postgres-ap-radios-read.json'
@@ -192,13 +193,28 @@ def refresh(logger=None):
     return snapshot is not None
 
 
-def lookup(record, *, controller, site):
-    if not allowed_runtime() or not isinstance(record, dict):
+def _batch_snapshot():
+    if not allowed_runtime():
         return None
     with _lock:
         if _loaded_at is None:
             return None
     if not enabled():
+        return None
+    with _lock:
+        age = monotonic() - _loaded_at if _loaded_at is not None else None
+        # Publicacoes sao substituidas pelo worker, nunca alteradas in-place.
+        return _snapshot if age is not None and 0 <= age <= SNAPSHOT_TTL_SECONDS else None
+
+
+def lookup(record, *, controller, site):
+    if not isinstance(record, dict):
+        return None
+    return _lookup(record, controller=controller, site=site, snapshot=_batch_snapshot())
+
+
+def _lookup(record, *, controller, site, snapshot):
+    if snapshot is None:
         return None
     try:
         if (not isinstance(site, str) or not site or site != site.strip() or record.get('site_id') != site
@@ -207,13 +223,9 @@ def lookup(record, *, controller, site):
             return None
         endpoint = _controller({'host': controller.get('ip'), 'porta': controller.get('porta')})
         mac = _mac(record.get('mac'))
-        with _lock:
-            age = monotonic() - _loaded_at if _loaded_at is not None else None
-            if age is None or not 0 <= age <= SNAPSHOT_TTL_SECONDS or _snapshot is None:
-                return None
-            if endpoint != _snapshot['controller']:
-                return None
-            expected = deepcopy(_snapshot['aps'].get((endpoint['id'], mac)))
+        if endpoint != snapshot['controller']:
+            return None
+        expected = deepcopy(snapshot['aps'].get((endpoint['id'], mac)))
         if expected is None or expected['site_id'] != site:
             return None
         # Validate the native receipt and field states; never project the name-based legacy RF view.
@@ -265,6 +277,7 @@ def start_reader(logger=None):
         return _worker
 
 
+@timed_stage('radio_validation')
 def validate_catalog(payload, regionals, resolve_regional, *, audit_surface):
     """Validate native records only in an already authorized, explicitly bound scope."""
     if audit_surface not in READ_SURFACES:
@@ -285,6 +298,7 @@ def validate_catalog(payload, regionals, resolve_regional, *, audit_surface):
             sites.setdefault(site.get('id'), []).append((site, code))
     counts = {'postgresql': 0, 'cache_local': 0}
     identities = Counter(_mac(ap.get('mac')) for ap in payload.get('aps') or [] if isinstance(ap, dict))
+    snapshot = _batch_snapshot() if sites else None
     for ap in payload.get('aps') or []:
         if not isinstance(ap, dict) or len(sites.get(ap.get('site_id'), [])) != 1:
             continue
@@ -297,7 +311,7 @@ def validate_catalog(payload, regionals, resolve_regional, *, audit_surface):
             continue
         confirmed = (_received_at(site.get('coletado_em')) is not None
                      and _received_at(site.get('coletado_em')) == _received_at(ap.get('coletado_em')))
-        match = lookup(ap, controller=payload.get('controller'), site=ap['site_id']) if confirmed else None
+        match = _lookup(ap, controller=payload.get('controller'), site=ap['site_id'], snapshot=snapshot) if confirmed else None
         counts['postgresql' if match is not None else 'cache_local'] += 1
     if sum(counts.values()):
         with _lock:

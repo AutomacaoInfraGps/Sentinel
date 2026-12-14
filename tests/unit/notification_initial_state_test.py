@@ -37,10 +37,20 @@ class NotificationInitialStateTest(unittest.TestCase):
         for endpoint in ('api_notifications', 'api_notifications_seen', 'api_notifications_clear'):
             self.app.add_url_rule('/' + endpoint, endpoint=endpoint, view_func=lambda: '')
 
-    def test_template_contains_alert_and_badge_before_javascript_or_api(self):
+    def test_navigation_never_builds_notifications_or_queries_user_state(self):
         with self.app.test_request_context('/'):
             html = render_template('components/notification_bell.html')
-        self.builder.assert_called_once_with()
+        self.builder.assert_not_called()
+        self.assertIn('Carregando alertas...', html)
+        self.assertIn('id="notificationInitialState">null</script>', html)
+        self.assertIn('id="notificationEmpty" hidden', html)
+        self.assertIn('data-list-url="/api_notifications"', html)
+
+    def test_template_still_safely_supports_explicit_initial_payload(self):
+        with self.app.test_request_context('/'):
+            html = render_template('components/notification_bell.html',
+                                   initial_notifications=lambda: self.payload)
+        self.builder.assert_not_called()
         self.assertIn('<strong>Conhecido</strong>', html)
         self.assertIn('id="notificationCount">1</span>', html)
         self.assertIn('1 alerta ativo', html)
@@ -65,7 +75,8 @@ class NotificationInitialStateTest(unittest.TestCase):
     def test_empty_snapshot_is_rendered_without_loading_state(self):
         self.payload.update(notifications=[], unread_count=0)
         with self.app.test_request_context('/'):
-            html = render_template('components/notification_bell.html')
+            html = render_template('components/notification_bell.html',
+                                   initial_notifications=lambda: self.payload)
         self.assertIn('0 alertas ativos', html)
         self.assertIn('id="notificationEmpty">', html)
         self.assertNotIn('Carregando alertas...', html)
@@ -79,7 +90,8 @@ class NotificationInitialStateTest(unittest.TestCase):
     def test_stale_empty_snapshot_does_not_claim_everything_is_fine(self):
         self.payload.update(notifications=[], unread_count=0, snapshot_fresh=False)
         with self.app.test_request_context('/'):
-            html = render_template('components/notification_bell.html')
+            html = render_template('components/notification_bell.html',
+                                   initial_notifications=lambda: self.payload)
         self.assertIn('Dados operacionais desatualizados', html)
         self.assertNotIn('Tudo tranquilo por aqui', html)
 

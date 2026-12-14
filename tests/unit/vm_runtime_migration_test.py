@@ -110,6 +110,88 @@ class VMRuntimeMigrationTest(unittest.TestCase):
             migration.initialize(self.repo, snapshot, self.verify)
         self.factory.assert_not_called()
 
+    def rollback_database(self):
+        before = deepcopy((self.db.rows, self.db.declarations, self.db.access, self.db.marker, self.db.activation))
+        def restore():
+            self.db.rows, self.db.declarations, self.db.access, self.db.marker, self.db.activation = deepcopy(before)
+        self.db.autocommit = False
+        self.db.rollback = MagicMock(side_effect=restore)
+        self.db.close = MagicMock()
+        self.db.commit = MagicMock(side_effect=AssertionError('Commit forbidden'))
+        return migration.build_snapshot(b'[]', allow_empty=True)
+
+    def test_diagnostic_exercises_marker_then_rolls_back_without_entering_connection(self):
+        snapshot = self.rollback_database()
+        with patch.object(Database, '__enter__', side_effect=AssertionError('Committing context forbidden')), \
+                patch.object(VMRepository, '_codec', side_effect=AssertionError('No key required')):
+            report = migration.diagnose_empty(snapshot, self.verify, connection_factory=self.factory)
+        self.assertTrue(report['rollback_confirmado'])
+        self.assertFalse(report['commit_executado'])
+        self.assertIsNone(self.db.marker)
+        self.db.commit.assert_not_called()
+        self.db.rollback.assert_called_once()
+        self.db.close.assert_called_once()
+        mutations = [sql for sql, _ in self.db.queries if sql.startswith(('INSERT', 'UPDATE', 'DELETE'))]
+        self.assertEqual(len(mutations), 1)
+        self.assertTrue(mutations[0].startswith('INSERT INTO operacional.vm_runtime_ativacao'))
+
+    def test_diagnostic_refuses_nonempty_source_before_connecting(self):
+        with self.assertRaises(VMRepositoryError):
+            migration.diagnose_empty(self.snapshot, self.verify, connection_factory=self.factory)
+        self.factory.assert_not_called()
+
+    def test_diagnostic_rejects_autocommit_before_sql_and_closes_connection(self):
+        snapshot = self.rollback_database()
+        self.db.autocommit = True
+        with self.assertRaises(VMRepositoryError):
+            migration.diagnose_empty(snapshot, self.verify, connection_factory=self.factory)
+        self.assertEqual(self.db.queries, [])
+        self.db.close.assert_called_once()
+        self.db.commit.assert_not_called()
+
+    def test_diagnostic_preserves_existing_destination_and_never_repairs_it(self):
+        self.db.marker = (1, self.snapshot.digest)
+        snapshot = self.rollback_database()
+        with self.assertRaises(VMRepositoryError):
+            migration.diagnose_empty(snapshot, self.verify, connection_factory=self.factory)
+        self.assertEqual(self.db.marker, (1, self.snapshot.digest))
+        self.assertFalse(any(sql.startswith(('INSERT', 'UPDATE', 'DELETE')) for sql, _ in self.db.queries))
+        self.db.close.assert_called_once()
+
+    def test_diagnostic_rolls_back_on_source_change_or_sql_error(self):
+        for changed in (False, True):
+            with self.subTest(changed=changed):
+                snapshot = self.rollback_database()
+                self.db.fail_marker = not changed
+                self.verify.side_effect = [None, None, VMRepositoryError('conflito')] if changed else None
+                with self.assertRaises(VMRepositoryError):
+                    migration.diagnose_empty(snapshot, self.verify, connection_factory=self.factory)
+                self.assertIsNone(self.db.marker)
+                self.db.rollback.assert_called_once()
+                self.db.close.assert_called_once()
+
+    def test_diagnostic_cannot_confirm_when_rollback_fails(self):
+        snapshot = self.rollback_database()
+        self.db.rollback.side_effect = OSError('PRIVATE rollback failure')
+        with self.assertRaises(VMRepositoryError):
+            migration.diagnose_empty(snapshot, self.verify, connection_factory=self.factory)
+        self.db.close.assert_called_once()
+        self.db.commit.assert_not_called()
+
+    def test_failure_details_preserve_only_stage_code_and_valid_sqlstate(self):
+        original = PermissionError('PRIVATE user password SQL values')
+        original.sqlstate = '42501'
+        cursor = MagicMock()
+        cursor.execute.side_effect = original
+        try:
+            migration._execute_initialization(cursor, 'gravar_marcador', 'PRIVATE SQL', ('PRIVATE',))
+        except VMRepositoryError as exc:
+            report = migration.failure_details(exc, 'inicializacao_sql')
+        self.assertEqual(report, {'etapa': 'gravar_marcador', 'codigo': 'indisponivel', 'sqlstate': '42501'})
+        self.assertNotIn('PRIVATE', json.dumps(report))
+        original.sqlstate = 'PRIVATE'
+        self.assertIsNone(migration.failure_details(original, 'inicializacao_sql')['sqlstate'])
+
     def test_empty_initialization_only_inserts_marker_without_parent_or_key(self):
         snapshot = migration.build_snapshot(b'[]', allow_empty=True)
         with patch.object(self.repo, '_regional', side_effect=AssertionError('No inferred parent')), \
@@ -315,6 +397,30 @@ class VMRuntimeMigrationTest(unittest.TestCase):
                 self.assertNotIn('PRIVATE', json.dumps(report))
         self.factory.assert_not_called()
 
+    def test_cli_diagnostic_uses_rollback_without_stopping_web_or_changing_flags(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / 'synthetic.json'
+            path.write_bytes(b'[]')
+            with patch.object(migration, 'diagnose_empty', return_value={
+                    'rollback_confirmado': True, 'commit_executado': False}) as diagnostic:
+                code, report, stopped = self.run_cli(['--source', str(path), '--diagnose-empty'])
+        self.assertEqual(code, 0)
+        self.assertEqual(report['modo'], 'ensaio_sql_vazio_revertido')
+        self.assertFalse(report['configuracao_alterada'])
+        self.assertTrue(report['rollback_confirmado'])
+        diagnostic.assert_called_once()
+        stopped.assert_not_called()
+        self.factory.assert_not_called()
+
+    def test_cli_error_before_sql_does_not_claim_uncertain_commit(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / 'synthetic.json'
+            path.write_bytes(b'[]')
+            code, report, _ = self.run_cli(['--source', str(path), '--initialize-empty', '--apply'])
+        self.assertEqual(code, 1)
+        self.assertEqual(report['etapa'], 'validacao_confirmacoes')
+        self.assertFalse(report['resultado_de_commit_incerto_possivel'])
+
     def test_cli_empty_simulation_and_apply_require_explicit_empty_source(self):
         with tempfile.TemporaryDirectory() as root:
             path = Path(root) / 'synthetic.json'
@@ -369,12 +475,52 @@ class VMRuntimeMigrationTest(unittest.TestCase):
         for status in (0, 10060, 10065):
             probe = MagicMock()
             probe.__enter__.return_value.connect_ex.return_value = status
-            with patch.object(migration.socket, 'socket', return_value=probe), self.assertRaises(VMRepositoryError):
+            with patch.object(migration.sys, 'platform', 'linux'), \
+                    patch.object(migration.socket, 'socket', return_value=probe), self.assertRaises(VMRepositoryError):
                 migration.require_stopped_web()
         for status in (migration.errno.ECONNREFUSED, 10061):
             probe = MagicMock()
             probe.__enter__.return_value.connect_ex.return_value = status
-            with patch.object(migration.socket, 'socket', return_value=probe):
+            with patch.object(migration.sys, 'platform', 'linux'), \
+                    patch.object(migration.socket, 'socket', return_value=probe):
+                migration.require_stopped_web()
+
+    def test_windows_stopped_check_requires_verified_empty_inventory(self):
+        result = MagicMock(returncode=0, stdout='{"listeners":0,"processes":0}')
+        with patch.object(migration.sys, 'platform', 'win32'), \
+                patch.object(migration.subprocess, 'run', return_value=result) as run, \
+                patch.object(migration.socket, 'socket', side_effect=AssertionError('No TCP inference')):
+            migration.require_stopped_web()
+        self.assertEqual(run.call_args.kwargs['timeout'], 20)
+        self.assertEqual(run.call_args.kwargs['env']['SENTINEL_VM_CUTOVER_ROOT'], str(migration.ROOT))
+        self.assertIn('Get-NetTCPConnection -State Listen -ErrorAction Stop', run.call_args.args[0][-1])
+        self.assertIn('Get-CimInstance Win32_Process -ErrorAction Stop', run.call_args.args[0][-1])
+
+    def test_windows_listener_or_monitor_blocks_before_sql(self):
+        for state, reason in (({'listeners': 1, 'processes': 0}, 'listener_ativo'),
+                              ({'listeners': 0, 'processes': 1}, 'processo_web_ou_monitor_ativo')):
+            with self.subTest(reason=reason), patch.object(migration.sys, 'platform', 'win32'), \
+                    patch.object(migration.subprocess, 'run', return_value=MagicMock(
+                        returncode=0, stdout=json.dumps(state))), self.assertRaises(VMRepositoryError) as raised:
+                migration.require_stopped_web()
+            self.assertEqual(migration.failure_details(raised.exception, 'verificacao_web_parada')
+                             ['diagnostico_web'], reason)
+
+    def test_windows_inventory_failure_is_closed_and_does_not_export_output(self):
+        for output in ('private detail', '{}', 'null', '{"listeners":false,"processes":0}',
+                       '{"listeners":-1,"processes":0}', '{"listeners":0,"processes":0,"extra":1}'):
+            with self.subTest(output=output), patch.object(migration.sys, 'platform', 'win32'), \
+                    patch.object(migration.subprocess, 'run', return_value=MagicMock(
+                        returncode=0, stdout=output)), self.assertRaises(VMRepositoryError) as raised:
+                migration.require_stopped_web()
+            report = migration.failure_details(raised.exception, 'verificacao_web_parada')
+            self.assertEqual(report['diagnostico_web'], 'consulta_windows_inconclusiva')
+            self.assertNotIn('private', json.dumps(report))
+        for result in (MagicMock(returncode=1, stdout='{"listeners":0,"processes":0}'), None):
+            with patch.object(migration.sys, 'platform', 'win32'), \
+                    patch.object(migration.subprocess, 'run', return_value=result,
+                                 side_effect=TimeoutError() if result is None else None), \
+                    self.assertRaises(VMRepositoryError):
                 migration.require_stopped_web()
 
     def test_cli_database_modes_require_rigel_production(self):
