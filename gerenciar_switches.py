@@ -24,6 +24,8 @@ from typing import Dict, List, Optional
 from pathlib import Path
 from utils_paths import get_file_path
 from core.environment_loader import EnvironmentConfigError, load_environment_file
+from services import switch_metadata_storage
+from services.switch_metadata_repository import SwitchMetadataError
 
 
 _ORIGINAL_PRINT = builtins.print
@@ -213,6 +215,8 @@ class GerenciadorSwitches:
         return f"host:{host}" if host else ""
 
     def _carregar_metadados(self):
+        if switch_metadata_storage.enabled():
+            return switch_metadata_storage.read(self.metadata_file)
         try:
             if self.metadata_file.exists():
                 with open(self.metadata_file, "r", encoding="utf-8") as arquivo:
@@ -223,6 +227,9 @@ class GerenciadorSwitches:
         return {}
 
     def _salvar_metadados(self, dados):
+        if (isinstance(dados, switch_metadata_storage.MetadataDocument)
+                or switch_metadata_storage.enabled()):
+            return switch_metadata_storage.save(self.metadata_file, dados)
         descriptor = None
         temporary_file = None
         try:
@@ -286,6 +293,12 @@ class GerenciadorSwitches:
                     print(f"[AVISO] Mais de um CORE manual encontrado na regional {regional}.")
 
     def obter_switch(self, host_name):
+        switch = self._obter_switch_inventariado(host_name)
+        if switch is not None and switch_metadata_storage.enabled():
+            return switch_metadata_storage.project([switch])[0]
+        return switch
+
+    def _obter_switch_inventariado(self, host_name):
         alvo = str(host_name or "").strip().casefold()
         return next((switch for switch in self.switches if alvo in {
             str(switch.get("host") or "").strip().casefold(),
@@ -294,7 +307,7 @@ class GerenciadorSwitches:
         }), None)
 
     def atualizar_metadados(self, host_name, modelo="", local="", is_core=False):
-        switch_info = self.obter_switch(host_name)
+        switch_info = self._obter_switch_inventariado(host_name)
         if not switch_info:
             raise ValueError(f"Switch nao encontrado: {host_name}")
 
@@ -311,10 +324,17 @@ class GerenciadorSwitches:
         }
         with self._metadata_lock:
             metadados = self._carregar_metadados()
+            anterior = (metadados.get(self._metadata_key(switch_info)) or
+                        metadados.get(f"host:{str(switch_info.get('host') or '').strip().casefold()}") or {})
+            registro = {**anterior, **registro}
             if registro["is_core"]:
                 regional = self._normalizar_regional_core(switch_info.get("regional"))
+                candidatos = self.switches
+                if isinstance(metadados, switch_metadata_storage.MetadataDocument):
+                    candidatos = [self._aplicar_metadados(dict(item), metadados)
+                                  for item in self.switches if item is not switch_info]
                 outro_core = next((
-                    switch for switch in self.switches
+                    switch for switch in candidatos
                     if switch is not switch_info
                     and self._normalizar_regional_core(switch.get("regional")) == regional
                     and bool(switch.get("is_core"))
@@ -348,11 +368,12 @@ class GerenciadorSwitches:
 
         efetivos = {}
         alterados = []
+        atualizacoes = []
         with self._metadata_lock:
             metadados = self._carregar_metadados()
             mudou = False
             for host, modelo_detectado in modelos.items():
-                switch_info = self.obter_switch(host) or {"host": host}
+                switch_info = self._obter_switch_inventariado(host) or {"host": host}
                 chave = self._metadata_key(switch_info)
                 host_key = f"host:{str(switch_info.get('host') or host).strip().casefold()}"
                 registro = dict(metadados.get(chave) or metadados.get(host_key) or {})
@@ -367,8 +388,7 @@ class GerenciadorSwitches:
                 if modelo_manual:
                     efetivos[host] = modelo_salvo
                     if switch_info.get("host"):
-                        switch_info["modelo"] = modelo_salvo
-                        switch_info["modelo_source"] = "manual"
+                        atualizacoes.append((switch_info, modelo_salvo, "manual"))
                     continue
 
                 registro.update({
@@ -385,12 +405,14 @@ class GerenciadorSwitches:
                 mudou = True
                 efetivos[host] = modelo_detectado
                 if switch_info.get("host"):
-                    switch_info["modelo"] = modelo_detectado
-                    switch_info["modelo_source"] = "firmware"
+                    atualizacoes.append((switch_info, modelo_detectado, "firmware"))
                     alterados.append(switch_info)
 
             if mudou:
                 self._salvar_metadados(metadados)
+            for switch_info, modelo, origem in atualizacoes:
+                switch_info["modelo"] = modelo
+                switch_info["modelo_source"] = origem
 
         if alterados:
             cache = self._carregar_status_cache()
@@ -879,6 +901,7 @@ class GerenciadorSwitches:
             # Lê a planilha
             df = pd.read_excel(self.arquivo_excel, sheet_name="Switches", header=2)
             df.columns = df.columns.str.strip()
+            metadados = self._carregar_metadados()
             
             # Processa os dados
             self.switches = []
@@ -994,7 +1017,7 @@ class GerenciadorSwitches:
                     switch["warning_problemas"] = status_salvo.get("warning_problemas") or []
                     switch["warning_resumo"] = status_salvo.get("warning_resumo")
 
-                self._aplicar_metadados(switch)
+                self._aplicar_metadados(switch, metadados)
 
                 self.switches.append(switch)
                                 
@@ -1006,6 +1029,8 @@ class GerenciadorSwitches:
             self._resolver_cores_regionais(self.switches)
             print(f"✅ Carregados {len(self.switches)} switches de {len(self.regionais)} regionais")
 
+        except SwitchMetadataError:
+            raise
         except Exception as e:
             print(f"Erro ao carregar switches: {str(e)}")
 
@@ -1152,6 +1177,8 @@ class GerenciadorSwitches:
             print(f"✅ Carregados {len(self.switches)} switches de {len(self.regionais)} regionais (via API)")
             return True
 
+        except SwitchMetadataError:
+            raise
         except Exception as e:
             print(f"❌ Erro ao carregar switches da API: {str(e)}")
             print("⚠️  Retornando para fallback XLSX...")
@@ -1801,7 +1828,7 @@ class GerenciadorSwitches:
             if switch.get("ip") and "." not in switch.get("ip", ""):
                 switch["ip"] = self._converter_ip_numerico(switch["ip"])
                 
-        return switches
+        return switch_metadata_storage.project(switches) if switch_metadata_storage.enabled() else switches
         
     def atualizar_ips(self):
         """Atualiza todos os IPs para o formato correto"""

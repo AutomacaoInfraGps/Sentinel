@@ -97,6 +97,7 @@ from data_store import load_data, is_data_fresh
 # Módulos hierárquicos
 from gerenciar_regionais import GerenciadorRegionais
 from services.regional_structure_storage import RegionalStructureError
+from services.switch_metadata_repository import SwitchMetadataError
 from verificar_servidores_v2 import VerificadorServidoresV2
 from dashboard_hierarquico import DashboardHierarquico
 from gerenciar_switches import GerenciadorSwitches
@@ -242,6 +243,13 @@ def method_not_allowed(error):
 def regional_structure_unavailable(error):
     from services.regional_structure_storage import http_error
     return http_error(error)
+
+
+@app.errorhandler(SwitchMetadataError)
+def switch_metadata_unavailable(error):
+    status = {'conflito': 409, 'dados_invalidos': 400}.get(error.code, 503)
+    return jsonify({'success': False, 'code': error.code,
+                    'message': 'Metadados de switches nao confirmados. Nenhuma leitura local substituiu o SQL.'}), status
 
 @login_manager.user_loader
 @timed_stage('user_session')
@@ -1333,7 +1341,8 @@ def _resolver_switch_update(host):
             _normalizar_host_switch(cached_switch.get('zabbix_name')),
         }
         if target in identifiers:
-            return {'host': cached_host, **dict(cached_switch)}
+            from services.switch_metadata_storage import project
+            return project([{'host': cached_host, **dict(cached_switch)}])[0]
     return None
 
 
@@ -1511,10 +1520,12 @@ def _switches_firmware_snapshot():
         for host, switch in (switches_cache or {}).items()
         if isinstance(switch, dict)
     ]
+    from services.switch_metadata_storage import project
     if cached:
-        return cached
+        return project(cached)
     with gerenciador_switches._switches_load_lock:
-        return [dict(item) for item in gerenciador_switches.switches]
+        records = [dict(item) for item in gerenciador_switches.switches]
+    return project(records)
 
 
 def _run_switch_firmware_inventory_job(job_id, switches):
@@ -5109,7 +5120,16 @@ def _montar_dados_mapa_monitoramento():
 
 
 def _mapa_projetar_switches_leitura(payload, *, audit_surface):
+    from services.switch_metadata_storage import project, DISPLAY_FIELDS
     changed = False
+    all_items = [item for regional in payload.get('regionais') or []
+                 for item in regional.get('switches') or []]
+    all_items.extend((payload.get('unmapped') or {}).get('switches') or [])
+    for original, projected in zip(all_items, project(all_items)):
+        for field in DISPLAY_FIELDS:
+            if field in projected and original.get(field) != projected[field]:
+                original[field] = projected[field]
+                changed = True
     for regional in payload.get('regionais') or []:
         code = regional.get('codigo')
         if (not isinstance(code, str) or not code.strip() or code != code.strip()
@@ -8479,9 +8499,13 @@ def listar_switches():
                 gerenciador_switches._carregar_switches()
             switches_fonte = [dict(switch) for switch in gerenciador_switches.switches]
 
-        metadados_switches = gerenciador_switches._carregar_metadados()
-        for switch in switches_fonte:
-            gerenciador_switches._aplicar_metadados(switch, metadados_switches)
+        from services import switch_metadata_storage
+        if switch_metadata_storage.enabled():
+            switches_fonte = switch_metadata_storage.project(switches_fonte)
+        else:
+            metadados_switches = gerenciador_switches._carregar_metadados()
+            for switch in switches_fonte:
+                gerenciador_switches._aplicar_metadados(switch, metadados_switches)
         gerenciador_switches._resolver_cores_regionais(switches_fonte)
 
         switches_por_regional_operacional = _agrupar_switches_por_regionais_configuradas(
@@ -8579,7 +8603,7 @@ def listar_switches():
 
         return render_template('switches.html', regionais=regionais_dados)
 
-    except RegionalStructureError:
+    except (RegionalStructureError, SwitchMetadataError):
         raise
     except Exception as e:
         flash(f'Erro ao carregar switches: {str(e)}', 'error')

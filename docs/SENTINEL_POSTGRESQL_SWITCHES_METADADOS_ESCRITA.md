@@ -1,0 +1,128 @@
+# Metadados de switches: repositorio SQL
+
+## Situacao
+
+Integracao opt-in preparada no gerenciador, sem ativacao. Na ausencia dos dois
+arquivos de configuracao, o backend atual permanece inalterado. Nao executar a migracao 040 em
+producao nesta etapa: importacao e leituras estao preparadas, mas o procedimento
+de ativacao e o ensaio no PostgreSQL ainda precisam ser conferidos.
+
+## Escopo
+
+- `services/switch_metadata_repository.py`: leitura, inicializacao unica e
+  atualizacao transacional de um documento de metadados.
+- `scripts/database/sql/040_switch_metadata_repository.sql`: tabela privada
+  `operacional.switch_metadata_runtime`, com versao e revisao.
+- Campos como modelo, local, origem do modelo e marcacao CORE sao preservados.
+  Chaves de hostid, host e chaves antigas permanecem distintas, sem fusao.
+- Campos adicionais, listas, datas textuais e valores booleanos sao preservados.
+  Estruturas invalidas e nomes conhecidos de campos de segredo ou referencias
+  de credenciais sao recusados; isto nao identifica segredos em texto arbitrario.
+
+Inventario Zabbix, status, credenciais, conectividade, firmware e agendamentos
+nao sao alterados. O repositorio nao consulta equipamentos nem abre arquivos
+ou o cofre. A conexao padrao usa o acesso PostgreSQL ja existente.
+
+## Garantias e Limites
+
+A leitura usa snapshot SQL consistente. A gravacao exige a revisao lida e
+incrementa essa revisao na mesma transacao. Uma edicao desatualizada e recusada;
+nao existe repeticao automatica que sobrescreva alteracoes concorrentes.
+Inicializacao duplicada nao substitui dados existentes. Retorno divergente ou
+falha transacional nao sao reportados como sucesso.
+
+Tabela ausente, autoridade nao inicializada e banco indisponivel nao equivalem
+a cadastro vazio. Nao existe fallback JSON dentro deste repositorio. Erros
+publicos nao incluem valores de registros ou mensagens do driver.
+
+O gerenciador preserva a prioridade do modelo manual sobre o detectado e,
+no modo SQL, verifica outros COREs do inventario usando o documento atual, nao
+somente as marcas em memoria. Conflitos concorrentes sao recusados pela revisao.
+Campos adicionais sao preservados na edicao manual. Modelos em memoria e cache
+de status so sao atualizados depois da gravacao dos metadados; o cache de status
+continua separado e nao participa da transacao SQL.
+
+O repositorio nao valida vinculos com o inventario nem resolve conflitos antigos
+entre aliases. Leituras do inventario API e XLSX aplicam um documento por lote.
+Objetos brutos ja carregados nao sao alterados por leituras de exibicao.
+`obter_switch`, a leitura regional do gerenciador e o projetor compartilhado de
+status reaplicam metadados atuais em copias. Edicao, preflight, listagem,
+detalhe regional, notificacoes, mapa, fluxo neural e exportacao usam essa
+projecao. O mapa atualiza metadados inclusive durante manutencao, sem trocar o
+status protegido. O fallback de alvo no cache de firmware tambem e projetado.
+
+A leitura SQL dos metadados e compartilhada dentro de uma requisicao Flask,
+nao entre requisicoes. Uma gravacao confirmada invalida essa leitura local.
+Fora de requisicoes, cada chamada le novamente o SQL. Nao ha worker nem novo
+cache em disco. A telemetria existente do leitor de status continua medindo
+somente a origem das observacoes de status, nao a origem dos metadados.
+
+A migracao restringe o destino e concede ao coletor leitura, insercao e
+atualizacao das colunas operacionais, sem DELETE. Validacao Python nao impede
+um administrador privilegiado de alterar dados diretamente por SQL.
+
+## Verificacao
+
+`tests/unit/switch_metadata_repository_test.py` usa um modelo transacional
+sintetico, sem PostgreSQL, arquivos operacionais ou equipamentos. Cobre
+preservacao de dados, revisoes concorrentes, rollback, erros de commit,
+validacao de entradas e restricoes declaradas no DDL. Nao substitui um ensaio
+posterior no PostgreSQL nem comprova CRUD pelo navegador.
+
+## Integracao Opt-In
+
+`services/switch_metadata_storage.py` exige os dois arquivos:
+
+- `instance/switch-metadata-storage.json`: `{"backend":"postgresql"}`.
+- `instance/switch-metadata-sql-only.json`: `{"version":1}`.
+
+Nao criar esses arquivos nesta etapa. Configuracao incompleta ou invalida,
+perfil diferente de producao e maquina diferente de RIGEL sao recusados.
+No modo SQL, caminhos alternativos de metadados sao recusados. Cada documento
+carrega sua propria revisao e permite uma tentativa de gravacao; falha exige
+nova leitura, sem repeticao automatica. Mudanca de backend entre leitura e
+gravacao nao permite escrever um documento SQL no JSON.
+
+`tests/unit/switch_metadata_storage_test.py` testa o gerenciador real com SQL
+sintetico: prioridade manual, CORE entre gerenciadores com memoria desatualizada,
+conflitos, falhas de commit, configuracao e ausencia de fallback de metadados.
+Nao importa o aplicativo web nem consulta equipamentos.
+
+## Importacao e Conferencia
+
+`scripts/database/migrate_switch_metadata.py` oferece:
+
+- Sem opcoes: simulacao local, sem conexao SQL. Fonte ausente nao equivale a
+  documento vazio. Documento vazio exige `--allow-empty` explicitamente.
+- `--check-database`: leitura SQL, sem ler o JSON. Distingue tabela ausente,
+  autoridade ainda nao inicializada e autoridade inicializada vazia.
+- `--check-database --verify-source`: compara o documento integral com a fonte.
+  Divergencia bloqueia a conferencia; nenhuma atualizacao e feita.
+- `--rehearse-db BANCO_ISOLADO --expected-digest DIGEST`: aceita somente nomes
+  `sentinel_switch_metadata_rehearsal_YYYYMMDD_HHMMSS_mmm`. Usa rollback
+  obrigatorio, fecha a conexao e confere ausencia de autoridade apos o ensaio.
+  A tabela 040 precisa existir previamente nesse banco; o script nao cria banco
+  ou estrutura, nem troca automaticamente o destino de producao.
+- `--apply --expected-digest DIGEST --writers-stopped --runtime-account-confirmed`:
+  carga unica, com origem canonica, contexto RIGEL/producao e verificacao de
+  parada web. As confirmacoes nao pausam outros escritores: eles precisam estar
+  realmente parados. Mudanca da fonte durante a carga provoca rollback.
+
+Digest e limitado ao documento de metadados validado, nao a credenciais.
+Nomes conhecidos de campos sensiveis sao bloqueados, mas texto arbitrario nao
+e classificado automaticamente. Revisar a fonte antes de compartilhar a
+simulacao. JSON com chaves duplicadas e rejeitado em qualquer nivel.
+
+O script nunca altera flags de backend, nao apaga JSON e nao reinicia a web.
+Falha de commit pode ter resultado incerto: conferir SQL antes de repetir.
+Ainda nao executar `--apply`, criar flags ou remover arquivos no Rigel.
+
+`tests/unit/switch_metadata_read_paths_test.py` cobre as leituras, protecao de
+status e cache por requisicao. `switch_metadata_migration_test.py` cobre
+simulacao, entradas invalidas, contexto, digest, parada web, carga unica,
+conferencia, mudanca da fonte e fechamento/rollback do ensaio. Sao testes
+sinteticos, nao uma afirmacao de ensaio real no PostgreSQL.
+
+Proximo passo operacional, apos publicar os arquivos: executar somente a
+simulacao no Rigel e revisar suas contagens. Nenhuma carga, chave ou migracao
+automatica ocorre na inicializacao do gerenciador.

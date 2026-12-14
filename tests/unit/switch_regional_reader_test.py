@@ -12,6 +12,7 @@ from unittest.mock import MagicMock, patch
 from flask import Flask, current_app, request
 
 from services import switch_reader as reader
+from services.regional_structure_repository import RegionalStructureError
 from scripts.database import audit_switch_reader as audit
 from tests.unit import switch_reader_test as reader_tests
 from tests.unit.vpn_manager_only_test import load_function
@@ -247,6 +248,8 @@ class SwitchRegionalReaderTest(unittest.TestCase):
         flash = MagicMock()
         namespace = {
             'time': time, 'datetime': datetime, 'current_app': current_app,
+            '_display_regional_catalog': lambda: manager.regionais['regionais'],
+            'RegionalStructureError': RegionalStructureError,
             'gerenciador_regionais': manager, 'load_operational_state': lambda: {},
             '_fresh_operational_records': lambda *args, **kwargs: [],
             '_obter_links_detalhe_regional': lambda *args, **kwargs: [],
