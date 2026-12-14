@@ -152,13 +152,23 @@ def create_app(root, actor, *, starter=None, preflight=configuration):
             return jsonify(success=False), 404
         return jsonify(success=True, job=public_job(current))
 
+    @app.get('/api/revisao-acessos/windows-servers')
+    def servers():
+        from .server_selection import server_choices
+        return jsonify(success=True, servers=server_choices(data))
+
     @app.post('/api/revisao-acessos/executions')
     def execute():
         payload = request.get_json(silent=True)
-        if (not isinstance(payload, dict) or set(payload) - {'mode', 'audits', 'windows_output', 'source_execution_id'}
+        if (not isinstance(payload, dict) or set(payload) - {'mode', 'audits', 'windows_output', 'source_execution_id', 'windows_servers'}
                 or payload.get('mode') != 'completa' or payload.get('audits') != ['windows']
                 or payload.get('windows_output', 'ambos') != 'ambos' or payload.get('source_execution_id')):
             return jsonify(success=False, message='Neste teste, selecione somente Servidores Windows, revisão completa e ambos os documentos.'), 400
+        from .server_selection import normalize_selection
+        try:
+            selection = normalize_selection(payload.get('windows_servers'))
+        except ValueError as exc:
+            return jsonify(success=False, message=str(exc)), 400
         if store.manual_policy()['blocked']:
             from .errors import MonthlyPriorityError
             priority = MonthlyPriorityError()
@@ -170,7 +180,7 @@ def create_app(root, actor, *, starter=None, preflight=configuration):
         current = {'id': identifier, 'kind': 'revisao_acessos', 'status': 'running', 'percent': 1,
                    'message': 'Preparando acionamento do Power Automate.', 'created_at': now, 'updated_at': now,
                    'meta': {'mode': 'completa', 'audits': ['windows'], 'windows_output': 'ambos',
-                            'events': [], 'attribution': manual_attribution(actor), 'execution_started_at': now,
+                            'events': [], 'windows_servers': selection, 'attribution': manual_attribution(actor), 'execution_started_at': now,
                             '_external_process': {'pid': os.getpid(), 'created': psutil.Process().create_time()}}}
         try:
             store.claim(current)
@@ -235,7 +245,8 @@ def create_app(root, actor, *, starter=None, preflight=configuration):
         if areas != ['windows']:
             return jsonify(success=False), 400
         archive = build_documents_zip(data, execution_id=identifier, audit_ids=areas)
-        response = send_file(archive, mimetype='application/zip', as_attachment=True, download_name=f'RevAcc_{identifier}.zip')
+        response = send_file(archive, mimetype='application/zip', as_attachment=True,
+                             download_name=getattr(archive,'review_download_name',f'RevAcc_{identifier}.zip'))
         response.call_on_close(archive.close)
         return response
 

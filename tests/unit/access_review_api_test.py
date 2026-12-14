@@ -9,6 +9,34 @@ from services.access_review_v1.queue import AccessReviewStorageError
 
 
 class AccessReviewApiTest(unittest.TestCase):
+    def test_complete_web_and_mixed_reviews_dispatch_once_through_automate(self):
+        import time
+        source = Path(__file__).parents[2] / 'web_config.py'
+        function = next(n for n in ast.parse(source.read_text(encoding='utf-8')).body
+                        if isinstance(n, ast.FunctionDef) and n.name == '_run_access_review_job')
+        result = {'success': True, 'outcome': 'success', 'message': 'OK'}
+        local = Mock(return_value=result)
+        namespace = {'app': Mock(), 'time': time, '_update_background_job': Mock(),
+                     '_append_background_job_event': Mock(), '_restore_access_review_job': Mock(),
+                     '_fail_background_job': Mock(), 'access_review_queue': Mock(),
+                     '_complete_background_job': Mock(), 'AccessReviewRunnerError': RuntimeError,
+                     'run_access_review': local,
+                     '_get_background_job': Mock(return_value={'meta': {'windows_output': 'ambos'}})}
+        exec(compile(ast.Module(body=[function], type_ignores=[]), str(source), 'exec'), namespace)
+        for audits in (['linux'], ['admanager'], ['firewalls'], ['windows', 'linux', 'admanager', 'firewalls']):
+            with self.subTest(audits=audits), \
+                 patch('services.access_review_v1.automate.enabled', return_value=True), \
+                 patch('services.access_review_v1.automate.dispatch', return_value=result) as dispatch:
+                namespace['_run_access_review_job']('test', 'completa', audits)
+                dispatch.assert_called_once()
+        local.assert_not_called()
+        namespace['_fail_background_job'].assert_not_called()
+        with patch('services.access_review_v1.automate.enabled', return_value=True), \
+             patch('services.access_review_v1.automate.dispatch') as dispatch:
+            namespace['_run_access_review_job']('test', 'somente_montagem', ['linux'])
+            dispatch.assert_not_called()
+        local.assert_called_once()
+
     def test_removed_persisted_review_does_not_reappear_from_memory(self):
         from threading import RLock
         source = Path(__file__).parents[2] / 'web_config.py'
@@ -95,6 +123,14 @@ class AccessReviewApiTest(unittest.TestCase):
         self.enqueue.assert_called_once_with('job-1', 'completa', ['linux','firewalls'])
         created = self.app.view_functions['api_executar_revisao_acessos'].__globals__['_create_background_job']
         self.assertEqual(created.call_args.kwargs['meta']['attribution'], {'trigger':'manual','requester':'TESTE\\solicitante'})
+
+    def test_server_selection_persisted_and_invalid_destinations_rejected(self):
+        response = self.client.post('/api/revisao-acessos/executions', json={'mode':'completa','audits':['windows'],'windows_servers':['SRV01']})
+        self.assertEqual(response.status_code, 202)
+        created = self.app.view_functions['api_executar_revisao_acessos'].__globals__['_create_background_job']
+        self.assertEqual(created.call_args.kwargs['meta']['windows_servers'], ['srv01'])
+        response = self.client.post('/api/revisao-acessos/executions', json={'mode':'completa','audits':['windows'],'windows_servers':['http://untrusted']})
+        self.assertEqual(response.status_code, 400)
 
     def test_monthly_priority_does_not_create_a_rejected_manual_ticket(self):
         namespace=self.app.view_functions['api_executar_revisao_acessos'].__globals__

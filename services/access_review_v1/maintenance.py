@@ -89,9 +89,11 @@ def run(root=DATA_ROOT, *, now=None, force=False):
                     known[identifier] = (summary['attribution'],max((epoch(row['fim']) for row in summary.get('auditorias',[])), default=epoch(audit['data'])))
             # Migra somente documentos com origem comprovada; o restante continua legível.
             for manifest in list(manifests(root)):
-                identifier = manifest.parent.name
+                identifier = str(UUID(manifest.parent.name))
                 try:
                     item = json.loads(manifest.read_text(encoding='utf-8'))
+                    if str(UUID(item['id'])) != identifier:
+                        raise ValueError('Identidade do índice divergente.')
                     context = item.get('attribution') or known.get(identifier,(None,None))[0]
                     if not context:
                         continue
@@ -99,32 +101,35 @@ def run(root=DATA_ROOT, *, now=None, force=False):
                     if ended is not None:
                         item['closed_at'] = epoch(ended)
                         known.setdefault(identifier,(context,epoch(ended)))
-                    target = document_directory(root,identifier,attribution=context,created_at=epoch(item['created_at']))
                     original_directory = manifest.parent
-                    if manifest.parent != target:
-                        if target.exists():
-                            raise ValueError('Destino de migração já existe.')
-                        inside(root, manifest.parent)
-                        for entry in manifest.parent.rglob('*'):
-                            inside(manifest.parent,entry)
-                        target.parent.mkdir(parents=True,exist_ok=True)
-                        shutil.move(str(manifest.parent),str(target))
-                        manifest = target / 'manifest.json'
-                        report['migrated'].append(identifier)
-                    if context['trigger'] == 'monthly':
-                        from .storage import organize_monthly
-                        organize_monthly(root,manifest.parent,item)
-                    if identifier in jobs and original_directory != manifest.parent:
+                    archive_base=root/'dados/documentos'
+                    if context['trigger']=='manual' and original_directory.is_relative_to(archive_base):
+                        first=original_directory.relative_to(archive_base).parts[0]
+                        if len(first)==4 and first.isdigit():
+                            raise ValueError('Origem manual conflitante com pasta anual.')
+                    if identifier in jobs:
                         job = jobs[identifier]
                         previous_home = job.get('meta',{}).get('collection_home')
                         if previous_home:
                             previous_path = inside(root,root/previous_home)
-                            if previous_path.is_relative_to(original_directory):
-                                updated = manifest.parent/previous_path.relative_to(original_directory)
+                            if previous_path.exists() and previous_path.is_relative_to(original_directory):
+                                updated=inside(root,root/'runtime/c'/UUID(identifier).hex)
+                                if updated.exists():
+                                    raise ValueError('Área de trabalho de destino já existe.')
+                                for entry in previous_path.rglob('*'):
+                                    inside(previous_path,entry)
+                                updated.parent.mkdir(parents=True,exist_ok=True)
+                                shutil.move(str(previous_path),str(updated))
                                 job['meta']['collection_home'] = updated.relative_to(root).as_posix()
                                 store.save(job)
                     item['attribution'] = context
-                    manifest.write_text(json.dumps(item,ensure_ascii=False),encoding='utf-8')
+                    if item.get('layout') != 'flat-v2':
+                        from .storage import migrate_documents
+                        target=migrate_documents(root,manifest.parent,item)
+                        manifest=target/'manifest.json'
+                        report['migrated'].append(identifier)
+                    from .storage import write_manifest
+                    write_manifest(root,manifest.parent,item)
                 except (OSError,ValueError,KeyError,TypeError) as exc:
                     report['errors'].append({'id':identifier,'code':'RETENTION_MIGRATION_FAILED','exception_type':type(exc).__name__})
             for identifier,(context,ended) in known.items():
@@ -136,7 +141,9 @@ def run(root=DATA_ROOT, *, now=None, force=False):
                         continue
                     paths = [root/'dados/documentos/RevisoesManuais'/identifier,
                              root/'dados/recuperacao'/identifier, root/'runtime/regeneracao'/identifier,
-                             root/'outputs'/identifier, root/'packages'/identifier]
+                             root/'outputs'/identifier, root/'packages'/identifier,
+                             root/'runtime/c'/UUID(identifier).hex,root/'runtime/e'/UUID(identifier).hex,
+                             root/'runtime/g'/UUID(identifier).hex,root/'runtime/r'/identifier]
                     # Nunca remove uma pasta anual, mesmo se houver metadados conflitantes.
                     if (any((year/identifier).exists() for year in (root/'dados/documentos').glob('[0-9][0-9][0-9][0-9]'))
                             or any(path.parent.name == identifier and '.execucoes' in path.parts for path in manifests(root))):
@@ -147,6 +154,38 @@ def run(root=DATA_ROOT, *, now=None, force=False):
                         if (record.get('attribution') or context).get('trigger') != 'manual':
                             raise ValueError('Origem antiga não confirmada.')
                         paths.append(legacy)
+                    index=document_directory(root,identifier)
+                    registry=index/'manifest.json'
+                    # Validate every tree before unlinking the public ZIP or any other artifact.
+                    for candidate in paths:
+                        candidate=inside(root,candidate)
+                        if candidate.exists():
+                            for entry in candidate.rglob('*'):
+                                inside(candidate,entry)
+                    if registry.is_file():
+                        record=json.loads(registry.read_text(encoding='utf-8'))
+                        if str(UUID(record['id'])) != identifier:
+                            raise ValueError('Identidade do índice divergente.')
+                        if (record.get('attribution') or context).get('trigger') != 'manual':
+                            raise ValueError('Índice pertence a revisão mensal.')
+                        if record.get('layout') == 'flat-v2':
+                            from .storage import manual_archive_path
+                            archive=manual_archive_path(root,record)
+                            archive.unlink(missing_ok=True)
+                            archive.with_suffix('.zip.tmp').unlink(missing_ok=True)
+                    # Also collect an exact-ID ZIP left by a failure before the manifest commit.
+                    archives=[]
+                    for candidate in (root/'dados/documentos/RevisoesManuais').glob(identifier+'_*.zip*'):
+                        suffix='.zip.tmp' if candidate.name.endswith('.zip.tmp') else '.zip'
+                        if not candidate.name.endswith(suffix):
+                            continue
+                        try:
+                            datetime.strptime(candidate.name[len(identifier)+1:-len(suffix)],'%Y%m%d_%H%M')
+                        except ValueError:
+                            continue
+                        archives.append(inside(root,candidate))
+                    for archive in archives:
+                        archive.unlink(missing_ok=True)
                     for path in paths:
                         _delete_tree(root,path)
                     # Arquivos operacionais têm UUID exato, não um curinga de usuário/servidor.

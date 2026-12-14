@@ -8,7 +8,7 @@ import shutil
 from zipfile import ZipFile, ZIP_DEFLATED
 
 ROOT = Path(__file__).resolve().parents[2]
-MODULES = ('__init__', 'ad_v2', 'ad_vault', 'attribution', 'configure_credentials', 'diagnose_session',
+MODULES = ('__init__', 'activity', 'server_selection', 'ad_v2', 'ad_vault', 'attribution', 'configure_credentials', 'diagnose_session',
            'documents', 'errors', 'metrics', 'notifications', 'persistence', 'process_guard',
            'recovery', 'rigel_test', 'runner', 'service_account', 'settings', 'outcomes', 'session_gate', 'windows_sessions',
            'automate', 'configure_automate', 'run_automate', 'run_monthly', 'integrated_test', 'session_test', 'session_notice', 'security_test', 'front_test', 'watchdog', 'schedule', 'storage', 'maintenance')
@@ -34,7 +34,7 @@ def build(destination, source=ROOT, label=None):
     names += [package / 'automation' / name for name in ('execute.ps1','Executar-AD-V2.ps1','Executar-AD-Servico.ps1','Executar-PAD.ps1')]
     names += [package / 'automation/ad_v2' / name for name in AD_FILES]
     names += [package / 'automation/ad_v2/assets' / name for name in ('grupo-gps.png','acl-right-names.json')]
-    names += [package / 'automation/src' / name for name in ('validar_documentos.py', 'export_domain_users.py', 'document_metadata.py')]
+    names += [package / 'automation/src' / name for name in ('validar_documentos.py', 'export_domain_users.py', 'document_metadata.py', 'access_review_credentials.py')]
     names += [Path('tests/unit') / (name + '.py') for name in SECURITY_TESTS]
     names += [Path('templates/revisao_acessos.html')]
     for name in names:

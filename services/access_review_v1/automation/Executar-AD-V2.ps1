@@ -13,7 +13,10 @@ if($SomenteMontagem){
     $package=Join-Path $PSScriptRoot 'ad_v2'
     $runs=Join-Path $output 'AD-V2'
     . (Join-Path $package 'Coletar-PilotoAD.ps1') -PastaSaida $runs
-    $folder=Invoke-RegionalCollection '' $runs ($SaidaAD -eq 'xlsx') $true $true 'Automatico' $SaidaAD
+    $filterServers=[bool]$env:SENTINEL_ACCESS_REVIEW_SERVERS
+    $selectedServers=@()
+    if($filterServers){$selectedServers=@($env:SENTINEL_ACCESS_REVIEW_SERVERS|ConvertFrom-Json)}
+    $folder=Invoke-RegionalCollection '' $runs ($SaidaAD -eq 'xlsx') $true $true 'Automatico' $SaidaAD -FiltrarServidores $filterServers -ServidoresLocais $selectedServers
     $coleta=Join-Path $folder 'Coleta-Piloto.json'
 }
 Set-ReviewProgress -Stage 'collected' -Percent 78

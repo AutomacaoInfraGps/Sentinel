@@ -4,6 +4,12 @@ from .attribution import monthly_attribution
 from .runner import run_access_review, AccessReviewRunnerError
 from .errors import ReviewBusyError
 from .outcomes import exit_code
+from .settings import load_settings, ConfigurationError
+
+
+def monthly_audits(root):
+    """O escopo mensal vem da configuração local, nunca do corpo HTTP."""
+    return list(dict.fromkeys(load_settings(root)['areas']))
 
 
 def execute_inside_pad(execution_id, *, root=None, windows_output='ambos'):
@@ -16,12 +22,13 @@ def execute_inside_pad(execution_id, *, root=None, windows_output='ambos'):
     from uuid import UUID
     import time
     root = DATA_ROOT if root is None else root
+    audits = monthly_audits(root)
     identifier = str(UUID(str(execution_id)))
     now = time.time()
     local = datetime.fromtimestamp(now, ZONE)
     job = {'id':identifier, 'kind':'revisao_acessos', 'status':'running', 'created_at':now,
            'updated_at':now, 'percent':1, 'message':'Preparando a revisão mensal.',
-           'meta':{'mode':'completa', 'audits':['windows'], 'windows_output':windows_output,
+           'meta':{'mode':'completa', 'audits':audits, 'windows_output':windows_output if 'windows' in audits else 'ambos',
                    'attribution':monthly_attribution(), 'events':[], 'execution_started_at':now,
                    'scheduled_for':occurrence(local.year, local.month).isoformat(),
                    '_automate':{'state':'dispatched','at':now}}}
@@ -60,12 +67,13 @@ def main():
             import os
             import psutil
             configuration()
+            audits = monthly_audits(DATA_ROOT)
             job_id = str(uuid4())
             store = JobStore(DATA_ROOT)
             now = time.time()
             job = {'id': job_id, 'kind': 'revisao_acessos', 'status': 'running', 'created_at': now,
                    'updated_at': now, 'percent': 1, 'message': 'Preparando a revisão mensal.',
-                   'meta': {'mode': 'completa', 'audits': ['windows'], 'windows_output': args.windows_output,
+                   'meta': {'mode': 'completa', 'audits': audits, 'windows_output': args.windows_output if 'windows' in audits else 'ambos',
                             'attribution': monthly_attribution(), 'events': [], 'execution_started_at': now,
                             '_external_process': {'pid': os.getpid(), 'created': psutil.Process().create_time()}}}
             from datetime import datetime
@@ -86,14 +94,16 @@ def main():
                 raise
             print(result['message'])
             return exit_code(result)
-        result = run_access_review('completa', audit_ids=['windows'], windows_output=args.windows_output,
+        from .settings import DATA_ROOT
+        audits = monthly_audits(DATA_ROOT)
+        result = run_access_review('completa', audit_ids=audits, windows_output=args.windows_output if 'windows' in audits else 'ambos',
                                    attribution=monthly_attribution())
     except ReviewBusyError as exc:
         parser.exit(3, f'[{exc.code}] {exc}\n')
-    except (AccessReviewRunnerError, OSError) as exc:
+    except (AccessReviewRunnerError, ConfigurationError, OSError) as exc:
         if getattr(exc, 'code', None) == 'DESKTOP_BUSY':
             parser.exit(3, f'[{exc.code}] {exc}\n')
-        parser.exit(1, 'Execução mensal indisponível. Confira a configuração do executor AD.\n')
+        parser.exit(1, 'Execução mensal indisponível. Confira a configuração das revisões e do executor.\n')
     print(result['message'])
     return exit_code(result)
 

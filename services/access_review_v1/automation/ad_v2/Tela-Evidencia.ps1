@@ -1,5 +1,39 @@
 ﻿Set-StrictMode -Version Latest
 
+function Get-EvidenceFailureDetails($Failure) {
+    $exception=$Failure.Exception;$leaf=$exception;$operation='';$length=0
+    for($depth=0;$null -ne $exception -and $depth -lt 8;$depth++){
+        $leaf=$exception
+        if($exception.Data.Contains('EvidenceOperation')){$operation=[string]$exception.Data['EvidenceOperation']}
+        if($exception.Data.Contains('EvidencePathLength')){$length=[int]$exception.Data['EvidencePathLength']}
+        $exception=$exception.InnerException
+    }
+    $line=0;if($null -ne $Failure.InvocationInfo){$line=$Failure.InvocationInfo.ScriptLineNumber}
+    @{error_type=$Failure.Exception.GetType().Name;inner_type=$leaf.GetType().Name;
+      error_code=(Get-SafeError $Failure);operation=$operation;hresult=$leaf.HResult;
+      path_length=$length;script_line=$line}
+}
+
+function Write-ReviewStep {
+    param([string]$Code,[string]$Target='',
+        [ValidateSet('running','completed','warning','failed')][string]$Status='running',
+        [int]$Current=0,[int]$Total=0,$Failure=$null)
+    if(-not $env:SENTINEL_ACCESS_REVIEW_PROGRESS_FILE){return}
+    try{
+        $path=[IO.Path]::ChangeExtension($env:SENTINEL_ACCESS_REVIEW_PROGRESS_FILE,'.events.jsonl')
+        $runtime=[IO.Path]::GetFullPath((Join-Path $env:SENTINEL_ACCESS_REVIEW_HOME 'runtime'))+[IO.Path]::DirectorySeparatorChar
+        if(-not [IO.Path]::GetFullPath($path).StartsWith($runtime,[StringComparison]::OrdinalIgnoreCase)){return}
+        $clean=[regex]::Replace($Target,'[\x00-\x1f\x7f]',' ')
+        if($clean.Length -gt 160){$clean=$clean.Substring(0,160)}
+        $event=@{code=$Code;target=$clean;status=$Status;current=$Current;total=$Total;occurred_at=[DateTime]::UtcNow.ToString('o')}
+        # Never serialize exception text, commands, user records, credentials or URLs.
+        if($null -ne $Failure){
+            foreach($item in (Get-EvidenceFailureDetails $Failure).GetEnumerator()){$event[$item.Key]=$item.Value}
+        }
+        [IO.File]::AppendAllText($path,($event|ConvertTo-Json -Compress)+[Environment]::NewLine,[Text.UTF8Encoding]::new($false))
+    }catch{} # Observability must not interrupt collection.
+}
+
 function Write-ReviewMetric([string]$Kind,[double]$Seconds=0,[int]$Count=0) {
     if(-not $env:SENTINEL_ACCESS_REVIEW_PROGRESS_FILE){return}
     try{
@@ -435,13 +469,15 @@ function Save-EvidenceScreen($State,[string]$Path) {
     $graphics=$null
     try {
         $graphics=[Drawing.Graphics]::FromImage($bitmap)
-        $graphics.CopyFromScreen($bounds.Location,[Drawing.Point]::Empty,$bounds.Size)
+        try{$graphics.CopyFromScreen($bounds.Location,[Drawing.Point]::Empty,$bounds.Size)}
+        catch{$_.Exception.Data['EvidenceOperation']='COPY_SCREEN';throw}
         $colors=@{}
         for($x=0;$x -lt $bounds.Width;$x+=[Math]::Max(1,[int]($bounds.Width/20))){
             for($y=0;$y -lt $bounds.Height;$y+=[Math]::Max(1,[int]($bounds.Height/20))){$colors[$bitmap.GetPixel($x,$y).ToArgb()]=$true}
         }
         if($colors.Count -lt 2){throw 'CAPTURA_UNIFORME_SESSAO_INDISPONIVEL'}
-        $bitmap.Save($Path,[Drawing.Imaging.ImageFormat]::Png)
+        try{$bitmap.Save($Path,[Drawing.Imaging.ImageFormat]::Png)}
+        catch{$_.Exception.Data['EvidenceOperation']='SAVE_PNG';$_.Exception.Data['EvidencePathLength']=$Path.Length;throw}
     } finally { if ($graphics) {$graphics.Dispose()};$bitmap.Dispose() }
 }
 function Get-PartialEvidenceImages($ErrorRecord){
@@ -470,6 +506,10 @@ function Save-EvidenceWithRetry($State,[string]$Path,[scriptblock]$Repaint=$null
 function Add-EvidencePageCapture($State,[string]$Path,$Page,$Images,[scriptblock]$Repaint=$null){
     try{
         $attempts=Save-EvidenceWithRetry $State $Path $Repaint
+        if(Get-Variable -Name ReviewCaptureExpected -Scope Script -ErrorAction SilentlyContinue){
+            $script:ReviewCaptureDone++
+            Write-ReviewStep 'AD_CAPTURE_PROGRESS' -Status 'completed' -Current $script:ReviewCaptureDone -Total ([Math]::Max($script:ReviewCaptureExpected,$script:ReviewCaptureDone))
+        }
         [object[]]$indices=if($Page.PSObject.Properties['Registros']){@($Page.Registros)}else{@()}
         $Images.Add([pscustomobject]@{Arquivo=[IO.Path]::GetFileName($Path);Captura=(Get-Date).ToString('o');LinhasDe=$Page.Inicio;LinhasAte=$Page.Fim;RegistrosExibidos=@($indices);Tentativas=$attempts;SHA256=(Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash})
         if($env:SENTINEL_ACCESS_REVIEW_PROGRESS_FILE){
@@ -502,6 +542,21 @@ function Write-EvidencePageContent($Head,$Page,$Styled,[int]$RecordCount,[int]$N
         for($lineIndex=$Page.Inicio-1;$lineIndex -lt $Page.Fim;$lineIndex++){Write-EvidenceStyledLine $Styled[$lineIndex]}
     }else{foreach($line in $Page.Linhas){Write-Host $line -ForegroundColor White}}
 }
+function Get-EvidenceImagePath([string]$Folder,[string]$Prefix,[int]$Page) {
+    $folderPath=[IO.Path]::GetFullPath($Folder)
+    $path=Join-Path $folderPath ('{0}-{1:D3}.png' -f $Prefix,$Page)
+    # GDI+ used by Bitmap.Save cannot be assumed to support extended Windows paths.
+    # Keep the logical control ID in the manifest; only shorten the physical filename.
+    if($path.Length -gt 240){
+        $hash=[Security.Cryptography.SHA256]::Create()
+        try{$key=([BitConverter]::ToString($hash.ComputeHash([Text.Encoding]::UTF8.GetBytes($Prefix)))).Replace('-','').Substring(0,24).ToLowerInvariant()}
+        finally{$hash.Dispose()}
+        $path=Join-Path $folderPath ('E-{0}-{1:D3}.png' -f $key,$Page)
+    }
+    if($path.Length -gt 240){throw 'CAPTURE_PATH_TOO_LONG'}
+    return $path
+}
+
 function Write-Evidence($State,[string]$Folder,[string]$Prefix,[string[]]$Header,[object[]]$Records,[string]$DomainDN='') {
     if (-not $State) { throw 'CAPTURA_INDISPONIVEL_SEM_DESKTOP_VALIDADO' }
     if(-not (Test-EvidenceConsoleLayout $State)){Set-EvidenceWindowLayout $State}
@@ -523,7 +578,7 @@ function Write-Evidence($State,[string]$Folder,[string]$Prefix,[string[]]$Header
             Write-EvidencePageContent $head $page $styled $Records.Count ($images.Count+1) $pages.Count $width
         }
         & $paint
-        $path=Join-Path $Folder ('{0}-{1:D3}.png' -f $Prefix,($images.Count+1))
+        $path=Get-EvidenceImagePath $Folder $Prefix ($images.Count+1)
         Add-EvidencePageCapture $State $path $page $images $paint
     }
     return @($images)

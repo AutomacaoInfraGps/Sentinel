@@ -10,6 +10,7 @@ from unittest.mock import Mock, patch
 
 from core.secret_store import JsonSecretStore, SecretStoreError
 from services.access_review_v1 import ad_vault, configure_credentials, service_account
+from services.access_review_v1.automation.src import access_review_credentials
 
 
 class SyntheticProtector:
@@ -55,10 +56,61 @@ class AdVaultTest(unittest.TestCase):
         with patch.object(sys, 'argv', ['configure_credentials', 'ad']), \
              patch.object(configure_credentials, 'getpass', side_effect=['TEST\\svc', 'SYNTHETIC']), \
              patch.object(configure_credentials, 'ad_secret_store', return_value=vault), \
-             patch.object(configure_credentials, 'JsonSecretStore') as common:
+             patch.object(configure_credentials, 'review_secret_store') as common:
             configure_credentials.main()
         common.assert_not_called()
         vault.put_many.assert_called_once_with(dict(zip(service_account.REFERENCES, ('TEST\\svc', 'SYNTHETIC'))))
+
+    def test_web_cofres_are_separate_from_ad_and_other_windows_users(self):
+        with patch.object(ad_vault, 'current_windows_sid', return_value='S-1-5-21-100-101'):
+            first = ad_vault.review_secret_store().path
+            ad = ad_vault.ad_secret_store().path
+        with patch.object(ad_vault, 'current_windows_sid', return_value='S-1-5-21-100-102'):
+            second = ad_vault.review_secret_store().path
+        self.assertNotEqual(first.parent, second.parent)
+        self.assertNotEqual(first, ad)
+        self.assertIn('access-review-web', first.parts)
+
+    def test_web_registration_uses_only_the_current_identity_store(self):
+        vault = Mock()
+        with patch.object(sys, 'argv', ['configure_credentials', 'zabbix']), \
+             patch.object(configure_credentials, 'getpass', side_effect=['SYNTHETIC_USER', 'SYNTHETIC_PASSWORD']), \
+             patch.object(configure_credentials, 'review_secret_store', return_value=vault), \
+             patch.object(configure_credentials, 'ad_secret_store') as ad:
+            configure_credentials.main()
+        ad.assert_not_called()
+        vault.put_many.assert_called_once_with({'access-review/zabbix/username': 'SYNTHETIC_USER',
+                                                'access-review/zabbix/password': 'SYNTHETIC_PASSWORD'})
+
+    def test_loader_prefers_scoped_cofre_and_never_falls_back_on_failure(self):
+        with tempfile.TemporaryDirectory() as folder:
+            manifest = Path(folder) / 'credentials.json'
+            manifest.write_text(json.dumps({'ZABBIX_SENHA': {'credential_ref': 'access-review/zabbix/password'}}))
+            vault = Mock()
+            vault.path.exists.return_value = True
+            vault.get_many.return_value = {'access-review/zabbix/password': 'SYNTHETIC_PASSWORD'}
+            with patch.object(access_review_credentials, 'review_secret_store', return_value=vault), \
+                 patch.object(access_review_credentials, 'JsonSecretStore') as legacy:
+                result = access_review_credentials.load_credentials(manifest, ['ZABBIX_SENHA'])
+                self.assertEqual(result['ZABBIX_SENHA'], 'SYNTHETIC_PASSWORD')
+                vault.get_many.side_effect = SecretStoreError('SYNTHETIC_PRIVATE_DETAIL')
+                with self.assertRaises(ValueError) as caught:
+                    access_review_credentials.load_credentials(manifest, ['ZABBIX_SENHA'])
+                self.assertNotIn('SYNTHETIC_PRIVATE_DETAIL', str(caught.exception))
+                legacy.assert_not_called()
+
+    def test_loader_preserves_legacy_current_user_cofre_until_new_cofre_exists(self):
+        with tempfile.TemporaryDirectory() as folder:
+            manifest = Path(folder) / 'credentials.json'
+            manifest.write_text(json.dumps({'ZABBIX_SENHA': {'credential_ref': 'access-review/zabbix/password'}}))
+            scoped, legacy = Mock(), Mock()
+            scoped.path.exists.return_value = False
+            legacy.get_many.return_value = {'access-review/zabbix/password': 'SYNTHETIC_PASSWORD'}
+            with patch.object(access_review_credentials, 'review_secret_store', return_value=scoped), \
+                 patch.object(access_review_credentials, 'JsonSecretStore', return_value=legacy):
+                self.assertEqual(access_review_credentials.load_credentials(manifest, ['ZABBIX_SENHA']),
+                                 {'ZABBIX_SENHA': 'SYNTHETIC_PASSWORD'})
+            scoped.get_many.assert_not_called()
 
     @unittest.skipUnless(os.name == 'nt', 'Windows token API')
     def test_native_sid_comes_from_current_process_token(self):

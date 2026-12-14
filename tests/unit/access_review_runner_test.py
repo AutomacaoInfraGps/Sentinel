@@ -83,8 +83,9 @@ class AccessReviewRunnerTest(unittest.TestCase):
         result=run_access_review('somente_montagem',audit_ids=['admanager'],root=root,
             attribution={'trigger':'manual','requester':'pessoa'},popen_factory=spawn)
         self.assertTrue(result['success'])
-        self.assertIn('RevisoesManuais',produced[0].parts)
-        self.assertTrue((root/'dados/documentos/RevisoesManuais'/result['execution_id']/'manifest.json').is_file())
+        self.assertEqual(produced[0].parent,root.resolve()/'runtime/c')
+        self.assertTrue((root/'runtime/r'/result['execution_id']/'manifest.json').is_file())
+        self.assertEqual(len(list((root/'dados/documentos/RevisoesManuais').glob('*.zip'))),1)
         self.assertFalse((root/'dados/documentos'/result['execution_id']).exists())
 
     def test_missing_configuration_is_friendly_and_does_not_expose_values(self):
