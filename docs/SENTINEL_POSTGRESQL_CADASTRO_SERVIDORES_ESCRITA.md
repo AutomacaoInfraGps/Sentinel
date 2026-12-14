@@ -482,3 +482,38 @@ digest, referencias, identidade, rollback obrigatorio, falha antes do commit,
 mudanca de origem e leitura SQL independente do arquivo. Antes de aplicar 039
 ou executar carga, ainda e necessario revisar o plano operacional e ensaiar no
 banco isolado. O unico comando indicado agora no Rigel e a simulacao sem banco.
+
+## Orquestracao do ensaio isolado
+
+Depois da simulacao aprovada, `scripts/database/rehearse_regional_structure.ps1`
+prepara e executa o ensaio em um unico comando. `-SomentePlano` funciona sem
+Rigel/PostgreSQL e nao cria arquivos. A execucao real exige Rigel, producao e a
+mesma conta Windows da tarefa web; usa o cofre ja existente, sem recriar chaves.
+
+O script confere instancia/porta/diretorio e ausencia da tabela 039 em producao.
+Cria pasta nova com ACL somente para a conta atual, SYSTEM e Administradores;
+faz backup custom de sentinel, confere o catalogo e congela o JSON numa copia
+restrita. Simula essa copia para obter seu digest atualizado: nao reutiliza o
+digest de uma publicacao viva anterior. A restauracao ocorre em banco novo com
+nome estrito, CONNECT publico revogado antes de restaurar dados, preservando
+proprietarios e ACLs. Nao cria/altera roles globais.
+
+A senha solicitada pelos utilitarios PostgreSQL e a de sentinel_admin, nao a
+chave recuperavel de VMs. A conta precisa das permissoes ja existentes para
+backup, criacao de banco, restauracao com proprietarios e SET ROLE sentinel_owner;
+falha nao autoriza elevar privilegios automaticamente.
+
+039 e aplicada SOMENTE no banco isolado. A carga usa --rehearse-db e rollback
+obrigatorio; uma consulta posterior confirma autoridade isolada vazia. Backup,
+copia e banco temporario sao mantidos para conferencia, inclusive em falha.
+Nao repetir automaticamente uma execucao interrompida nem enviar logs brutos
+com dados. O script nao para web/escritores, nao altera flags, nao grava no banco
+sentinel e nao consulta equipamentos. Backup pode consumir recursos; executar
+em janela apropriada. A fonte congelada e o dump nao sao capturados atomicamente;
+divergencia temporal pode recusar o ensaio, sem modificar producao.
+
+O sucesso comprova restauracao e inicializacao revertida nessa copia, com as
+referencias decifraveis nessa conta. Nao comprova concorrencia real, CRUD pelo
+navegador, operacao sem banco ou prontidao do corte. Testes locais verificam
+sintaxe PowerShell, plano sem efeitos, bloqueio fora do Rigel e contratos do
+orquestrador; o ensaio PostgreSQL real ainda depende da execucao operacional.
