@@ -517,3 +517,37 @@ referencias decifraveis nessa conta. Nao comprova concorrencia real, CRUD pelo
 navegador, operacao sem banco ou prontidao do corte. Testes locais verificam
 sintaxe PowerShell, plano sem efeitos, bloqueio fora do Rigel e contratos do
 orquestrador; o ensaio PostgreSQL real ainda depende da execucao operacional.
+
+## Consumidores externos e falhas HTTP no corte
+
+O dashboard de seguranca usa o adapter regional para nomes e descricoes, sem
+resolver referencias do cofre nem ler o JSON no modo primario. O mesmo cadastro
+lido uma vez e reutilizado para os matchers dessa geracao. Falha SQL e propagada,
+nao convertida em cadastro vazio; um agregado SQL explicitamente vazio nao adota
+firewalls historicos do cache como regionais atuais. As regras legadas de
+correspondencia e os demais caches de evidencia nao sao migrados nesta etapa.
+
+As duas entradas de inicializacao web consultam a disponibilidade pelo adapter,
+sem exigir a existencia do JSON aposentado. A entrada principal usa caminhos
+absolutos da raiz do projeto, inclusive quando chamada de outro diretorio.
+
+O Flask registra tratamento para RegionalStructureError, com corpo fixo e
+HTTP 503 para indisponibilidade/ausencia de autoridade, 409 para conflito e 400
+para dados invalidos. Rotas de leitura/formularios regionais, listagens de
+regionais/switches/firewalls e APIs de hardware, conectividade e sincronizacao
+propagam esse erro antes dos tratamentos genericos. Uma falha regional nao vira
+redirecionamento de sucesso, listagem vazia ou fallback de coleta de equipamento.
+Os tratamentos de outros erros e o controle de acesso existente permanecem.
+
+A auditoria detalhada de links tambem seleciona a autoridade regional. No modo
+primario, le agregado/observacoes/marcadores no mesmo snapshot SQL somente de
+leitura e valida as observacoes atuais com o leitor nativo. Nao le checkpoint,
+JSON ou cofre, nao adota historico como atual e recusa mudanca de backend durante
+a operacao. O relatorio distingue esse escopo da publicacao acumulada legada;
+nao afirma equivalencia integral de todos os registros historicos.
+
+Os testes novos executam as funcoes reais em isolamento, incluindo respostas
+Flask, falhas SQL, ausencia de arquivos, cadastro vazio e troca de backend.
+Fixtures legadas de auditoria/dashboard isolam a selecao do backend; a fixture
+SD-WAN isola decoradores e o catalogo de exibicao. Nao rodar suites unitarias no
+Rigel. Esta alteracao nao executa DDL/carga, nao ativa flags nem retira arquivos.

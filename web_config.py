@@ -96,6 +96,7 @@ from data_store import load_data, is_data_fresh
 
 # Módulos hierárquicos
 from gerenciar_regionais import GerenciadorRegionais
+from services.regional_structure_storage import RegionalStructureError
 from verificar_servidores_v2 import VerificadorServidoresV2
 from dashboard_hierarquico import DashboardHierarquico
 from gerenciar_switches import GerenciadorSwitches
@@ -235,6 +236,12 @@ def method_not_allowed(error):
         '405.html',
         allowed_methods=allowed_methods,
     ), 405
+
+
+@app.errorhandler(RegionalStructureError)
+def regional_structure_unavailable(error):
+    from services.regional_structure_storage import http_error
+    return http_error(error)
 
 @login_manager.user_loader
 @timed_stage('user_session')
@@ -6331,6 +6338,8 @@ def listar_regionais():
         log_stage("template")
         return response
         
+    except RegionalStructureError:
+        raise
     except Exception as e:
         flash(f'Erro ao carregar regionais: {str(e)}', 'error')
         return render_template('regionais.html', regionais=[])
@@ -6734,6 +6743,8 @@ def detalhar_regional(codigo_regional):
         log_stage("template")
         return response
 
+    except RegionalStructureError:
+        raise
     except Exception as e:
         flash(f'Erro ao carregar regional: {str(e)}', 'error')
         return redirect(url_for('listar_regionais'))
@@ -7973,6 +7984,8 @@ def editar_regional(codigo_regional):
         
         return render_template('regional_form.html', regional=regional_dados, acao='Editar')
         
+    except RegionalStructureError:
+        raise
     except Exception as e:
         flash(f'Erro ao carregar regional: {str(e)}', 'error')
         return redirect(url_for('listar_regionais'))
@@ -7995,6 +8008,8 @@ def novo_servidor_regional(codigo_regional):
             acao='Adicionar'
         )
 
+    except RegionalStructureError:
+        raise
     except Exception as e:
         flash(f'Erro: {str(e)}', 'error')
         return redirect(url_for('listar_regionais'))
@@ -8387,6 +8402,8 @@ def cadastrar_switch():
             flash(f'Switch {host_name} cadastrado com sucesso!', 'success')
             return redirect(url_for('listar_switches'))
             
+        except RegionalStructureError:
+            raise
         except Exception as e:
             flash(f'Erro ao cadastrar switch: {str(e)}', 'error')
             return redirect(url_for('cadastrar_switch'))
@@ -8548,6 +8565,8 @@ def listar_switches():
 
         return render_template('switches.html', regionais=regionais_dados)
 
+    except RegionalStructureError:
+        raise
     except Exception as e:
         flash(f'Erro ao carregar switches: {str(e)}', 'error')
         return render_template('switches.html', regionais=[])
@@ -9300,6 +9319,8 @@ def listar_firewalls(return_data=False, force_refresh=False):
             current_app.logger.info("[FIREWALL] Total de alertas = %s", total_alertas)
             fm_client.logout()
         
+        except RegionalStructureError:
+            raise
         except Exception as e:
             print(f"[AVISO] Erro ao conectar FortiManager: {str(e)}")
             current_app.logger.warning(f"Erro ao conectar FortiManager: {str(e)}")
@@ -9362,6 +9383,8 @@ def listar_firewalls(return_data=False, force_refresh=False):
             usando_cache=False,
         )
 
+    except RegionalStructureError:
+        raise
     except Exception as e:
         current_app.logger.exception("Erro ao coletar firewalls")
         if return_data:
@@ -10965,6 +10988,8 @@ def api_verificar_links():
         resultado['sincronizacao'] = sincronizacao
         return jsonify(resultado)
 
+    except RegionalStructureError:
+        raise
     except Exception as e:
         return jsonify({
             'success': False,
@@ -12828,6 +12853,8 @@ def editar_servidor_regional(codigo_regional, id_servidor):
             acao='Editar'
         )
 
+    except RegionalStructureError:
+        raise
     except Exception as e:
         flash(f'Erro ao carregar servidor: {str(e)}', 'error')
         return redirect(url_for('detalhar_regional', codigo_regional=codigo_regional))
@@ -12850,6 +12877,8 @@ def novo_link_regional(codigo_regional):
             acao='Adicionar'
         )
 
+    except RegionalStructureError:
+        raise
     except Exception as e:
         flash(f'Erro: {str(e)}', 'error')
         return redirect(url_for('listar_regionais'))
@@ -12877,6 +12906,8 @@ def editar_link_regional(codigo_regional, id_link):
             acao='Editar'
         )
 
+    except RegionalStructureError:
+        raise
     except Exception as e:
         flash(f'Erro ao carregar link: {str(e)}', 'error')
         return redirect(url_for('detalhar_regional', codigo_regional=codigo_regional))
@@ -12947,6 +12978,8 @@ def api_testar_servidor_regional(codigo_regional, id_servidor):
             "message": "Verificacao de conectividade concluida"
         })
 
+    except RegionalStructureError:
+        raise
     except Exception as e:
         return jsonify({"success": False, "message": str(e)}), 500
 
@@ -12983,6 +13016,8 @@ def api_hardware_servidor(codigo_regional, id_servidor):
         resultado = coletar_hardware_snmp_worker(ip, community)
         return jsonify(resultado)
 
+    except RegionalStructureError:
+        raise
     except Exception as e:
         current_app.logger.exception("Erro ao buscar hardware")
         return jsonify({"success": False, "message": str(e)}), 500
@@ -13679,6 +13714,8 @@ def api_testar_link_regional(codigo_regional, id_link):
             mensagem=link_indisponivel["message"],
         )
 
+    except RegionalStructureError:
+        raise
     except Exception as e:
         current_app.logger.exception("Erro ao testar link")
         return jsonify({
@@ -13770,6 +13807,8 @@ def api_sincronizar_links_regional(codigo_regional):
             "source": resultado.get("source")
         })
 
+    except RegionalStructureError:
+        raise
     except Exception as e:
         current_app.logger.exception("Erro ao sincronizar links")
         return jsonify({
@@ -13800,6 +13839,8 @@ def api_sincronizar_links_todas_regionais():
         resultado = _executar_sincronizacao_links_todas_regionais()
         return jsonify(resultado)
 
+    except RegionalStructureError:
+        raise
     except Exception as e:
         current_app.logger.exception("Erro ao sincronizar links de todas as regionais")
         return jsonify({
@@ -13923,6 +13964,8 @@ def api_obter_firewalls_licencas(codigo_regional):
             "ultima_atualizacao": datetime.now().isoformat()
         })
 
+    except RegionalStructureError:
+        raise
     except Exception as e:
         current_app.logger.exception("Erro ao obter licenças dos firewalls")
         return jsonify({
@@ -14023,6 +14066,8 @@ def api_testar_todos_servidores(codigo_regional):
             }
         })
 
+    except RegionalStructureError:
+        raise
     except Exception as e:
         return jsonify({"success": False, "message": f"Erro interno: {str(e)}"}), 500
 
@@ -14033,6 +14078,8 @@ def api_dashboard_hierarquico():
         dados = dashboard_hierarquico.coletar_dados_completos()
         return jsonify({'success': True, 'dados': dados})
         
+    except RegionalStructureError:
+        raise
     except Exception as e:
         return jsonify({'success': False, 'message': f'Erro interno: {str(e)}'})
 

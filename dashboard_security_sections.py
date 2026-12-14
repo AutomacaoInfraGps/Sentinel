@@ -47,11 +47,14 @@ _REGIONAL_ALIAS = {
 
 
 def _load_regional_info(root):
+    from services.regional_structure_storage import read_structure, RegionalStructureError
     path = Path(root) / "estrutura_regionais.json"
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = read_structure(path)
         regionais = data.get("regionais") or {}
         return regionais if isinstance(regionais, dict) else {}
+    except RegionalStructureError:
+        raise
     except Exception:
         return {}
 
@@ -83,8 +86,9 @@ def _regional_alias_tokens(value):
     return candidates
 
 
-def _build_regional_matchers(root, firewalls_by_regional):
-    regional_info = _load_regional_info(root)
+def _build_regional_matchers(root, firewalls_by_regional, regional_info=None):
+    if regional_info is None:
+        regional_info = _load_regional_info(root)
     regional_codes = []
     for code in list(regional_info) + list(firewalls_by_regional):
         if code not in regional_codes:
@@ -274,15 +278,18 @@ def _is_central_admin_regional(regional):
 
 
 def build_security_dashboard(project_root):
+    from services.regional_structure_storage import enabled
+    primary = enabled()
+    regional_info = _load_regional_info(project_root)
     firewall_cache = _load(project_root, "firewalls")
     admin_cache = _load(project_root, "admins")
-    active_regionals = set(_load_regional_info(project_root).keys())
+    active_regionals = set(regional_info)
 
     raw_firewalls_by_regional = firewall_cache.get("firewalls_por_regional") or {}
     firewalls_by_regional = {
         regional: entries
         for regional, entries in raw_firewalls_by_regional.items()
-        if not active_regionals or regional in active_regionals
+        if (not primary and not active_regionals) or regional in active_regionals
     }
     firewalls = []
     for regional, entries in firewalls_by_regional.items():
@@ -333,7 +340,8 @@ def build_security_dashboard(project_root):
 
     admin_devices = admin_cache.get("dispositivos") or {}
     admins = []
-    regional_codes, regional_matchers = _build_regional_matchers(project_root, firewalls_by_regional)
+    regional_codes, regional_matchers = _build_regional_matchers(
+        project_root, firewalls_by_regional, regional_info)
     for key, device in admin_devices.items():
         item = dict(device)
         item["key"] = key

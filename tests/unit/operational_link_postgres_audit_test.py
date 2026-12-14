@@ -39,6 +39,9 @@ def encode(value):
 
 class LinkPostgresAuditTest(unittest.TestCase):
     def setUp(self):
+        isolate = patch('services.regional_structure_storage.enabled', return_value=False)
+        isolate.start()
+        self.addCleanup(isolate.stop)
         self.publication = prepare_link_snapshot(payload([record()]), NOW)
         self.rows = [(*row, True) for row in self.publication.rows]
         self.markers = [(*row[:2], row[22], _row_digest(row)) for row in self.publication.rows]

@@ -41,16 +41,18 @@ def instalar_dependencias(dependencias):
 def verificar_configuracao():
     """Verifica se o sistema está configurado"""
     from config import PROJECT_ROOT
+    from services.regional_structure_storage import source_available
     
     env_file = PROJECT_ROOT / "environment.json"
     servidores_file = PROJECT_ROOT / "servidores.json"
     regionais_file = PROJECT_ROOT / "estrutura_regionais.json"
+    regionais_disponiveis = source_available(regionais_file)
     
     return {
         'environment': env_file.exists(),
         'servidores': servidores_file.exists(),
-        'regionais': regionais_file.exists(),
-        'estrutura_hierarquica': regionais_file.exists()
+        'regionais': regionais_disponiveis,
+        'estrutura_hierarquica': regionais_disponiveis
     }
 
 def main():

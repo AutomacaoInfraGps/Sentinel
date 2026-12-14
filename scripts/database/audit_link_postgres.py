@@ -138,6 +138,31 @@ def inspect_rows(connection, publication, current_rows, confirmed_rows):
     return compare_rows(publication, rows, markers, current_rows, confirmed_rows)
 
 
+def inspect_primary_rows(connection):
+    from services.regional_structure_repository import READ_SQL, _decode
+    from services.link_reader import prepare_primary_snapshot
+    with connection.cursor() as cursor:
+        cursor.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY')
+        cursor.execute("SET LOCAL statement_timeout='5s'")
+        _identity(cursor)
+        cursor.execute(READ_SQL)
+        authority = _decode(cursor.fetchone())
+        fields = ','.join('ip::text' if field == 'ip' else field for field in FIELDS)
+        cursor.execute(f'SELECT {fields},presente_no_snapshot FROM operacional.links_internet')
+        rows = cursor.fetchall()
+        cursor.execute('''SELECT codigo_regional,id_origem,coletado_em,conteudo_sha256
+            FROM operacional.sincronizacoes_links''')
+        markers = cursor.fetchall()
+        selected = prepare_primary_snapshot(authority.payload, rows, markers, datetime.now(timezone.utc))
+    return {'origem_catalogo': 'postgresql', 'revisao_catalogo': authority.revision,
+            'base_conferencia': 'agregado_sql_observacoes_e_marcadores',
+            'links_atuais_confirmados_e_validados': len(selected),
+            'conteudo_atual_confirmado_confere_com_sql': True,
+            'historico_sql_nao_adotado_como_atual': True,
+            'cadastro_json_lido': False, 'checkpoint_json_lido': False,
+            'fontes_e_banco_capturados_atomicamente': True}
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.parse_args(argv)
@@ -153,17 +178,25 @@ def main(argv=None):
         print(json.dumps({**report, 'erro': 'Execute somente no Rigel fora do perfil HML.'}))
         return 1
     try:
-        publication = load_link_publication(PUBLICATION_PATH)
-        raw = CATALOG_PATH.read_bytes()
-        catalog = build_link_catalog(raw, SOURCE_TIMEZONE)
-        payload = _load(raw)
-        has_confirmed = any(
-            item.get('coleta_status_confirmada') is True
-            for entry in payload['regionais'].values() for item in entry.get('links_internet_auto', []))
-        confirmed = prepare_link_snapshot(payload, datetime.now(timezone.utc)).rows if has_confirmed else ()
+        from services import regional_structure_storage as storage
+        primary = storage.enabled()
+        if primary:
+            storage.require_canonical_source(CATALOG_PATH)
+        else:
+            publication = load_link_publication(PUBLICATION_PATH)
+            raw = CATALOG_PATH.read_bytes()
+            catalog = build_link_catalog(raw, SOURCE_TIMEZONE)
+            payload = _load(raw)
+            has_confirmed = any(
+                item.get('coleta_status_confirmada') is True
+                for entry in payload['regionais'].values() for item in entry.get('links_internet_auto', []))
+            confirmed = prepare_link_snapshot(payload, datetime.now(timezone.utc)).rows if has_confirmed else ()
         with connect_collector(read_only=True) as connection:
             report['postgresql_acessado'] = True
-            result = inspect_rows(connection, publication, catalog.rows, confirmed)
+            result = (inspect_primary_rows(connection) if primary else
+                      inspect_rows(connection, publication, catalog.rows, confirmed))
+        if storage.enabled() != primary:
+            raise SnapshotError('Origem alterada durante a auditoria.')
         report.update(result)
     except Exception:
         print(json.dumps({**report, 'erro': 'Auditoria indisponivel; nenhuma alteracao realizada.'}))
