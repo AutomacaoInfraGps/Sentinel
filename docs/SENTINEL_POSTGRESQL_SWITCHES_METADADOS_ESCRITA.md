@@ -3,9 +3,9 @@
 ## Situacao
 
 Integracao opt-in preparada no gerenciador, sem ativacao. Na ausencia dos dois
-arquivos de configuracao, o backend atual permanece inalterado. Nao executar a migracao 040 em
-producao nesta etapa: importacao e leituras estao preparadas, mas o procedimento
-de ativacao e o ensaio no PostgreSQL ainda precisam ser conferidos.
+arquivos de configuracao, o backend atual permanece inalterado. A ativacao
+controlada esta preparada no script abaixo; exige ensaio isolado aprovado.
+Nao executar DDL, carga ou criacao de flags manualmente como parte desse corte.
 
 ## Escopo
 
@@ -115,7 +115,7 @@ simulacao. JSON com chaves duplicadas e rejeitado em qualquer nivel.
 
 O script nunca altera flags de backend, nao apaga JSON e nao reinicia a web.
 Falha de commit pode ter resultado incerto: conferir SQL antes de repetir.
-Ainda nao executar `--apply`, criar flags ou remover arquivos no Rigel.
+Para ativacao, utilizar o procedimento controlado abaixo, nao `--apply` avulso.
 
 `tests/unit/switch_metadata_read_paths_test.py` cobre as leituras, protecao de
 status e cache por requisicao. `switch_metadata_migration_test.py` cobre
@@ -150,3 +150,45 @@ plano sem efeitos, bloqueio fora do Rigel e contratos de destino, digest, ACL,
 restauracao e rollback. Nao comprova execucao real do ensaio no servidor.
 
 Nenhuma carga, chave ou migracao automatica ocorre na inicializacao do gerenciador.
+
+## Ativacao Controlada
+
+`scripts/database/activate_switch_metadata.ps1` exige PowerShell elevado no
+Rigel, mesma conta da tarefa web, `-ExpectedDigest` revisado e
+`-EnsaioDirectory` apontando para a pasta restrita do ensaio aprovado.
+`-SomentePlano` apenas apresenta as etapas. Outros escritores de metadados
+precisam ser pausados pelo operador; o script nao descobre todos esses processos.
+
+O dump do ensaio e reutilizado em uma nova pasta restrita de preparacao.
+Ele nao representa alteracoes posteriores nos demais modulos: nao restaurar
+automaticamente o banco inteiro a partir dele. A copia dos metadados e atual,
+com digest igual ao ensaio, e novamente conferida depois da parada da web.
+
+O procedimento aplica a 040 somente se a tabela ainda nao existir, desabilita
+a tarefa web, para a web e confirma a parada com a verificacao compartilhada.
+Confere o destino SQL antes de tentar carga. Carga existente e comparada
+integralmente com a copia; nunca e sobrescrita ou repetida. Destino vazio
+confirmado permite inicializacao unica. A revisao inicial precisa ser 1.
+
+Somente apos confirmar o conteudo SQL, seleciona as duas flags e verifica o
+backend. Retira o JSON para a pasta restrita, confere hash e ausencia no caminho
+operacional, habilita a tarefa e aguarda HTTP 200. A conferencia SQL final nao
+le o JSON. HTTP 200 nao comprova CRUD pelo navegador nem vinculos de inventario.
+
+Em falha, preservar o retorno e a pasta de preparacao. Nao repetir normalmente.
+`-Retomar -BackupDirectory PASTA_DO_CORTE -ExpectedDigest DIGEST` permite
+continuar sem DDL ou novo backup: sempre confere o SQL antes de qualquer carga.
+Se o destino estiver vazio, sem flags e com origem intacta, a retomada explicita
+pode inicializar; se a carga ja existir, somente confere e continua.
+Flags parciais sao aceitas apenas com conteudo exato esperado, sem sobrescrita.
+JSON ja retirado e aceito apenas com hash igual a copia congelada.
+
+Depois de uma tentativa de carga, falha ou commit incerto nao reinicia o backend
+legado. Falha de healthcheck preserva SQL e JSON retirado, sem fallback
+automatico. Uma edicao SQL posterior ao corte pode impedir a retomada por
+divergencia com a copia; nesse caso, conferir o backend ativo, nao recarregar.
+
+`tests/unit/switch_metadata_activation_script_test.py` verifica parser,
+protecao de contexto, plano sem efeitos e fluxos de retomada com fronteiras
+simuladas (SQL, servico, tarefa e HTTP). Usa apenas arquivos temporarios para
+testar flags e retirada. Nao executa ativacao real, PostgreSQL ou cofre.
