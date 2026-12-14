@@ -5476,6 +5476,7 @@ def _notification_orphan_vpn_names(vpns):
     return orphan_names
 
 
+@timed_stage('notification_admins')
 def _notification_central_admin_baseline_records():
     """Retorna divergencias centrais que permanecem ativas ate a aprovacao."""
     cache = _carregar_cache_dashboard("admins") or {}
@@ -5561,6 +5562,7 @@ def _fresh_operational_records(
     ]
 
 
+@timed_stage('notification_servers')
 def _reconcile_notification_servers(operational_servers):
     from services import server_connectivity
 
@@ -5597,6 +5599,7 @@ def _reconcile_notification_servers(operational_servers):
     return reconciled
 
 
+@timed_stage('notification_switches')
 def _projetar_switches_notificacoes(records):
     projected = [dict(record) for record in records]
     by_region = {}
@@ -5614,6 +5617,7 @@ def _projetar_switches_notificacoes(records):
     return projected
 
 
+@timed_stage('notification_aps')
 def _projetar_antenas_notificacoes(records):
     from copy import deepcopy
     from services.ap_reader import enabled, project_records
@@ -5754,14 +5758,8 @@ def _notification_payload():
 @app.context_processor
 def inject_initial_notifications():
     def initial_notifications():
-        if not current_user.is_authenticated:
-            return None
-        try:
-            with notification_timing():
-                return _notification_payload()
-        except Exception:
-            current_app.logger.exception("Falha ao preparar alertas iniciais; consulta assincrona preservada")
-            return None
+        # O widget consulta a API sem bloquear a renderizacao de cada pagina.
+        return None
 
     return {"initial_notifications": initial_notifications}
 
@@ -6539,6 +6537,7 @@ def _obter_vpns_detalhe_regional(
     return [dict(vpn) for vpn in (agrupadas.get(codigo_regional, {}).get("tunels") or [])]
 
 
+@timed_stage('display_servers')
 def _servidor_para_exibicao(servidor, codigo_regional=None, *, audit_surface='regionais'):
     try:
         from services.server_catalog_reader import project_record
@@ -11546,10 +11545,7 @@ def antenas_unifi():
     unifi_data = load_data("unifi") or {}
     unifi_data = _filtrar_antenas_unifi_ocultas(unifi_data)
 
-    regionais_map = {
-        codigo: gerenciador_regionais.obter_regional(codigo) or {}
-        for codigo in _available_regional_codes()
-    }
+    regionais_map = dict(_display_regional_catalog())
     codigos_permitidos = _current_access_scope().get("allowed", set())
     unifi_data = _filtrar_unifi_por_escopo_regional(
         unifi_data,
@@ -11580,6 +11576,7 @@ def antenas_unifi():
     return render_template('antenas_simples.html', unifi_data=unifi_data, sites_agrupados=sites_agrupados)
 
 
+@timed_stage('display_aps')
 def _projetar_antenas_pagina(unifi_data, regionais_map, *, audit_surface='antenas', regional_scope=None,
                             regional_scopes=None):
     from copy import deepcopy

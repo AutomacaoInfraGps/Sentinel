@@ -662,3 +662,23 @@ O tempo regional_catalog passa a integrar o Server-Timing e o log agregado
 do reinicio permite medir o efeito real sem exportar parametros ou identidades.
 Os testes verificam chamadas e isolamento com dados sinteticos; nao simulam
 latencia real de DPAPI, disco, PostgreSQL ou equipamentos.
+
+## Navegacao e notificacoes assincronas
+
+Os logs do Rigel mostraram 1,5 a 5,7 segundos na montagem de notificacoes,
+inclusive durante a renderizacao HTML. O sino agora inicia pela API assincrona
+ja existente: a pagina mostra carregamento, nao uma confirmacao de zero alertas.
+Estado por usuario, filtros de acesso e confirmacao SQL das acoes permanecem
+na API; nenhuma marca ou alerta e compartilhado entre usuarios por cache novo.
+
+A tela de antenas ainda fazia obter_regional para cada codigo e foi adaptada
+ao snapshot de exibicao unico por requisicao, sem resolver senhas de servidores.
+O log mediu 36 segundos nessa tela, mas apenas 2,6 segundos eram notificacoes;
+nao se atribui todo esse tempo ao sino nem se afirma uma melhoria ja medida.
+
+Etapas display_servers, display_aps, notification_servers, notification_switches,
+notification_aps e notification_admins integram o diagnostico agregado existente.
+Os testes de regressoes usam somente dados sinteticos no desenvolvimento.
+Esta alteracao exige publicacao e reinicio web, nao DDL nem nova carga SQL.
+A latencia restante da API e das paginas deve ser comparada no Rigel apos
+a publicacao; prontidao HTTP nao comprova desempenho de navegacao.

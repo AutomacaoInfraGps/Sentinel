@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { runInNewContext } from 'node:vm';
 
 // Executes the actual widget, with only DOM and HTTP boundaries replaced.
-export async function run() {
+export async function run({ deferred = false } = {}) {
     const names = ['document', 'window', 'fetch'];
     const previous = names.map((name) => Object.getOwnPropertyDescriptor(globalThis, name));
     class Element {
@@ -22,7 +24,7 @@ export async function run() {
     const elements = Object.fromEntries(ids.map((id) => [id, new Element()]));
     const initial = [...Array.from({ length: 501 }, (_, index) => ({ id: String(index), read: false })),
         { id: 'persistent', persistent: true, read: false }];
-    elements.notificationInitialState.textContent = JSON.stringify({ success: true, notifications: initial, unread_count: 502 });
+    elements.notificationInitialState.textContent = deferred ? 'null' : JSON.stringify({ success: true, notifications: initial, unread_count: 502 });
     elements.notificationWidget.dataset = { seenUrl: '/seen', clearUrl: '/clear', listUrl: '/list' };
     elements.notificationPanel.hidden = true;
     const document = { title: 'Sentinel', getElementById: (id) => elements[id],
@@ -31,16 +33,33 @@ export async function run() {
     let success = false;
     let networkFailure = false;
     const requests = [];
+    let releaseInitial;
+    const initialResponse = new Promise((resolve) => { releaseInitial = resolve; });
     try {
         globalThis.document = document;
         globalThis.window = { setTimeout: () => 1, clearTimeout() {}, addEventListener() {} };
         globalThis.fetch = async (url, options = {}) => {
             requests.push({ url, ids: options.body ? JSON.parse(options.body).ids : [] });
             if (networkFailure) throw new Error('Unavailable');
+            if (deferred && requests.length === 1 && url === '/list') return initialResponse;
             if (url === '/list') return { ok: true, json: async () => ({ notifications: [initial.at(-1)], unread_count: 1 }) };
             return { ok: status === 200, json: async () => ({ success }) };
         };
-        await import('../../static/notifications/notifications.js');
+        const script = await readFile(new URL('../../static/notifications/notifications.js', import.meta.url), 'utf8');
+        runInNewContext(script, { document, window: globalThis.window, fetch: globalThis.fetch,
+                                 AbortController }, { filename: 'notifications.js' });
+        if (deferred) {
+            assert.equal(requests.length, 1);
+            assert.equal(requests[0].url, '/list');
+            assert.equal(document.title, 'Sentinel');
+            assert.equal(elements.notificationList.children.length, 0);
+            // Opening before the response must not submit an empty or guessed state.
+            await elements.notificationLauncher.listeners.click();
+            assert.equal(requests.length, 1);
+            releaseInitial({ ok: true, json: async () => ({ success: true, notifications: initial, unread_count: 502 }) });
+            await new Promise((resolve) => setImmediate(resolve));
+            assert.equal(document.title, '(502) Sentinel');
+        }
         const open = async () => {
             elements.notificationClose.listeners.click();
             await elements.notificationLauncher.listeners.click();

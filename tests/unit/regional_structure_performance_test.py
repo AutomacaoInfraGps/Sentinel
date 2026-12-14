@@ -110,6 +110,36 @@ class RegionalSqlDisplayPerformanceTest(unittest.TestCase):
             self.namespace['_display_regional_catalog']()
         self.assertEqual(self.repo.read.call_count, 2)
 
+    def test_actual_antennas_page_uses_one_sql_read_without_resolving_server_secrets(self):
+        node = next(node for node in self.tree.body if isinstance(node, ast.FunctionDef)
+                    and node.name == 'antenas_unifi')
+        node.decorator_list = []
+        source = {'aps': [{'site': 'allowed', 'status': 'online'}]}
+        filtered = {'aps': []}
+        filter_scope = Mock(return_value=filtered)
+        project = Mock(side_effect=lambda data, regions: data)
+        self.namespace.update(
+            load_data=Mock(return_value=source), _filtrar_antenas_unifi_ocultas=lambda data: data,
+            _current_access_scope=lambda: {'allowed': {'REG_0'}},
+            normalize_regional_code=lambda code: code,
+            _filtrar_unifi_por_escopo_regional=filter_scope,
+            _projetar_antenas_pagina=project,
+            render_template=lambda template, **values: values,
+        )
+        exec(compile(ast.Module(body=[node], type_ignores=[]), 'isolated-antennas', 'exec'), self.namespace)
+        with self.app.test_request_context('/antenas'):
+            self.namespace['_available_regional_codes']()
+            result = self.namespace['antenas_unifi']()
+        self.repo.read.assert_called_once_with()
+        self.manager.obter_regional.assert_not_called()
+        self.manager.recarregar_regionais.assert_not_called()
+        args = filter_scope.call_args.args
+        self.assertEqual(set(args[1]), set(self.payload['regionais']))
+        self.assertTrue(args[2]('REG_0'))
+        self.assertFalse(args[2]('REG_1'))
+        project.assert_called_once_with(filtered, self.payload['regionais'])
+        self.assertEqual(result, {'unifi_data': filtered, 'sites_agrupados': []})
+
     def test_failure_in_a_new_request_never_reuses_previous_request_catalog(self):
         with self.app.test_request_context('/'):
             self.namespace['_display_regional_catalog']()
