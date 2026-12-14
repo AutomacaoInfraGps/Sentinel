@@ -6,6 +6,7 @@ Estrutura hierárquica: Regional → Servidores Virtuais
 import json
 import os
 import tempfile
+import threading
 from copy import deepcopy
 from typing import Dict, List, Optional
 from datetime import datetime
@@ -18,6 +19,7 @@ from core.environment_loader import (
     resolve_credential_references,
 )
 from core.secret_store import JsonSecretStore, SecretStoreError
+from services import regional_structure_storage
 
 
 REGIONAL_CREDENTIAL_STORAGE = "vault-v1"
@@ -30,7 +32,35 @@ class GerenciadorRegionais:
         self._secret_store = secret_store
         self._credential_refs = {}
         self._persisted_secrets = {}
+        self._sql_enabled = regional_structure_storage.enabled()
+        self._sql_state = threading.local()
+        if self._sql_enabled:
+            regional_structure_storage.require_canonical_source(arquivo_regionais)
         self.regionais = self._carregar_regionais()
+
+    def _sql_mode(self):
+        if regional_structure_storage.enabled() != self._sql_enabled:
+            raise regional_structure_storage.RegionalStructureError('conflito')
+        return self._sql_enabled
+
+    def _sql_session(self):
+        if not hasattr(self._sql_state, 'session'):
+            self._sql_state.session = regional_structure_storage.RegionalStructureSession(
+                store_factory=self._get_secret_store)
+        return self._sql_state.session
+
+    @property
+    def regionais(self):
+        if self._sql_enabled:
+            return self._sql_session().current()
+        return self._legacy_regionais
+
+    @regionais.setter
+    def regionais(self, value):
+        if self._sql_enabled:
+            self._sql_session().payload = value
+        else:
+            self._legacy_regionais = value
 
     def _get_secret_store(self):
         if self._secret_store is None:
@@ -111,6 +141,8 @@ class GerenciadorRegionais:
     
     def _carregar_regionais(self, fallback: Optional[Dict] = None) -> Dict:
         """Carrega a estrutura de regionais do arquivo"""
+        if self._sql_mode():
+            return self._sql_session().load()
         if os.path.exists(self.arquivo_regionais):
             try:
                 with open(self.arquivo_regionais, 'r', encoding='utf-8') as f:
@@ -162,11 +194,17 @@ class GerenciadorRegionais:
 
     def recarregar_regionais(self):
         """Recarrega a estrutura do arquivo para evitar dados defasados em memória."""
+        if self._sql_mode():
+            return self._carregar_regionais()
         self.regionais = self._carregar_regionais(fallback=self.regionais)
         return self.regionais
     
     def salvar_regionais(self):
         """Salva a estrutura de regionais no arquivo"""
+        if self._sql_mode():
+            self.regionais.setdefault('configuracao', {})['ultima_atualizacao'] = datetime.now().isoformat()
+            self._sql_session().save()
+            return
         self.regionais.setdefault("regionais", {})
         self.regionais.setdefault("configuracao", {"versao": "2.0"})
         self.regionais["configuracao"]["ultima_atualizacao"] = datetime.now().isoformat()

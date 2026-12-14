@@ -1,0 +1,167 @@
+"""Opt-in regional authority and per-writer state. No automatic migration or fallback."""
+
+from copy import deepcopy
+import json
+import os
+from pathlib import Path
+from uuid import uuid4
+
+from core.environment_loader import is_credential_reference, resolve_credential_references
+from services.regional_structure_repository import (
+    RegionalStructureError, RegionalStructureRepository, SECRET_FIELDS, validate_structure,
+)
+
+
+ROOT = Path(__file__).resolve().parents[1]
+CONFIG_PATH = ROOT / 'instance/regional-structure-storage.json'
+REQUIRED_PATH = ROOT / 'instance/regional-structure-sql-only.json'
+SOURCE_PATH = ROOT / 'estrutura_regionais.json'
+
+
+def enabled():
+    try:
+        required = REQUIRED_PATH.exists()
+        if required:
+            guard = json.loads(REQUIRED_PATH.read_text(encoding='utf-8-sig'))
+            if (not isinstance(guard, dict) or set(guard) != {'version'}
+                    or type(guard['version']) is not int or guard['version'] != 1):
+                raise RegionalStructureError()
+        try:
+            config = json.loads(CONFIG_PATH.read_text(encoding='utf-8-sig'))
+        except FileNotFoundError:
+            if required:
+                raise RegionalStructureError() from None
+            return False
+        if not isinstance(config, dict) or config != {'backend': 'postgresql'} or not required:
+            raise RegionalStructureError()
+        if (os.environ.get('COMPUTERNAME', '').upper() != 'RIGEL'
+                or os.environ.get('SENTINEL_RUNTIME_MODE', 'production').strip().lower() != 'production'):
+            raise RegionalStructureError()
+    except (OSError, ValueError):
+        raise RegionalStructureError() from None
+    return True
+
+
+def require_canonical_source(path):
+    if Path(path).resolve() != SOURCE_PATH.resolve():
+        raise RegionalStructureError('dados_invalidos')
+
+
+def _references(value):
+    if is_credential_reference(value):
+        yield value['credential_ref']
+    elif isinstance(value, dict):
+        for item in value.values():
+            yield from _references(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _references(item)
+
+
+class RegionalStructureSession:
+    """One thread's aggregate/revision; vault entries are immutable from this writer."""
+    def __init__(self, *, store_factory, repository=None):
+        self._repo = repository or RegionalStructureRepository()
+        self._store_factory = store_factory
+        self._revision = None
+        self._raw = None
+        self._secrets = {}
+        self.payload = None
+        self._loaded = False
+
+    def current(self):
+        if not self._loaded:
+            return self.load()
+        if self._revision is None:
+            raise RegionalStructureError('conflito')
+        return self.payload
+
+    def load(self):
+        self._loaded = True
+        self._revision = None
+        self.payload = None
+        self._raw, self._secrets = None, {}
+        try:
+            snapshot = self._repo.read()
+            raw = validate_structure(snapshot.payload)
+            references = set(_references(raw))
+            store = self._store_factory() if references else None
+            secrets = {ref: store.get(ref) for ref in references}
+            if any(not isinstance(value, str) or not value for value in secrets.values()):
+                raise RegionalStructureError()
+            payload = resolve_credential_references(raw, secret_store=store, resolved_secrets=secrets)
+        except RegionalStructureError:
+            raise
+        except Exception:
+            raise RegionalStructureError() from None
+        self._raw, self._secrets = raw, secrets
+        self._revision = snapshot.revision
+        self.payload = payload
+        return payload
+
+    def _prepare(self, value, old, pending, depth=0):
+        if depth > 32:
+            raise RegionalStructureError('dados_invalidos')
+        if is_credential_reference(value):
+            return deepcopy(value)
+        if is_credential_reference(old):
+            ref = old['credential_ref']
+            if value == self._secrets.get(ref):
+                return deepcopy(old)
+            return self._new_reference(value, pending)
+        if isinstance(value, dict):
+            previous = old if isinstance(old, dict) else {}
+            result = {}
+            for key, item in value.items():
+                if (isinstance(key, str) and key.casefold() in SECRET_FIELDS
+                        and item is not None and item != '' and not is_credential_reference(item)):
+                    prior = previous.get(key)
+                    result[key] = (deepcopy(prior) if is_credential_reference(prior)
+                                   and item == self._secrets.get(prior['credential_ref'])
+                                   else self._new_reference(item, pending))
+                else:
+                    result[key] = self._prepare(item, previous.get(key), pending, depth + 1)
+            return result
+        if isinstance(value, list):
+            previous = old if isinstance(old, list) else []
+            return [self._prepare(item, previous[index] if index < len(previous) else None,
+                                  pending, depth + 1) for index, item in enumerate(value)]
+        return value
+
+    @staticmethod
+    def _new_reference(value, pending):
+        if value is None or value == '':
+            return value
+        if not isinstance(value, str) or '\x00' in value or len(value) > 65536:
+            raise RegionalStructureError('dados_invalidos')
+        reference = 'regionals/runtime/secret-' + uuid4().hex
+        pending[reference] = value
+        return {'credential_ref': reference}
+
+    def save(self):
+        if self._revision is None:
+            raise RegionalStructureError('conflito')
+        revision = self._revision
+        self._revision = None
+        try:
+            pending = {}
+            payload = self._prepare(self.payload, self._raw, pending)
+            payload = validate_structure(payload)
+            references = set(_references(payload))
+            store = self._store_factory() if references else None
+            for reference, value in pending.items():
+                store.put(reference, value)
+            secrets = {ref: store.get(ref) for ref in references}
+            if (any(not isinstance(value, str) or not value for value in secrets.values())
+                    or any(secrets[ref] != value for ref, value in pending.items())):
+                raise RegionalStructureError()
+            snapshot = self._repo.save(payload, expected_revision=revision)
+        except RegionalStructureError:
+            raise
+        except Exception:
+            raise RegionalStructureError() from None
+        self._raw, self._secrets = deepcopy(snapshot.payload), secrets
+        self._revision = snapshot.revision
+        self.payload = resolve_credential_references(self._raw, secret_store=store,
+                                                     resolved_secrets=secrets)
+        return self.payload

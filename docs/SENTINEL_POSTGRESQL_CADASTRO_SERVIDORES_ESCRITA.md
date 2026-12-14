@@ -110,3 +110,41 @@ rollback, falha de commit, referencias, preservacao e recusa de dados invalidos.
 Ainda nao houve execucao desta migracao ou deste repositorio no PostgreSQL real.
 O gerenciador, web, consolidado e publicadores continuam no backend atual; faltam
 adaptadores, marcador/trava de ativacao, carga controlada e testes integrados.
+
+## Primeiro adaptador, ainda desativado
+
+`services/regional_structure_storage.py` prepara a selecao explicita do backend.
+Sem configuracoes, o gerenciador continua no caminho legado. Duas configuracoes
+validas seriam exigidas para SQL exclusivo; configuracao parcial, invalida, fora
+de Rigel/producao ou mudada durante a vida do gerenciador bloqueia operacoes,
+sem fallback. Fontes personalizadas nao sao substituidas pelo cadastro SQL global.
+Esta entrega NAO cria essas configuracoes e elas NAO devem ser ativadas ainda.
+
+`GerenciadorRegionais` passa a ter caminho SQL para carregar, recarregar e salvar,
+sem abrir ou regravar a fonte operacional. No SQL, estado e revisao pertencem a
+uma sessao por thread: um monitor nao herda a revisao nova de outro escritor e
+nao pode salvar seu snapshot antigo como se fosse atual. Depois de erro de escrita,
+leituras do estado pendente e novas gravacoes sao bloqueadas ate recarga explicita.
+Falha na recarga nao devolve um cadastro vazio nem dados antigos em memoria.
+No legado, o comportamento de arquivo e publicacoes existentes e preservado.
+
+As referencias sao resolvidas apenas em memoria no cofre existente. Uma senha
+alterada recebe referencia nova aleatoria; o adaptador nunca atualiza o segredo
+anterior, inclusive se outro escritor vencer a transacao SQL. A estrutura e
+validada antes de gravar novas entradas e os valores sao reconferidos no cofre.
+As gravacoes no cofre e SQL nao sao atomicas: conflito ou falha SQL pode deixar
+entradas novas sem uso, mas nao altera as referencias do cadastro confirmado.
+Nao apagar entradas antigas ou orfas automaticamente. Continua necessario
+planejar retencao e recuperacao do cofre antes do corte.
+
+No caminho SQL, salvar nao aciona publicadores que dependem do arquivo legado.
+Eles precisam ser adaptados separadamente. Tambem faltam os leitores diretos do
+web/consolidado, tratamento HTTP dos erros SQL, conferencias de vinculos nas
+tabelas normalizadas e carga/ativacao controladas. O CRUD regional em JSONB nao
+atualiza sozinho essas tabelas nem garante suas FKs e autorizacoes de tela.
+Nenhuma autorizacao AD foi alterada neste adaptador.
+
+Testes sinteticos cobrem modos legado/SQL, threads concorrentes, cofre indisponivel,
+revisao obsoleta, ausencia de fallback e preservacao de referencias existentes.
+Nao houve teste do adaptador no PostgreSQL real, ativacao, parada produtiva ou
+consulta a equipamentos. Nao executar 039 nem retirar estrutura_regionais.json.
