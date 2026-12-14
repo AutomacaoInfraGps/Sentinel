@@ -148,6 +148,17 @@ Para a chamada manual ao Power Automate, o backend usa uma URL assinada cadastra
 python -m services.access_review_v1.configure_automate sas
 ```
 
+Para colagem em janela com campo mascarado e botao Colar:
+
+```powershell
+python -m services.access_review_v1.configure_automate sas --gui
+```
+
+O cadastro valida o formato e confirma a leitura no cofre, sem chamar o fluxo.
+Cancelar nao grava acesso. A URL deve ser colada integralmente, sem aspas,
+espacos ou Markdown; entradas invalidas nao sao corrigidas automaticamente.
+`--gui` nao pode ser combinado com `test-sas`, que executa uma chamada HTTP.
+
 Essa URL permanece no cofre do dono do backend e não deve aparecer em código, argumentos, logs ou no navegador do Sentinel. A conta técnica não precisa lê-la. Copiar arquivos de cofre para outra identidade não transfere a capacidade de descriptografá-los.
 
 ### Configuração do executor AD
