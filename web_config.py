@@ -1716,17 +1716,20 @@ def _mapear_interface_preferida(link_cadastrado):
 
 
 def _carregar_links_cadastrados_fortigate(regiao):
+    from services.regional_structure_storage import source_available, read_structure, RegionalStructureError
     estrutura_path = PROJECT_ROOT / "estrutura_regionais.json"
     regional_por_regiao = {
         "RJ": "REG_RIO_DE_JANEIRO",
     }
 
     regional_codigo = regional_por_regiao.get((regiao or "").strip().upper())
-    if not regional_codigo or not estrutura_path.exists():
+    if not regional_codigo or not source_available(estrutura_path):
         return []
 
     try:
-        data = json.loads(estrutura_path.read_text(encoding="utf-8"))
+        data = read_structure(estrutura_path)
+    except RegionalStructureError:
+        raise
     except Exception:
         return []
 
@@ -1919,12 +1922,15 @@ def _pontuar_identidade_regional(candidato, identidade):
 
 
 def _carregar_indice_regionais_vpn():
+    from services.regional_structure_storage import source_available, read_structure, RegionalStructureError
     estrutura_path = PROJECT_ROOT / "estrutura_regionais.json"
-    if not estrutura_path.exists():
+    if not source_available(estrutura_path):
         return []
 
     try:
-        data = json.loads(estrutura_path.read_text(encoding="utf-8"))
+        data = read_structure(estrutura_path)
+    except RegionalStructureError:
+        raise
     except Exception:
         return []
 

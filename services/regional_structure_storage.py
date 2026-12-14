@@ -47,6 +47,21 @@ def require_canonical_source(path):
         raise RegionalStructureError('dados_invalidos')
 
 
+def source_available(path):
+    if enabled():
+        require_canonical_source(path)
+        return True
+    return Path(path).exists()
+
+
+def read_structure(path):
+    """Metadata/catalog read only; credentials remain references, never resolved here."""
+    if enabled():
+        require_canonical_source(path)
+        return validate_structure(RegionalStructureRepository().read().payload)
+    return json.loads(Path(path).read_text(encoding='utf-8'))
+
+
 def _references(value):
     if is_credential_reference(value):
         yield value['credential_ref']

@@ -1152,8 +1152,9 @@ def _carregar_servidores_do_txt_legado():
 
 
 def _carregar_servidores_da_estrutura():
+    from services.regional_structure_storage import source_available
     estrutura_path = PROJECT_ROOT / "estrutura_regionais.json"
-    if not estrutura_path.exists():
+    if not source_available(estrutura_path):
         return []
 
     from gerenciar_regionais import GerenciadorRegionais
@@ -1198,15 +1199,20 @@ def _carregar_servidores_da_estrutura():
 
 
 def _carregar_servidores_configurados():
+    from services.regional_structure_storage import enabled, source_available, RegionalStructureError
+    if enabled():
+        return _carregar_servidores_da_estrutura()
     estrutura_path = PROJECT_ROOT / "estrutura_regionais.json"
     try:
         servidores_estrutura = _carregar_servidores_da_estrutura()
         if servidores_estrutura:
             print(f"[INFO] {len(servidores_estrutura)} servidores carregados de estrutura_regionais.json")
             return servidores_estrutura
-        if estrutura_path.exists():
+        if source_available(estrutura_path):
             print("[INFO] estrutura_regionais.json encontrado, mas sem servidores ativos válidos")
             return []
+    except RegionalStructureError:
+        raise
     except Exception as e:
         print(f"[AVISO] Erro ao carregar estrutura_regionais.json: {e}")
 
@@ -1225,11 +1231,14 @@ def _carregar_servidores_configurados():
 
 
 def _contar_total_regionais_cadastradas():
+    from services.regional_structure_storage import source_available, read_structure, RegionalStructureError
     estrutura_path = PROJECT_ROOT / "estrutura_regionais.json"
-    if estrutura_path.exists():
+    if source_available(estrutura_path):
         try:
-            data = json.loads(estrutura_path.read_text(encoding="utf-8"))
+            data = read_structure(estrutura_path)
             return len((data.get("regionais") or {}).keys())
+        except RegionalStructureError:
+            raise
         except Exception as e:
             print(f"[AVISO] Erro ao contar regionais em estrutura_regionais.json: {e}")
 
@@ -1376,12 +1385,15 @@ def _gerar_tokens_regional(valor):
 
 
 def _carregar_indice_regionais():
+    from services.regional_structure_storage import source_available, read_structure, RegionalStructureError
     estrutura_path = PROJECT_ROOT / "estrutura_regionais.json"
-    if not estrutura_path.exists():
+    if not source_available(estrutura_path):
         return []
 
     try:
-        data = json.loads(estrutura_path.read_text(encoding="utf-8"))
+        data = read_structure(estrutura_path)
+    except RegionalStructureError:
+        raise
     except Exception:
         return []
 
@@ -1497,15 +1509,18 @@ def _mapear_interface_preferida(link_cadastrado):
 
 
 def _carregar_links_cadastrados_fortigate(regiao):
+    from services.regional_structure_storage import source_available, read_structure, RegionalStructureError
     estrutura_path = PROJECT_ROOT / "estrutura_regionais.json"
     regional_por_regiao = _FORTIGATE_PARA_REGIONAL
 
     regional_codigo = regional_por_regiao.get((regiao or "").strip().upper())
-    if not regional_codigo or not estrutura_path.exists():
+    if not regional_codigo or not source_available(estrutura_path):
         return []
 
     try:
-        data = json.loads(estrutura_path.read_text(encoding="utf-8"))
+        data = read_structure(estrutura_path)
+    except RegionalStructureError:
+        raise
     except Exception as e:
         print(f"[AVISO] Erro ao carregar links cadastrados de {regiao}: {e}")
         return []
@@ -3071,10 +3086,11 @@ try:
     regioes_fortigate = {str(k).strip().upper() for k in (fortigates or {}).keys()}
     # IPs já coletados via FortiGate (para evitar duplicatas)
     ips_fortigate = {_normalizar_link_ip(l.get("ip")) for l in links_data if l.get("ip")}
+    from services.regional_structure_storage import source_available, read_structure, RegionalStructureError
     estrutura_path = PROJECT_ROOT / "estrutura_regionais.json"
-    if estrutura_path.exists():
+    if source_available(estrutura_path):
         try:
-            estrutura_data = json.loads(estrutura_path.read_text(encoding="utf-8"))
+            estrutura_data = read_structure(estrutura_path)
             for codigo_reg, reg_info in (estrutura_data.get("regionais") or {}).items():
                 if not isinstance(reg_info, dict):
                     continue
@@ -3139,6 +3155,8 @@ try:
                         "ultima_verificacao": str(ultima_verif)[:16],
                     })
                     print(f"[LINKS] {regiao_label}: {nome_exibicao} ({ip_link}) — {status_link}")
+        except RegionalStructureError:
+            raise
         except Exception as exc_reg:
             print(f"[AVISO] Erro ao carregar links das regionais cadastradas: {exc_reg}")
 

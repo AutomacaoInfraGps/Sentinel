@@ -148,3 +148,30 @@ Testes sinteticos cobrem modos legado/SQL, threads concorrentes, cofre indisponi
 revisao obsoleta, ausencia de fallback e preservacao de referencias existentes.
 Nao houve teste do adaptador no PostgreSQL real, ativacao, parada produtiva ou
 consulta a equipamentos. Nao executar 039 nem retirar estrutura_regionais.json.
+
+## Leitores diretos do web e consolidado preparados
+
+`read_structure` e `source_available` centralizam a consulta ao cadastro para
+metadados. No SQL exclusivo, exigem o caminho canonico, leem o repositorio e
+nao consultam a existencia/conteudo do JSON. As referencias de credenciais
+permanecem referencias: esta leitura nao abre o cofre. Sem ativacao, preservam
+a leitura original do arquivo, incluindo a distincao entre ausencia e erro.
+
+Foram adaptados os indices regionais e links Fortigate do web e consolidado,
+a contagem de regionais e a leitura de links das demais regionais no dashboard.
+O carregador de servidores continua usando GerenciadorRegionais para resolver
+acessos somente em memoria, mas nao exige mais arquivo existente quando o SQL
+esta selecionado. Um cadastro SQL vazio nao aciona servidores.json ou Conexoes.txt.
+Falha SQL/configuracao e propagada pelos helpers, sem tentar esses cadastros ou
+transformar indisponibilidade em sucesso vazio. Os tratamentos de erro mais
+externos do aplicativo ainda precisam de revisao antes do corte.
+
+Os testes executam as funcoes reais isoladas por AST, sem importar o aplicativo
+ou executar o consolidado. Cobrem fonte JSON retirada, cofre nao consultado para
+metadados, referencia preservada, SQL indisponivel, cadastro vazio e comportamento
+legado. O mapeamento estatico acompanha os novos caminhos esperados no codigo.
+
+Esta fase nao adapta os publicadores SQL de outros dominios nem sincroniza as
+tabelas normalizadas. Permanecem pendentes estes consumidores, o tratamento HTTP,
+a carga/ativacao e conferencias transacionais no PostgreSQL real. Atualizar o
+codigo nao habilita SQL automaticamente. Nao aplicar 039 nem criar as flags ainda.

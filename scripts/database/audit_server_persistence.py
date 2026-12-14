@@ -38,11 +38,15 @@ CONTRACTS = {
         '_persistir_links_internet_exibicao': ('gerenciador_regionais.salvar_regionais',),
         '_persistir_links_internet_exibicao_lote': ('gerenciador_regionais.salvar_regionais',),
         '_atualizar_link_internet_exibicao': ('gerenciador_regionais.salvar_regionais',),
+        '_carregar_links_cadastrados_fortigate': ('source_available', 'read_structure'),
+        '_carregar_indice_regionais_vpn': ('source_available', 'read_structure'),
     },
     'executar_tudo.py': {
         '_carregar_servidores_da_estrutura': ('GerenciadorRegionais',),
-        '_carregar_indice_regionais': ('estrutura_path.read_text', 'json.loads'),
-        '_carregar_links_cadastrados_fortigate': ('estrutura_path.read_text', 'json.loads'),
+        '_carregar_indice_regionais': ('source_available', 'read_structure'),
+        '_carregar_links_cadastrados_fortigate': ('source_available', 'read_structure'),
+        '_carregar_servidores_configurados': ('enabled', '_carregar_servidores_da_estrutura'),
+        '_contar_total_regionais_cadastradas': ('source_available', 'read_structure'),
     },
 }
 WRITE_CALLS = frozenset({'self.salvar_regionais', 'self._salvar_servidores',
