@@ -551,3 +551,52 @@ Flask, falhas SQL, ausencia de arquivos, cadastro vazio e troca de backend.
 Fixtures legadas de auditoria/dashboard isolam a selecao do backend; a fixture
 SD-WAN isola decoradores e o catalogo de exibicao. Nao rodar suites unitarias no
 Rigel. Esta alteracao nao executa DDL/carga, nao ativa flags nem retira arquivos.
+
+## Corte regional em producao
+
+`scripts/database/activate_regional_structure.ps1 -SomentePlano` apenas descreve
+o procedimento, sem dependencias produtivas. Sem esse parametro, o script faz
+o corte REAL e exige janela de indisponibilidade, ensaio isolado aprovado e
+todos os outros escritores regionais pausados pelo operador. Isso inclui
+consolidado, CLI, coletores e tarefas externas; o script controla somente a
+tarefa/monitor web conhecidos, nao descobre todos os escritores possiveis.
+
+Executar PowerShell elevado na MESMA conta Windows da tarefa web. As senhas
+pedidas pelos utilitarios sao de sentinel_admin, nao a chave de VMs. O script
+confere maquina/perfil/conta, recusa flags existentes e autoridade 039 existente,
+e pede ATIVAR SQL antes de qualquer alteracao. Nao e ferramenta de retomada de
+corte parcial: falha exige conferencia por etapa, nao nova execucao automatica.
+
+O backup novo fica em pasta restrita (conta atual, SYSTEM, Administradores).
+Seu catalogo e conferido; este dump novo nao e restaurado pelo script de corte.
+A restauracao e carga revertida ja precisam ter sido aprovadas no ensaio.
+DDL 039 ocorre antes da parada web. Em seguida, a tarefa e desabilitada para
+impedir inicio automatico durante um resultado de commit incerto, e web/monitor
+sao parados pelo gerenciador existente. O importador confere a parada de forma
+independente antes de gravar. Nao reiniciar a maquina nem iniciar outros
+escritores durante o corte.
+
+A origem final e congelada apos solicitar a parada. O digest e os bytes sao
+conferidos, a carga e unica e agregado/projecoes sao confirmados em SQL antes de
+criar flags absolutas com CreateNew (sem sobrescrever configuracoes). Uma
+sondagem independente confirma enabled() SQL; guard e config parciais falham
+fechado. O JSON e retirado do caminho operacional para a pasta restrita, com
+conferencia dos bytes. O arquivo congelado e mantido como copia de seguranca,
+nao como fallback da aplicacao. Backup, JSON e SQL nao sao uma captura atomica;
+pausar escritores continua sendo requisito real, nao apenas texto da interface.
+
+Somente depois da selecao SQL a tarefa e reabilitada e o web iniciado. O script
+aguarda HTTP 200 em /healthz e faz conferencia SQL final. Isso comprova vivacidade
+web e consistencia lida, nao CRUD autenticado, coleta remota ou todos os dominios
+do Sentinel migrados. Outros escritores devem voltar somente com codigo atual
+e depois da conferencia funcional do cadastro regional.
+
+Se falhar antes de tentar carga, pode solicitar reinicio legado, pois a
+autoridade nao foi carregada. Depois de uma tentativa de carga, nao reinicia
+legado nem remove flags automaticamente: commit incerto mantem a tarefa
+desabilitada, e falhas posteriores preservam SQL selecionado. Enviar somente
+etapa/retorno sanitizado. Nao repetir carga, reabilitar tarefas ou restaurar o
+JSON sem conferir o estado. Os testes do orquestrador cobrem sintaxe/plano e
+contratos de seguranca; nao executam corte real nem simulam todos os defeitos
+possiveis de Windows/PostgreSQL. A carga subjacente e coberta pelos testes e
+pelo ensaio SQL real anterior, nao por executar ativacao no desenvolvimento.
