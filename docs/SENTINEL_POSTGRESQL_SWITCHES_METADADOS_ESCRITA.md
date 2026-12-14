@@ -192,3 +192,28 @@ divergencia com a copia; nesse caso, conferir o backend ativo, nao recarregar.
 protecao de contexto, plano sem efeitos e fluxos de retomada com fronteiras
 simuladas (SQL, servico, tarefa e HTTP). Usa apenas arquivos temporarios para
 testar flags e retirada. Nao executa ativacao real, PostgreSQL ou cofre.
+
+## Auditoria Apos Ativacao
+
+`scripts/database/audit_switch_metadata.py` sem argumentos confere apenas a
+configuracao. `--check-database` exige o backend SQL exclusivo e le a autoridade
+em transacao somente leitura. Nao importa o aplicativo web, nao abre o JSON
+retirado e nao faz gravacoes, coletas ou consultas ao inventario/cofre de switches.
+A conexao real usa a credencial PostgreSQL existente, como os demais auditores.
+
+A saida mostra revisao, registros e COREs declarados, sem identidades, modelos,
+locais ou hashes de conteudo. Autoridade ausente ou falha de consulta nao e
+confundida com cadastro inicializado vazio. `postgresql_acesso_tentado` indica
+a tentativa; em falha, `postgresql_acessado: null` nao afirma se houve conexao.
+Sem `--check-database`, `estado_sql_confirmado: null` nao comprova prontidao SQL.
+
+`scripts/database/audit_readers.py --check-switch-metadata` inclui essa consulta
+em `persistencias_primarias.metadados_switches`, separada dos 17 leitores de
+telemetria. O comando retorna sucesso somente quando os leitores estao prontos
+e o estado SQL dos metadados foi confirmado. O modo padrao continua sem SQL.
+Nao e criado worker nem novo arquivo de telemetria para os metadados.
+
+Revisao maior depois de uma edicao e evidencia de nova gravacao do documento,
+nao atribuicao de campo, autor ou prova de interacao HTTP. O teste pelo navegador
+continua sendo uma evidencia separada. A consulta nao aprova vinculos com o
+inventario nem afirma que toda a persistencia do Sentinel ja foi migrada.

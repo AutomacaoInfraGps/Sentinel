@@ -1,4 +1,4 @@
-"""Consolidate local reader telemetry; no SQL, collectors, HTTP requests or file writes."""
+"""Local reader telemetry; optional explicit SQL audit, never collectors or writes."""
 
 import argparse
 from datetime import datetime, timezone
@@ -156,11 +156,11 @@ def summarize_primary_status(status, *, now, max_age):
             'prontidao_nao_comprova_interacao_no_navegador': True}
 
 
-def audit_readers(now=None):
+def audit_readers(now=None, *, check_switch_metadata=False):
     started_at = now or datetime.now(timezone.utc)
     domains = {name: inspect_reader(name, module, now) for name, module in READERS.items()}
     pending = [name for name, item in domains.items() if not item['prontidao_confirmada']]
-    return {'modo': 'auditoria_consolidada_telemetria_leitores_somente_leitura',
+    result = {'modo': 'auditoria_consolidada_telemetria_leitores_somente_leitura',
             'auditado_em_utc': started_at.isoformat(), 'leitores_verificados': len(domains),
             'leitores_prontos': len(domains) - len(pending),
             'todos_leitores_prontos': not pending, 'dominios_a_verificar': pending,
@@ -172,17 +172,29 @@ def audit_readers(now=None):
             'fallback_observado_nao_e_classificado_como_falha': True,
             'ausencia_de_uso_nao_e_falha': True, 'captura_dos_status_nao_atomica': True,
             'migracao_integral_do_sentinel_nao_afirmada': True}
+    if check_switch_metadata:
+        from scripts.database.audit_switch_metadata import inspect_metadata
+        primary = inspect_metadata(check_database=True)
+        result.update(modo='auditoria_consolidada_telemetria_e_sql_somente_leitura',
+                      persistencias_primarias={'metadados_switches': primary},
+                      postgresql_acessado=primary['postgresql_acessado'],
+                      postgresql_acesso_tentado=primary['postgresql_acesso_tentado'],
+                      todos_dominios_conferidos=not pending and primary['estado_sql_confirmado'] is True)
+    return result
 
 
 def main(argv=None):
-    argparse.ArgumentParser(description=__doc__).parse_args(argv)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--check-switch-metadata', action='store_true',
+                        help='Consulta SQL dos metadados primarios; demais leitores usam telemetria local.')
+    args = parser.parse_args(argv)
     if (os.environ.get('COMPUTERNAME', '').upper() != 'RIGEL'
             or os.environ.get('SENTINEL_RUNTIME_MODE', 'production').strip().lower() != 'production'):
         print(json.dumps({'erro': 'Execute somente no Rigel fora do perfil HML.'}))
         return 1
-    report = audit_readers()
+    report = audit_readers(check_switch_metadata=True) if args.check_switch_metadata else audit_readers()
     print(json.dumps(report, indent=2, ensure_ascii=True, allow_nan=False))
-    return 0 if report['todos_leitores_prontos'] else 1
+    return 0 if report.get('todos_dominios_conferidos', report['todos_leitores_prontos']) else 1
 
 
 if __name__ == '__main__':

@@ -66,3 +66,23 @@ Sem argumentos, consulta apenas configuracao e status. `--check-database`
 valida o SQL atual sem criar eventos, acessar JSON legado ou alterar contadores
 de acoes. As saidas e o arquivo de status nao incluem usuarios, IDs, mensagens
 ou conteudo de estados; somente indicadores, contagens e horarios agregados.
+
+## Consulta Explicita dos Metadados de Switches
+
+O modo padrao permanece local e sem SQL. Opcionalmente, executar
+`audit_readers.py --check-switch-metadata` consulta a autoridade SQL de metadados
+e inclui `persistencias_primarias.metadados_switches` na saida. Nao cria um
+decimo oitavo leitor/worker: a contagem de leitores de telemetria continua 17.
+
+Somente essa persistencia e consultada diretamente; os demais dominios continuam
+conferidos por telemetria, sem revalidacao integral no SQL. A saida identifica
+`postgresql_acesso_tentado` e `postgresql_acessado`; este ultimo pode ser null
+quando nao foi possivel confirmar o acesso. O modo informado muda para
+`auditoria_consolidada_telemetria_e_sql_somente_leitura`.
+
+`todos_leitores_prontos` mantem seu significado anterior.
+`todos_dominios_conferidos` exige tambem `estado_sql_confirmado: true` nos
+metadados; e esse resultado que define o codigo de saida quando a opcao e usada.
+Uma revisao SQL nao identifica automaticamente campo ou autor da edicao.
+Nao ha leitura do JSON de metadados, escrita, coleta ou consulta a equipamentos.
+Nao afirmar migracao integral do Sentinel ou CRUD pelo navegador com essa saida.
