@@ -69,3 +69,44 @@ um novo fallback operacional JSON.
 Nenhum comando de producao, parada, DDL ou alteracao de backend faz parte deste
 levantamento. O corte futuro depende de testes sinteticos, revisao de permissao,
 backup e um roteiro especifico aprovado para o cadastro em uso.
+
+## Repositorio preparado em 14/12/2026
+
+`services/regional_structure_repository.py` prepara leitura, inicializacao unica
+e substituicao transacional da estrutura compartilhada, sem integracao com os
+consumidores nesta entrega. Nao importa gerenciadores, nao abre JSON operacional,
+nao resolve referencias no cofre, nao cria chave e nao chama equipamentos.
+
+O agregado privado em JSONB preserva campos desconhecidos, listas, codigos, IDs,
+referencias e datas declaradas, sem inferir vinculos ou converter horarios. Isso
+nao e um novo arquivo JSON nem substitui as tabelas normalizadas existentes.
+E a fronteira de compatibilidade da estrutura que hoje e salva inteira: separar
+partes antes de adaptar seus escritores poderia apagar links ou outros campos.
+Observacoes presentes sao preservadas como declaracoes, nao medicoes comprovadas.
+O cadastro legado separado de servidores.json nao e incorporado automaticamente.
+
+Toda substituicao exige a revisao lida. Um UPDATE condicional incrementa a
+revisao e recusa estado obsoleto, sem replay, merge automatico ou sobrescrita.
+Um conflito futuro precisara ser tratado pelo consumidor, nao ocultado como
+sucesso. Inicializacao duplicada e recusada, sem UPSERT. Ausencia do registro
+na leitura e erro explicito; um agregado validamente inicializado vazio e distinto.
+O retorno so ocorre depois de sair do contexto transacional que confirma commit.
+Falha de commit pode exigir conferencia posterior: nao autoriza repetir a escrita.
+
+Campos de segredo conhecidos (senha, password, tokens e community, entre outros)
+preenchidos exigem referencias validas, nunca valores em claro. Outros campos,
+como usuario e enderecos, permanecem privados no SQL. A validacao nao e um
+classificador universal de segredos em campos desconhecidos: o inventario real
+precisa ser conferido antes da carga. Este repositorio nao altera o cofre nem
+coordena suas escritas com a transacao SQL; isso depende dos futuros adaptadores.
+
+039 apenas prepara uma tabela privada, sem DELETE para o collector e sem grants
+para reader/api/PUBLIC. Nao altera regionais, servidores, links ou suas FKs atuais.
+Nao executar 039 no Rigel ainda. SQL direto por uma conta autorizada nao passa
+pela validacao Python; a conta tecnica continua restrita ao aplicativo.
+
+Os testes usam dados sinteticos e modelo transacional: cobrem concorrencia,
+rollback, falha de commit, referencias, preservacao e recusa de dados invalidos.
+Ainda nao houve execucao desta migracao ou deste repositorio no PostgreSQL real.
+O gerenciador, web, consolidado e publicadores continuam no backend atual; faltam
+adaptadores, marcador/trava de ativacao, carga controlada e testes integrados.
