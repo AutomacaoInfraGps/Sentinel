@@ -123,6 +123,30 @@ simulacao, entradas invalidas, contexto, digest, parada web, carga unica,
 conferencia, mudanca da fonte e fechamento/rollback do ensaio. Sao testes
 sinteticos, nao uma afirmacao de ensaio real no PostgreSQL.
 
-Proximo passo operacional, apos publicar os arquivos: executar somente a
-simulacao no Rigel e revisar suas contagens. Nenhuma carga, chave ou migracao
-automatica ocorre na inicializacao do gerenciador.
+## Ensaio Isolado
+
+Apos simular a fonte no Rigel e revisar o digest, executar
+`scripts/database/rehearse_switch_metadata.ps1 -ExpectedDigest DIGEST_REVISADO`.
+`-SomentePlano` apresenta as etapas sem executar preparacao ou exigir o Rigel.
+
+O script confere instancia, papel administrativo e conta Windows da tarefa web.
+Recusa continuar se a tabela de metadados ja existir no banco de producao.
+Cria uma pasta com ACL restrita antes de copiar a fonte. O digest da copia
+precisa ser exatamente o revisado; divergencia interrompe antes do backup e
+da criacao do banco isolado, sem aceitar automaticamente uma nova captura.
+
+O backup atual e restaurado em um banco novo e restrito, preservando
+proprietarios e permissoes. A SQL 040 e executada somente nesse banco isolado.
+A carga usa o coletor e rollback obrigatorio. Uma conferencia SQL independente
+como administrador confirma que a autoridade isolada continua vazia.
+
+Banco isolado, dump e copia restrita permanecem para conferencia. Nao ha
+exclusao automatica, parada de web ou escritores, ativacao de backend ou DDL
+no banco de producao. A fonte congelada nao comprova equivalencia com edicoes
+realizadas depois da captura; a carga definitiva exigira nova conferencia.
+
+`tests/unit/switch_metadata_rehearsal_script_test.py` verifica sintaxe PowerShell,
+plano sem efeitos, bloqueio fora do Rigel e contratos de destino, digest, ACL,
+restauracao e rollback. Nao comprova execucao real do ensaio no servidor.
+
+Nenhuma carga, chave ou migracao automatica ocorre na inicializacao do gerenciador.
