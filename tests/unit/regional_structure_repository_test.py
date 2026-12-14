@@ -11,12 +11,13 @@ from services import regional_structure_repository as repository
 
 def sample():
     return {'regionais': {'REG_TESTE': {'nome': 'Synthetic', 'uf': 'XX',
-        'servidores': [{'id': 's1', 'ip': '192.0.2.1', 'usuario': 'synthetic',
+        'servidores': [{'id': 's1', 'nome': 'Synthetic server', 'ip': '192.0.2.1', 'usuario': 'synthetic',
                         'senha': {'credential_ref': 'regionals/test/servers/s1/senha'},
                         'ultima_verificacao': '2026-12-14T10:00:00'}],
         'links': [{'id': 'l1', 'nome': 'Synthetic link'}],
         'links_internet_auto': [], 'campo_preservado': {'itens': [3, 1, 2]}}},
-        'configuracao': {'credential_storage': 'vault-v1'}, 'campo_raiz': [True, None]}
+        'configuracao': {'credential_storage': 'vault-v1',
+                         'ultima_atualizacao': '2026-12-14T10:01:00'}, 'campo_raiz': [True, None]}
 
 
 class DatabaseFailure(RuntimeError):
@@ -95,6 +96,9 @@ class RegionalStructureRepositoryTest(unittest.TestCase):
         self.identity = patch('services.operational_postgres._identity')
         self.identity.start()
         self.addCleanup(self.identity.stop)
+        self.projection = patch.object(repository, '_synchronize_servers')
+        self.projection_mock = self.projection.start()
+        self.addCleanup(self.projection.stop)
         self.db = Model()
         self.repo = repository.RegionalStructureRepository(connection_factory=self.db.connection)
 
@@ -123,7 +127,7 @@ class RegionalStructureRepositoryTest(unittest.TestCase):
     def test_reinitialization_never_overwrites(self):
         self.repo.initialize(sample())
         with self.assertRaises(repository.RegionalStructureError) as error:
-            self.repo.initialize({'regionais': {}})
+            self.repo.initialize({'regionais': {}, 'configuracao': sample()['configuracao']})
         self.assertEqual(error.exception.code, 'conflito')
         self.assertEqual(self.repo.read().payload, sample())
 
@@ -152,7 +156,7 @@ class RegionalStructureRepositoryTest(unittest.TestCase):
         self.repo.initialize(sample())
         self.db.commit_failure = True
         with self.assertRaises(repository.RegionalStructureError) as error:
-            self.repo.save({'regionais': {}}, expected_revision=1)
+            self.repo.save({'regionais': {}, 'configuracao': sample()['configuracao']}, expected_revision=1)
         self.assertEqual(error.exception.code, 'indisponivel')
         self.assertNotIn('PRIVATE', str(error.exception))
         self.assertEqual(self.db.row[1], 1)
@@ -206,8 +210,9 @@ class RegionalStructureRepositoryTest(unittest.TestCase):
         self.assertEqual(self.db.calls, [True])
 
     def test_empty_catalog_is_explicit_not_a_read_failure(self):
-        self.repo.initialize({'regionais': {}})
-        self.assertEqual(self.repo.read().payload, {'regionais': {}})
+        payload = {'regionais': {}, 'configuracao': sample()['configuracao']}
+        self.repo.initialize(payload)
+        self.assertEqual(self.repo.read().payload, payload)
 
     def test_deep_or_large_payload_is_rejected(self):
         payload = {'regionais': {}, 'x': 'a' * 8_000_001}

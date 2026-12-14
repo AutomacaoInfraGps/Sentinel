@@ -240,3 +240,38 @@ Continuam pendentes os leitores/auditorias que conferem diretamente arquivos,
 demais consumidores fora desses pollers, projecoes normalizadas e sua transacao
 com a autoridade regional, carga e ativacao controladas. Nao executar 039 nem
 retirar a fonte operacional. Nenhum banco ou arquivo produtivo foi alterado.
+
+## Gravacao regional e projecao de servidores na mesma transacao
+
+O repositorio regional prepara e valida a projecao cadastral antes de abrir a
+conexao. Inicializacao e atualizacao por revisao gravam o agregado privado,
+as regionais, os servidores e o marcador de sincronizacao na mesma transacao,
+com um unico cursor. A resposta somente e devolvida apos sair do contexto de
+commit. Erro de projecao, contagens, monitoramento ou commit nao confirma sucesso.
+Conflito de revisao e recusado antes de executar a projecao normalizada.
+
+A rotina existente do publicador de servidores foi separada em um wrapper de
+transacao e um escritor que reutiliza o cursor do chamador. O modo legado
+mantem as regras anteriores, incluindo ignorar publicacoes antigas. No agregado
+SQL, ignorar uma publicacao antiga e motivo de rollback, nao sucesso parcial.
+Mesmo com marcador de digest igual, o agregado exige regravar e conferir a
+projecao; o marcador sozinho nao dispensa as verificacoes. Publicacoes distintas
+no mesmo horario continuam recusadas. Nao se inventa um horario para aceita-las.
+
+As regras existentes preservam observacoes SQL mais recentes, marcam ausencias
+sem DELETE/TRUNCATE e nao apagam linhas referenciadas por outros dominios.
+Campos desconhecidos, ordem de listas e referencias do cofre permanecem no
+agregado; a projecao normalizada recebe somente os campos cadastrais previstos.
+Cadastro sem nenhuma regional e aceito explicitamente por este caminho, com
+publicacao declarada valida. O publicador legado continua recusando essa entrada.
+
+Os testes usam um modelo transacional com os escritores reais, cobrindo falha
+de insercao, leitura de retorno, commit, revisao obsoleta e publicacao antiga,
+alem das regressoes do publicador legado. Nao substituem um teste PostgreSQL
+real de locks, privilegios, preservacao de observacoes e chaves estrangeiras.
+
+Esta mudanca NAO habilita o backend regional. Antes do corte ainda e necessario
+impedir escritores legados/filas antigas de republicar o JSON, adaptar os
+leitores de conferencia restantes e concluir carga, ativacao e testes SQL reais.
+Links e demais dominios nao ganham uma projecao transacional por esta mudanca.
+Nao aplicar 039 nem criar flags ou retirar o JSON operacional nesta etapa.

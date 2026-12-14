@@ -38,7 +38,7 @@ class ServerSnapshot:
                 "servidores_sem_data_de_observacao": sum(row[10] is None for row in self.servers)}
 
 
-def prepare_server_snapshot(payload):
+def prepare_server_snapshot(payload, *, allow_empty_regionals=False):
     if not isinstance(payload, dict) or not isinstance(payload.get("regionais"), dict):
         raise SnapshotError("Cadastro regional invalido.")
     config = payload.get("configuracao")
@@ -56,14 +56,18 @@ def prepare_server_snapshot(payload):
                 raise SnapshotError("Servidor invalido.")
             servers.append({key: record.get(key) for key in SERVER_FIELDS})
         safe["regionais"][code] = {"nome": entry.get("nome"), "servidores": servers}
-    catalog = build_catalog(json.dumps(safe, ensure_ascii=True).encode(), SOURCE_TIMEZONE,
-                            allow_empty_servers=True, include_monitoring_type=True)
-    rows = tuple(sorted(catalog.servers, key=lambda row: row[:2]))
-    legacy = json.dumps((published, catalog.regionals, tuple(row[:12] for row in rows)),
+    if allow_empty_regionals and not safe['regionais']:
+        regionals, rows = (), ()
+    else:
+        catalog = build_catalog(json.dumps(safe, ensure_ascii=True).encode(), SOURCE_TIMEZONE,
+                                allow_empty_servers=True, include_monitoring_type=True)
+        regionals = catalog.regionals
+        rows = tuple(sorted(catalog.servers, key=lambda row: row[:2]))
+    legacy = json.dumps((published, regionals, tuple(row[:12] for row in rows)),
                        default=lambda value: value.isoformat(), ensure_ascii=True, separators=(",", ":"))
-    canonical = json.dumps((2, published, catalog.regionals, rows),
+    canonical = json.dumps((2, published, regionals, rows),
                            default=lambda value: value.isoformat(), ensure_ascii=True, separators=(",", ":"))
-    return ServerSnapshot(published, hashlib.sha256(canonical.encode()).hexdigest(), catalog.regionals, rows,
+    return ServerSnapshot(published, hashlib.sha256(canonical.encode()).hexdigest(), regionals, rows,
                           hashlib.sha256(legacy.encode()).hexdigest())
 
 
@@ -104,24 +108,30 @@ def write_server_snapshot(connection, snapshot):
         cursor.execute("SET LOCAL lock_timeout = '1s'")
         cursor.execute("SET LOCAL statement_timeout = '10s'")
         _identity(cursor)
-        cursor.execute("""LOCK TABLE operacional.regionais, operacional.servidores,
-            operacional.sincronizacoes_servidores IN SHARE ROW EXCLUSIVE MODE""")
-        cursor.execute(MARKER_SQL)
-        current = cursor.fetchone()
-        if current and current[1] == snapshot.digest:
-            return "sem_alteracoes"
-        if current and snapshot.published_at < current[0]:
-            return "publicacao_antiga_ignorada"
-        if current and snapshot.published_at == current[0] and current[1] != snapshot.legacy_digest:
-            raise SnapshotError("Publicacoes distintas com mesmo horario. Revise a origem.")
-        cursor.execute("UPDATE operacional.regionais SET presente_no_cadastro=false WHERE presente_no_cadastro")
-        cursor.execute("UPDATE operacional.servidores SET presente_no_snapshot=false WHERE presente_no_snapshot")
-        for code, name in snapshot.regionals:
-            cursor.execute("""INSERT INTO operacional.regionais(codigo,nome,presente_no_cadastro)
+        return write_server_snapshot_in_transaction(cursor, snapshot)
+
+
+def write_server_snapshot_in_transaction(cursor, snapshot, *, require_write=False):
+    """Reuse the caller's transaction and cursor; never begin, commit or roll back."""
+    cursor.execute("""LOCK TABLE operacional.regionais, operacional.servidores,
+        operacional.sincronizacoes_servidores IN SHARE ROW EXCLUSIVE MODE""")
+    cursor.execute(MARKER_SQL)
+    current = cursor.fetchone()
+    if current and current[1] == snapshot.digest and not require_write:
+        return "sem_alteracoes"
+    if current and snapshot.published_at < current[0]:
+        return "publicacao_antiga_ignorada"
+    if (current and snapshot.published_at == current[0]
+            and current[1] not in (snapshot.legacy_digest, snapshot.digest)):
+        raise SnapshotError("Publicacoes distintas com mesmo horario. Revise a origem.")
+    cursor.execute("UPDATE operacional.regionais SET presente_no_cadastro=false WHERE presente_no_cadastro")
+    cursor.execute("UPDATE operacional.servidores SET presente_no_snapshot=false WHERE presente_no_snapshot")
+    for code, name in snapshot.regionals:
+        cursor.execute("""INSERT INTO operacional.regionais(codigo,nome,presente_no_cadastro)
                 VALUES (%s,%s,true) ON CONFLICT(codigo) DO UPDATE SET
                 nome=COALESCE(EXCLUDED.nome,operacional.regionais.nome), presente_no_cadastro=true""", (code, name))
-        for row in snapshot.servers:
-            cursor.execute("""INSERT INTO operacional.servidores AS s
+    for row in snapshot.servers:
+        cursor.execute("""INSERT INTO operacional.servidores AS s
                 (codigo_regional,id_origem,nome,tipo,ip,modelo,funcao,sistema_operacional,
                  status,ativo,ultima_verificacao,tempo_resposta,tipo_monitoramento,arquivo_origem_sha256,
                  presente_no_snapshot,atualizado_no_banco_em)
@@ -141,13 +151,13 @@ def write_server_snapshot(connection, snapshot):
                  ultima_verificacao=CASE WHEN s.ultima_verificacao IS NULL OR
                      EXCLUDED.ultima_verificacao >= s.ultima_verificacao
                      THEN EXCLUDED.ultima_verificacao ELSE s.ultima_verificacao END""", row)
-        cursor.execute(COUNTS_SQL)
-        if cursor.fetchone() != (len(snapshot.regionals), len(snapshot.servers)):
-            raise SnapshotError("Contagens divergentes. Publicacao cancelada.")
-        cursor.execute(MONITORING_SQL)
-        if tuple(cursor.fetchall()) != tuple((row[0], row[1], row[12]) for row in snapshot.servers):
-            raise SnapshotError('Tipo de monitoramento divergente. Publicacao cancelada.')
-        cursor.execute("""INSERT INTO operacional.sincronizacoes_servidores
+    cursor.execute(COUNTS_SQL)
+    if cursor.fetchone() != (len(snapshot.regionals), len(snapshot.servers)):
+        raise SnapshotError("Contagens divergentes. Publicacao cancelada.")
+    cursor.execute(MONITORING_SQL)
+    if tuple(cursor.fetchall()) != tuple((row[0], row[1], row[12]) for row in snapshot.servers):
+        raise SnapshotError('Tipo de monitoramento divergente. Publicacao cancelada.')
+    cursor.execute("""INSERT INTO operacional.sincronizacoes_servidores
             (fonte,cadastro_publicado_em,conteudo_sha256) VALUES ('estrutura_regionais',%s,%s)
             ON CONFLICT(fonte) DO UPDATE SET cadastro_publicado_em=EXCLUDED.cadastro_publicado_em,
             conteudo_sha256=EXCLUDED.conteudo_sha256,sincronizado_em=CURRENT_TIMESTAMP""",

@@ -115,6 +115,23 @@ def _default_connection(*, read_only=False):
     return connect_collector(read_only=read_only)
 
 
+def _server_projection(payload):
+    from scripts.database.import_firewall_cache import ImportErrorSafe
+    from services.operational_postgres import SnapshotError
+    from services.operational_server_postgres import prepare_server_snapshot
+    try:
+        return prepare_server_snapshot(payload, allow_empty_regionals=True)
+    except (SnapshotError, ImportErrorSafe, ValueError, TypeError):
+        raise RegionalStructureError('dados_invalidos') from None
+
+
+def _synchronize_servers(cursor, snapshot):
+    from services.operational_server_postgres import write_server_snapshot_in_transaction
+    if write_server_snapshot_in_transaction(cursor, snapshot, require_write=True) != 'sincronizado':
+        # A skipped shadow publication cannot confirm an authoritative aggregate write.
+        raise RegionalStructureError('conflito')
+
+
 class RegionalStructureRepository:
     def __init__(self, *, connection_factory=None):
         self._connection_factory = connection_factory or _default_connection
@@ -145,6 +162,7 @@ class RegionalStructureRepository:
 
     def initialize(self, payload):
         payload = validate_structure(payload)
+        projection = _server_projection(payload)
         with self._cursor(write=True) as cursor:
             cursor.execute('INSERT INTO operacional.estrutura_regional_runtime (id,version,estrutura) '
                            'VALUES (1,1,%s::jsonb) RETURNING version,revisao,estrutura',
@@ -152,6 +170,7 @@ class RegionalStructureRepository:
             result = _decode(cursor.fetchone())
             if result.revision != 1 or result.payload != payload:
                 raise RegionalStructureError('conflito')
+            _synchronize_servers(cursor, projection)
         return result
 
     def save(self, payload, *, expected_revision):
@@ -159,6 +178,7 @@ class RegionalStructureRepository:
         if expected_revision == MAX_REVISION:
             raise RegionalStructureError('dados_invalidos')
         payload = validate_structure(payload)
+        projection = _server_projection(payload)
         with self._cursor(write=True) as cursor:
             # One conditional update serializes writers and rejects stale aggregate snapshots.
             cursor.execute('UPDATE operacional.estrutura_regional_runtime '
@@ -172,4 +192,5 @@ class RegionalStructureRepository:
             result = _decode(row)
             if result.revision != expected_revision + 1 or result.payload != payload:
                 raise RegionalStructureError('conflito')
+            _synchronize_servers(cursor, projection)
         return result
