@@ -1,6 +1,7 @@
 """Opt-in regional authority and per-writer state. No automatic migration or fallback."""
 
 from copy import deepcopy
+from dataclasses import dataclass
 import json
 import os
 from pathlib import Path
@@ -79,6 +80,49 @@ def http_error(error):
     status = {'conflito': 409, 'dados_invalidos': 400}.get(error.code, 503)
     return jsonify({'success': False, 'code': error.code,
                     'message': 'Operacao regional SQL nao confirmada. Confira o estado antes de repetir.'}), status
+
+
+@dataclass(frozen=True, repr=False)
+class RegionalSourceCapture:
+    content: bytes
+    backend: str
+    revision: int | None
+
+    def provenance(self):
+        if self.backend != 'postgresql':
+            return {}
+        return {'origem_catalogo_regional': 'postgresql',
+                'base_hash_catalogo_regional': 'projecao_sql_versionada',
+                'revisao_catalogo_regional': self.revision}
+
+
+def _capture_regional_source(path, sql):
+    if not sql:
+        return RegionalSourceCapture(Path(path).read_bytes(), 'json', None)
+    require_canonical_source(path)
+    snapshot = RegionalStructureRepository().read()
+    payload = validate_structure(snapshot.payload)
+    # These consumers need identities/metadata, never servers, links or secret references.
+    fields = ('nome', 'descricao', 'estado', 'uf')
+    projection = {'origem_cadastro': {'backend': 'postgresql', 'revisao': snapshot.revision},
+                  'regionais': {code: {key: entry[key] for key in fields if key in entry}
+                                for code, entry in payload['regionais'].items()},
+                  'configuracao': {key: value for key, value in payload.get('configuracao', {}).items()
+                                   if key == 'ultima_atualizacao'}}
+    raw = json.dumps(projection, sort_keys=True, ensure_ascii=True, allow_nan=False,
+                     separators=(',', ':')).encode('utf-8')
+    return RegionalSourceCapture(raw, 'postgresql', snapshot.revision)
+
+
+def capture_regional_source(path):
+    return _capture_regional_source(path, enabled())
+
+
+def regional_source_unchanged(path, capture):
+    sql = enabled()
+    if sql != (capture.backend == 'postgresql'):
+        raise RegionalStructureError('conflito')
+    return _capture_regional_source(path, sql) == capture
 
 
 def _references(value):

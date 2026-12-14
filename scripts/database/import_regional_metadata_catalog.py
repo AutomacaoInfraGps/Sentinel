@@ -98,9 +98,15 @@ class RegionalMetadataCatalog:
     digest: str
     source: tuple
     rows: tuple
+    source_backend: str = 'json'
+    source_revision: int | None = None
 
     def summary(self):
-        return {'version': 1, 'fonte': SOURCE, 'digest_carga': self.digest,
+        provenance = ({'origem_catalogo_regional': 'postgresql',
+                       'base_hash_catalogo_regional': 'projecao_sql_versionada',
+                       'revisao_catalogo_regional': self.source_revision}
+                      if self.source_backend == 'postgresql' else {})
+        return {**provenance, 'version': 1, 'fonte': SOURCE, 'digest_carga': self.digest,
                 'capturado_em': self.source[2].isoformat(), 'publicacao_cadastro': _time_kind(self.source[3]),
                 'sha256_arquivo_origem': self.source[4], 'sha256_metadados': self.source[5],
                 'regionais': len(self.rows), 'com_descricao': len(self.rows), 'com_estado_uf_concordantes': len(self.rows),

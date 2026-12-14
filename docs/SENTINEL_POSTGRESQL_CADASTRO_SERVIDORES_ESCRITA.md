@@ -207,3 +207,36 @@ leitores de conferencia que comparam com arquivos. A projecao normalizada de
 servidores/regionais, os vinculos entre tabelas, a consistencia no corte e os
 demais endpoints de coleta/sincronizacao tambem precisam de tratamento antes
 de ativar. Nao houve DDL, carga, corte ou validacao desta integracao em SQL real.
+
+## Capturas de SLA, administradores e metadados preparadas
+
+Os tres pollers usam uma captura regional identificada por backend e revisao.
+No legado, os bytes e hashes continuam exatamente os do arquivo original.
+No SQL, a captura produz bytes canonicos de uma projecao com codigos, nomes,
+descricao, estado/UF e publicacao declarada, incluindo origem SQL e revisao no
+envelope. Nao inclui servidores, links, usuarios ou referencias de credenciais.
+Nao resolve o cofre, converte horarios ou cria arquivo com essa projecao.
+
+Antes de aceitar a captura, os fluxos reconferem os outros arquivos e a origem
+regional. Mudanca de revisao, alteracao dos metadados mesmo sem incremento de
+revisao ou troca de backend bloqueiam o resultado. No SQL, arquivo ausente nao
+e usado como motivo para fallback. A verificacao nao torna planilha, caches,
+baseline e SQL uma captura atomica nem substitui os checks posteriores existentes.
+
+Os resumos SQL identificam origem_catalogo_regional=postgresql,
+base_hash_catalogo_regional=projecao_sql_versionada e a revisao capturada. Campos
+legados como sha256_arquivo_origem de metadados mantem o nome por compatibilidade,
+mas nesse modo representam a projecao SQL, NAO um arquivo fisico. Os contratos dos
+recibos congelados e as colunas SQL existentes nao foram alterados. A proveniencia
+adicional e informada no resumo da captura atual, nao reconstruida a partir de
+um recibo historico. Nenhum recibo antigo e reescrito para aparentar origem SQL.
+
+Os builders e regras de vinculo existentes foram mantidos. Os testes verificam
+contatos, contas observadas e baseline aprovada sem fusao, planilha/baseline sem
+alteracoes, publicacao sem fuso preservada, mudancas concorrentes recusadas e
+resumos sem valores privados. Os demais testes cobrem a compatibilidade legada.
+
+Continuam pendentes os leitores/auditorias que conferem diretamente arquivos,
+demais consumidores fora desses pollers, projecoes normalizadas e sua transacao
+com a autoridade regional, carga e ativacao controladas. Nao executar 039 nem
+retirar a fonte operacional. Nenhum banco ou arquivo produtivo foi alterado.

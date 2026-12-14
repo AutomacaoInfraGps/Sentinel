@@ -16,6 +16,7 @@ from scripts.database.audit_ap_sources import _read
 from scripts.database.import_sla_contacts import SOURCE_ID, TABLES, BOOTSTRAP_LOCK, build_contact_catalog
 from scripts.database.import_vpn_catalog import _aware_time
 from services.operational_postgres import PROJECT_ROOT, SnapshotError, _identity, _safe_warning, connect_collector, shadow_enabled
+from services.regional_structure_storage import capture_regional_source, regional_source_unchanged
 
 CONFIG_PATH = PROJECT_ROOT / 'instance/operational-postgres-contatos-sla-shadow.json'
 PUBLICATION_PATH = PROJECT_ROOT / 'output/contatos_sla_postgres_publication.json'
@@ -36,6 +37,7 @@ class ContactSnapshot:
     config_hash: str
     catalog: object = field(repr=False)
     receipt_regionals_sha256: str | None = None
+    regional_source: object = field(default=None, repr=False)
 
     def receipt(self):
         return {'version': 1, 'capturado_em': self.captured_at.isoformat(),
@@ -45,7 +47,8 @@ class ContactSnapshot:
 
     def summary(self):
         original = self.catalog.summary()
-        return {**self.receipt(), 'regionais_sla': len(self.catalog.assignments),
+        provenance = self.regional_source.provenance() if self.regional_source else {}
+        return {**self.receipt(), **provenance, 'regionais_sla': len(self.catalog.assignments),
                 'vinculos_preenchidos': len(self.catalog.contacts), 'por_papel': original['por_papel'],
                 'catalogo_regional_revalidado': bool(self.receipt_regionals_sha256 and
                     self.receipt_regionals_sha256 != self.catalog.regionals_sha256),
@@ -70,11 +73,12 @@ def read_current_snapshot(captured_at=None):
     if not source.is_absolute() or source.suffix.lower() != '.xlsx':
         raise SnapshotError('Fonte configurada exige XLSX absoluto.')
     regional_path = PROJECT_ROOT / 'estrutura_regionais.json'
-    raw, regionals = source.read_bytes(), regional_path.read_bytes()
-    catalog = build_contact_catalog(raw, regionals, sheet)
-    if source.read_bytes() != raw or regional_path.read_bytes() != regionals:
+    raw, regionals = source.read_bytes(), capture_regional_source(regional_path)
+    catalog = build_contact_catalog(raw, regionals.content, sheet)
+    if source.read_bytes() != raw or not regional_source_unchanged(regional_path, regionals):
         raise SnapshotError('Origem mudou durante a leitura. Banco preservado.')
-    return prepare_contact_snapshot(catalog, source, captured_at or datetime.now(timezone.utc))
+    return replace(prepare_contact_snapshot(catalog, source, captured_at or datetime.now(timezone.utc)),
+                   regional_source=regionals)
 
 
 def _same_source_revision(first, second):
