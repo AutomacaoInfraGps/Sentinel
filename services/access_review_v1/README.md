@@ -123,6 +123,21 @@ O cadastro solicita usuário e senha com entrada oculta:
 python -m services.access_review_v1.configure_credentials ad
 ```
 
+Para usar janela com usuario visivel, senha mascarada e botao **Colar**, execute:
+
+```powershell
+python -m services.access_review_v1.configure_credentials ad --gui
+python -m services.access_review_v1.configure_credentials zabbix --gui
+```
+
+A janela requer Tkinter e uma sessao grafica. Se nao abrir, o comando falha sem
+gravar e sem voltar automaticamente a outro modo de entrada. Cancelar nao abre
+o cofre. O cadastro atualiza as referencias do sistema selecionado e rele os
+valores para confirmar a gravacao, sem exibir usuario ou senha no resultado.
+Isso nao testa autenticacao nem dispara coleta. Nao passe senhas em argumentos,
+codigo `-c`, historico de comandos ou arquivos temporarios. O botao Colar acessa
+a area de transferencia apenas quando acionado; limpe seu historico depois.
+
 Os outros identificadores são `zabbix`, `grafana`, `admanager`, `fortianalyzer` e `fortimanager`. Os segredos são protegidos por **DPAPI CurrentUser**, vinculado à identidade Windows que os cadastrou.
 
 O acesso AD usa um cofre separado por SID em `.credentials/access-review-ad/<SID>/secrets.json`. O cadastro deve ser feito tanto pela conta Windows do backend quanto pela conta técnica usada no desktop flow. Cada identidade mantém seu próprio arquivo protegido; cadastrar uma não substitui o cadastro da outra. As ACLs devem permitir à conta técnica alterar apenas seu diretório de cofre e os diretórios de dados necessários.
