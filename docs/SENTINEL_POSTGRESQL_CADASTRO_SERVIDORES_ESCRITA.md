@@ -700,3 +700,28 @@ Essas contagens nao representam uma latencia ja confirmada no Rigel.
 Server-Timing agora separa ap_validation, wlan_validation e radio_validation;
 catalog_projection e connectivity_projection discriminam o custo dos servidores.
 Os tempos se sobrepoem a display_aps e notification_servers; nao devem ser somados.
+
+### Manutencao sem consulta remota durante a navegacao
+
+O log posterior mostrou Regionais em 3,8 a 4,3 segundos e Firewalls em 11,8
+segundos. O caminho HTML de Firewalls ainda forcava consultas Zabbix de
+manutencao mesmo exibindo inventario coletado. Regionais e o filtro UniFi
+tambem podiam consultar o Zabbix ao montar a pagina.
+
+Esses tres caminhos agora usam uma observacao de manutencao somente em memoria,
+atualizada em segundo plano, com renovacao em 60 segundos e validade maxima de
+120 segundos desde o inicio da consulta. Um unico worker por gerenciador evita
+multiplicacao de chamadas concorrentes. O lote usa host.get e maintenance.get
+e mantem separados vinculos diretos e janelas de grupos. Erros e respostas
+parciais nunca sao publicados como lista vazia; o ultimo lote valido expira.
+
+Sem lote valido, a pagina preserva as marcacoes de origem e mostra aviso de
+manutencao indisponivel/em atualizacao, sem confirmar ausencia. Nao ha JSON novo,
+alteracao de cadastro SQL nem mudanca nas regras de escopo. Acoes explicitas e
+coletas fora da exibicao preservam suas consultas sincronicamente.
+
+Abrir Firewalls sem inventario tambem nao inicia mais coleta FortiManager.
+O aviso de inventario indisponivel orienta aguardar a coleta ou solicitar uma
+atualizacao. maintenance_read integra o diagnostico agregado, sem identidades.
+A ausencia dessa chamada remota no HTML e coberta por testes sinteticos; o tempo
+resultante de navegacao ainda precisa ser medido no Rigel apos publicacao.

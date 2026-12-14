@@ -176,6 +176,7 @@ class FirewallRegionalReaderTest(unittest.TestCase):
         namespace = {
             'time': time, 'datetime': datetime, 'current_app': current_app,
             'gerenciador_regionais': manager, 'load_operational_state': lambda: self.state,
+            '_display_regional_catalog': lambda: self.info,
             '_fresh_operational_records': lambda *args, **kwargs: [],
             '_obter_links_detalhe_regional': lambda *args, **kwargs: [],
             '_obter_vpns_detalhe_regional': lambda *args, **kwargs: [],

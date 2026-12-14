@@ -6113,6 +6113,23 @@ def api_certificados_refresh():
 # Threshold alinhado com regional_detalhes.html: warning=60d, critical=30d
 _FIREWALL_ALERTA_DIAS = 60
 
+@timed_stage('maintenance_read')
+def _maintenance_for_display(kind):
+    if not has_request_context() or request.method not in {'GET', 'HEAD'}:
+        if kind == 'hosts':
+            return gerenciador_switches.obter_hosts_em_manutencao_direta(cache_seconds=0)
+        return gerenciador_switches.obter_manutencoes_ativas(cache_seconds=60)
+    from services.maintenance_snapshot import MaintenanceUnavailable, read_snapshot
+    try:
+        return read_snapshot(gerenciador_switches, kind, current_app.logger)
+    except MaintenanceUnavailable:
+        if not getattr(g, 'maintenance_unavailable', False):
+            g.maintenance_unavailable = True
+            flash('Estado de manutencao em atualizacao ou indisponivel. Nenhuma ausencia de manutencao foi confirmada.',
+                  'warning')
+        return None
+
+
 def _obter_regionais_com_firewall_a_vencer():
     """Sinaliza regionais com firewall expirado ou vencendo em até _FIREWALL_ALERTA_DIAS dias."""
     cached = _carregar_cache_dashboard("firewalls", ttl_seconds=86400) or {}  # 24h
@@ -6324,10 +6341,9 @@ def listar_regionais():
                 regional['codigo']: regional
                 for regional in regionais_dados
             }
-            _mapa_aplicar_manutencoes_regionais(
-                regionais_por_codigo,
-                gerenciador_switches.obter_manutencoes_ativas(cache_seconds=60),
-            )
+            manutencoes = _maintenance_for_display('windows')
+            if manutencoes is not None:
+                _mapa_aplicar_manutencoes_regionais(regionais_por_codigo, manutencoes)
         except Exception as exc:
             current_app.logger.warning(
                 "Falha ao aplicar manutencoes nos cards regionais: %s",
@@ -9030,7 +9046,10 @@ def listar_firewalls(return_data=False, force_refresh=False):
             return firewalls_por_regional
 
         def _conciliar_manutencao_firewalls(firewalls_por_regional):
-            hosts = gerenciador_switches.obter_hosts_em_manutencao_direta(cache_seconds=0)
+            hosts = (gerenciador_switches.obter_hosts_em_manutencao_direta(cache_seconds=0)
+                     if return_data or force_refresh else _maintenance_for_display('hosts'))
+            if hosts is None:
+                return firewalls_por_regional
             for codigo, firewalls in list((firewalls_por_regional or {}).items()):
                 firewalls_por_regional[codigo] = apply_device_maintenance(
                     firewalls, hosts, status_field="status_disponibilidade"
@@ -9076,6 +9095,15 @@ def listar_firewalls(return_data=False, force_refresh=False):
                     **resumo_firewalls_cache,
                     cache_atualizado_em=cached.get("atualizado_em"),
                     usando_cache=True,
+                )
+            if not return_data:
+                flash('Inventario de firewalls indisponivel. Aguarde a coleta ou solicite uma atualizacao.', 'warning')
+                return render_template(
+                    'firewalls.html', firewalls_por_regional={},
+                    total_firewalls=0, total_firewalls_online=0, total_firewalls_offline=0,
+                    total_firewalls_inativos=0, total_firewalls_maintenance=0,
+                    total_alertas=0, total_expirados=0,
+                    cache_atualizado_em=None, usando_cache=True,
                 )
 
         cache_firewalls_anterior = _carregar_cache_dashboard("firewalls") or {}
@@ -11462,10 +11490,9 @@ def _deve_ocultar_ap_unifi(ap):
 def _filtrar_antenas_unifi_ocultas(unifi_data):
     dados = dict(unifi_data or {})
     try:
-        dados = apply_zabbix_maintenance(
-            dados,
-            gerenciador_switches.obter_hosts_em_manutencao_direta(cache_seconds=0),
-        )
+        hosts = _maintenance_for_display('hosts')
+        if hosts is not None:
+            dados = apply_zabbix_maintenance(dados, hosts)
     except Exception as exc:
         current_app.logger.warning("Falha ao conciliar manutencao UniFi/Zabbix: %s", exc)
     aps_visiveis = [

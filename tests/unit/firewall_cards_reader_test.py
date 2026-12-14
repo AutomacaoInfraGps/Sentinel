@@ -41,6 +41,7 @@ class FirewallCardsReaderTest(unittest.TestCase):
         namespace = {
             'time': time, 'datetime': datetime, 'current_app': current_app,
             'gerenciador_regionais': manager, 'gerenciador_switches': MagicMock(),
+            '_display_regional_catalog': lambda: self.info,
             '_current_user_groups': lambda: ['synthetic'], 'access_scope': lambda *args: {'allowed': permitted},
             'normalize_regional_code': lambda value: value, 'load_operational_state': lambda: state,
             '_agrupar_firewalls_regionais_cache': grouped,
@@ -60,7 +61,7 @@ class FirewallCardsReaderTest(unittest.TestCase):
             result = function()
         flash.assert_not_called()
         maintenance.assert_called_once()
-        manager.listar_regionais.assert_called_once()
+        manager.listar_regionais.assert_not_called()
         self.assertEqual(self.records, before)
         grouped.assert_called_once_with(
             self.info, operational_state=state, available_regionals=list(self.info),
