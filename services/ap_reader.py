@@ -14,6 +14,7 @@ from scripts.database.audit_ap_sources import _mac
 from scripts.database.import_ap_catalog import CONTROLLER_ID, build_ap_catalog
 from scripts.database.import_server_catalog import _text
 from services.operational_ap_postgres import NATIVE_FIELDS, PUBLICATION_PATH, load_ap_publication
+from services.request_timing import timed_stage
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -310,6 +311,7 @@ def _project_observation(record, snapshot, controller, regional, maintenance_ove
         return fallback('estrutura_invalida')
 
 
+@timed_stage('ap_validation')
 def project_records(records, *, controller, regional, audit_surface='antenas', maintenance_overlay=False):
     global _last_projection
     if audit_surface not in READ_SURFACES:

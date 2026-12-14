@@ -14,6 +14,7 @@ from core.secret_store import _InterprocessFileLock
 from services.server_connectivity_signal import request_sync
 from services import server_connectivity_reader
 from services import server_connectivity_read_audit
+from services.request_timing import timed_stage
 
 
 ROOT = Path(__file__).resolve().parents[1] / 'output' / 'server_connectivity'
@@ -213,6 +214,7 @@ def _prefer_newer_observation(local, database):
         return local
 
 
+@timed_stage('connectivity_projection')
 def project(server, *, regional=None, audit_surface=None):
     """Overlay observations, preserving identity, maintenance and legacy fallback."""
     item = dict(server)

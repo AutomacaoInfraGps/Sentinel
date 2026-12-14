@@ -60,6 +60,34 @@ class WlanReaderTest(unittest.TestCase):
     def observed(self, surface='antenas'):
         return reader.read_audit_snapshot()['por_superficie'][surface]
 
+    def test_catalog_copies_one_snapshot_for_51_regions_without_changing_concordance(self):
+        self.load()
+        source = deepcopy(self.native)
+        first = deepcopy(source['sites'][0])
+        source['sites'] = [first] + [dict(deepcopy(first), nome='REG_%s' % index) for index in range(1, 51)]
+        bindings = {site['nome']: ('REG_BAHIA' if index == 0 else site['nome'])
+                    for index, site in enumerate(source['sites'])}
+        regions = {code: {} for code in bindings.values()}
+        for site in source['sites']:
+            reader.project_sites([site], controller=source['controller'], regional=bindings[site['nome']], audit_surface='mapa')
+        expected = deepcopy(self.observed('mapa')['fontes'])
+        self.assertGreater(expected['postgresql'], 0)
+        reader._surfaces.clear()
+        before = deepcopy(source)
+        with patch.object(reader, '_batch_snapshot', wraps=reader._batch_snapshot) as snapshot, \
+                patch.object(reader, 'fetch_snapshot') as fetch:
+            reader.validate_catalog(source, regions, lambda regions, name: bindings[name], audit_surface='mapa')
+        snapshot.assert_called_once_with()
+        fetch.assert_not_called()
+        self.assertEqual(self.observed('mapa')['fontes'], expected)
+        self.assertEqual(source, before)
+
+    def test_empty_or_unauthorized_catalog_never_loads_snapshot(self):
+        self.enable()
+        with patch.object(reader, '_batch_snapshot') as snapshot:
+            reader.validate_catalog(self.native, {'OTHER': {}}, lambda *args: None, audit_surface='mapa')
+        snapshot.assert_not_called()
+
     def test_flag_requires_boolean_and_rigel_production_never_hml(self):
         self.assertFalse(reader.enabled())
         for value in ('true', '1', 'null', '{"enabled":1}', '{"enabled":"true"}', '{"enabled":false}'):

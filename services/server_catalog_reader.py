@@ -14,6 +14,7 @@ from scripts.database.audit_server_postgres import COLUMNS, _index, compare_rows
 from scripts.database.import_firewall_cache import _unique_keys
 from scripts.database.import_server_catalog import _text
 from services.operational_server_postgres import prepare_server_snapshot
+from services.request_timing import timed_stage
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG_PATH = ROOT / 'instance/operational-postgres-server-catalog-read.json'
@@ -181,6 +182,7 @@ def _lookup(record, regional):
         return None
 
 
+@timed_stage('catalog_projection')
 def project_record(record, *, regional=None, audit_surface):
     if audit_surface not in READ_SURFACES:
         raise ValueError('Superficie de cadastro desconhecida.')

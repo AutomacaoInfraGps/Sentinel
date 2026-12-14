@@ -682,3 +682,21 @@ Os testes de regressoes usam somente dados sinteticos no desenvolvimento.
 Esta alteracao exige publicacao e reinicio web, nao DDL nem nova carga SQL.
 A latencia restante da API e das paginas deve ser comparada no Rigel apos
 a publicacao; prontidao HTTP nao comprova desempenho de navegacao.
+
+### Validacoes WLAN e RF em lote
+
+A medicao posterior confirmou notifications_ms=0 no HTML, mas display_aps
+ainda levou 3 a 4 segundos. validate_catalog de WLAN copiava o snapshot inteiro
+para cada regional e a validacao RF consultava a flag de configuracao para cada
+AP. Agora cada validacao adquire um snapshot em memoria para o lote autorizado.
+Nao ha consulta SQL, coleta nem cache novo entre requisicoes nessa alteracao.
+Consultas individuais continuam disponiveis e cada novo lote verifica contexto,
+habilitacao e TTL. Identidade, conteudo, manutencao e escopo continuam validados
+por registro. Contagens de concordancia e dados exibidos sao preservados.
+
+Regressoes sinteticas exercitam 51 regionais com uma copia WLAN e 120 APs
+sem reler a flag por AP, incluindo indisponibilidade, expiracao e filtros.
+Essas contagens nao representam uma latencia ja confirmada no Rigel.
+Server-Timing agora separa ap_validation, wlan_validation e radio_validation;
+catalog_projection e connectivity_projection discriminam o custo dos servidores.
+Os tempos se sobrepoem a display_aps e notification_servers; nao devem ser somados.

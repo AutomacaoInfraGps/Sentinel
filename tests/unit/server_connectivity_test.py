@@ -140,8 +140,10 @@ class ConnectivityTests(unittest.TestCase):
         root = Path(__file__).resolve().parents[2]
         tree = ast.parse((root / 'web_config.py').read_text(encoding='utf-8-sig'))
         names = {'_mapa_servidor_tempo_real', '_servidor_para_exibicao'}
-        code = compile(ast.Module(body=[node for node in tree.body
-                       if isinstance(node, ast.FunctionDef) and node.name in names], type_ignores=[]),
+        nodes = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name in names]
+        for node in nodes:
+            node.decorator_list = []
+        code = compile(ast.Module(body=nodes, type_ignores=[]),
                        'isolated-projection', 'exec')
         namespace = {'server_connectivity': service}
         exec(code, namespace)
