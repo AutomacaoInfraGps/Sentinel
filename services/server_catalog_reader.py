@@ -10,7 +10,7 @@ import tempfile
 import threading
 from time import monotonic
 
-from scripts.database.audit_server_postgres import COLUMNS, _index, compare_rows, read_rows
+from scripts.database.audit_server_postgres import COLUMNS, _index, compare_rows, read_primary_rows, read_rows
 from scripts.database.import_firewall_cache import _unique_keys
 from scripts.database.import_server_catalog import _text
 from services.operational_server_postgres import prepare_server_snapshot
@@ -76,11 +76,21 @@ def fetch_snapshot():
     if not allowed_runtime():
         raise CatalogReadError('contexto_nao_autorizado')
     try:
-        source = prepare_server_snapshot(json.loads(SOURCE_PATH.read_bytes().decode('utf-8-sig'),
-                                                    object_pairs_hook=_unique_keys))
+        from services import regional_structure_storage as storage
+        primary = storage.enabled()
+        if primary:
+            storage.require_canonical_source(SOURCE_PATH)
+        else:
+            source = prepare_server_snapshot(json.loads(SOURCE_PATH.read_bytes().decode('utf-8-sig'),
+                                                        object_pairs_hook=_unique_keys))
         from services.operational_postgres import connect_collector
         with connect_collector(read_only=True) as connection:
-            state = read_rows(connection)
+            if primary:
+                source, state, _revision = read_primary_rows(connection)
+            else:
+                state = read_rows(connection)
+        if storage.enabled() != primary:
+            raise CatalogReadError('falha_na_leitura')
         return prepare_snapshot(source, *state, _now())
     except CatalogReadError:
         raise

@@ -314,3 +314,38 @@ escritor aguardava, bloqueio dos dois caminhos reais, isolamento inadequado,
 falhas/retornos ambiguos e descarte de fila apos selecao SQL. Nao executam locks
 no PostgreSQL real nem comprovam os privilegios produtivos dessas funcoes.
 Nenhuma migracao/flag foi aplicada; 039 continua aguardando o corte controlado.
+
+## Conferencia de servidores preparada para autoridade SQL
+
+O leitor opcional de cadastro de servidores e a auditoria detalhada passam a
+respeitar a selecao da origem regional. No legado, preservam a leitura estrita
+do JSON, a comparacao com SQL e suas regras anteriores. No modo primario SQL,
+nao consultam o arquivo nem resolvem referencias no cofre: leem o agregado
+privado, a projecao normalizada e o marcador com uma unica conexao/cursor em
+REPEATABLE READ READ ONLY. A transacao e configurada antes da primeira consulta.
+
+A validacao do agregado exige versao, revisao e estrutura validas. As regras
+existentes continuam conferindo os campos cadastrais, regionais e marcador;
+um digest igual nao dispensa a comparacao das linhas. Ausencia de autoridade,
+divergencia ou indisponibilidade nao vira um cadastro vazio aprovado e nao
+aciona leitura do JSON antigo. Um cadastro SQL explicitamente vazio com
+publicacao e marcador correspondentes e aceito. Troca de backend durante a
+leitura do worker invalida o resultado.
+
+A auditoria detalhada identifica origem_cadastro=postgresql, a revisao lida,
+cadastro_json_lido=false e cadastro_e_banco_capturados_atomicamente=true somente
+no caminho que le todas essas fontes no mesmo snapshot SQL. A conferencia legada
+continua declarando atomicidade=false. Nomes, IPs, referencias e credenciais
+nao sao impressos no relatorio.
+
+O leitor opcional continua limitado aos campos cadastrais: nao projeta status,
+tempos de resposta, datas de observacao ou credenciais. Em falha, sua camada
+de enriquecimento conserva o registro recebido; isso NAO constitui fallback
+para JSON no modo primario. A obtencao desse registro permanece responsabilidade
+do gerenciador regional e os tratamentos externos ainda precisam de revisao.
+
+Os testes sinteticos exercitam o caminho real de leitura, a conexao unica,
+cadastro vazio, fonte/versao/revisao invalidas, divergencias, erro SQL e mudanca
+de backend, proibindo acesso ao arquivo e ao cofre. Nao substituem teste SQL
+real, teste de privilegios ou CRUD pelo navegador. Nao aplicar 039 ou flags;
+o corte continua dependendo da revisao dos demais consumidores e da ativacao.
