@@ -8003,6 +8003,7 @@ def novo_servidor_regional(codigo_regional):
 @app.route('/api/regional/<codigo_regional>/excluir', methods=['DELETE'])
 @login_required
 def api_excluir_regional(codigo_regional):
+    from services.regional_structure_storage import RegionalStructureError, http_error
     try:
         ok, msg = gerenciador_regionais.remover_regional(codigo_regional)
 
@@ -8010,6 +8011,8 @@ def api_excluir_regional(codigo_regional):
             return jsonify({"success": False, "message": msg}), 404
 
         return jsonify({"success": True, "message": msg})
+    except RegionalStructureError as error:
+        return http_error(error)
     except Exception as e:
         return jsonify({"success": False, "message": str(e)}), 500
 
@@ -12652,6 +12655,7 @@ def backup():
 @app.route('/api/regional', methods=['POST'])
 def api_salvar_regional():
     """API para salvar regional (nova ou editada)"""
+    from services.regional_structure_storage import RegionalStructureError, http_error
     try:
         data = request.get_json()
         
@@ -12694,12 +12698,15 @@ def api_salvar_regional():
         
         return jsonify({'success': True, 'message': 'Regional salva com sucesso!', 'codigo': codigo})
         
+    except RegionalStructureError as error:
+        return http_error(error)
     except Exception as e:
         return jsonify({'success': False, 'message': f'Erro interno: {str(e)}'})
 
 @app.route('/api/regional/<codigo_regional>/servidor', methods=['POST'])
 def api_salvar_servidor_regional(codigo_regional):
     """API para salvar servidor em uma regional"""
+    from services.regional_structure_storage import RegionalStructureError, http_error
     try:
         data = request.get_json()
         tipo_servidor = (data.get('tipo_monitoramento') or data.get('tipo') or 'vm').strip().lower()
@@ -12749,12 +12756,15 @@ def api_salvar_servidor_regional(codigo_regional):
 
         return jsonify({'success': True, 'message': 'Servidor adicionado com sucesso!'})
         
+    except RegionalStructureError as error:
+        return http_error(error)
     except Exception as e:
         return jsonify({'success': False, 'message': f'Erro interno: {str(e)}'})
 
 @app.route('/api/regional/<codigo_regional>/link', methods=['POST'])
 def api_salvar_link_regional(codigo_regional):
     """API para salvar link em uma regional"""
+    from services.regional_structure_storage import RegionalStructureError, http_error
     try:
         data = request.get_json()
         
@@ -12788,6 +12798,8 @@ def api_salvar_link_regional(codigo_regional):
         
         return jsonify({'success': True, 'message': 'Link adicionado com sucesso!'})
         
+    except RegionalStructureError as error:
+        return http_error(error)
     except Exception as e:
         return jsonify({'success': False, 'message': f'Erro interno: {str(e)}'})
 
@@ -12874,6 +12886,7 @@ def editar_link_regional(codigo_regional, id_link):
 @login_required
 def api_excluir_link_regional(codigo_regional, id_link):
     """API para excluir um link de uma regional"""
+    from services.regional_structure_storage import RegionalStructureError, http_error
     try:
         ok, msg = gerenciador_regionais.remover_link(codigo_regional, id_link)
 
@@ -12882,6 +12895,8 @@ def api_excluir_link_regional(codigo_regional, id_link):
 
         return jsonify({"success": True, "message": msg})
 
+    except RegionalStructureError as error:
+        return http_error(error)
     except Exception as e:
         return jsonify({"success": False, "message": str(e)}), 500
 
@@ -12890,6 +12905,7 @@ def api_excluir_link_regional(codigo_regional, id_link):
 @login_required
 def api_excluir_servidor_regional(codigo_regional, id_servidor):
     """API para excluir um servidor de uma regional"""
+    from services.regional_structure_storage import RegionalStructureError, http_error
     try:
         ok, msg = gerenciador_regionais.remover_servidor(codigo_regional, id_servidor)
 
@@ -12898,6 +12914,8 @@ def api_excluir_servidor_regional(codigo_regional, id_servidor):
 
         return jsonify({"success": True, "message": msg})
 
+    except RegionalStructureError as error:
+        return http_error(error)
     except Exception as e:
         return jsonify({"success": False, "message": str(e)}), 500
 

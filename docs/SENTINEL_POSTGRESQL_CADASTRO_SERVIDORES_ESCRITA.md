@@ -175,3 +175,35 @@ Esta fase nao adapta os publicadores SQL de outros dominios nem sincroniza as
 tabelas normalizadas. Permanecem pendentes estes consumidores, o tratamento HTTP,
 a carga/ativacao e conferencias transacionais no PostgreSQL real. Atualizar o
 codigo nao habilita SQL automaticamente. Nao aplicar 039 nem criar as flags ainda.
+
+## Publicadores de rede e erros HTTP preparados
+
+Os publicadores de APs, WLANs, switches e VPNs passam a obter o catalogo regional
+pela fonte selecionada. No SQL, leem o agregado privado sem resolver referencias
+no cofre nem consultar o JSON retirado. No legado, preservam o parser estrito
+anterior, inclusive a recusa de chaves duplicadas. As projecoes, evidencias de
+coleta, horarios e regras de preservacao de cada dominio nao foram alterados.
+Falha ao obter regionais impede preparar/salvar a nova publicacao e retorna
+False pelo contrato existente, com diagnostico seguro; nao tenta a fonte antiga.
+Um retorno True continua indicando o contrato de cada publicador, nao garantia
+de que um worker assincrono ja confirmou o commit.
+
+As seis APIs de cadastro/exclusao de regionais, servidores e links distinguem
+RegionalStructureError antes do tratamento generico: conflito retorna 409,
+dados invalidos 400 e indisponibilidade/nao inicializado 503. O JSON informa
+success=false e codigo fixo, sem detalhes do driver/cofre, e orienta conferir
+o estado antes de repetir. Nenhuma gravacao e repetida automaticamente. Os
+filtros de autenticacao, CSRF e escopo AD existentes nao foram modificados.
+
+Os testes dos handlers executam as funcoes reais isoladas por AST e injetam
+falha nas mutacoes, sem importar a aplicacao, chamar equipamentos ou acessar
+cofres reais. Os testes dos publicadores cobrem SQL sem arquivo, referencia
+preservada e recusa de publicacao em falha; a regressao cobre o parser legado.
+O teste de VPN foi executado com config/PROJECT_ROOT temporarios, para nao
+carregar configuracao operacional ou criar relatorios na pasta publica.
+
+Esta fase ainda nao adapta SLA, administradores, metadados regionais nem os
+leitores de conferencia que comparam com arquivos. A projecao normalizada de
+servidores/regionais, os vinculos entre tabelas, a consistencia no corte e os
+demais endpoints de coleta/sincronizacao tambem precisam de tratamento antes
+de ativar. Nao houve DDL, carga, corte ou validacao desta integracao em SQL real.

@@ -57,9 +57,28 @@ def source_available(path):
 def read_structure(path):
     """Metadata/catalog read only; credentials remain references, never resolved here."""
     if enabled():
-        require_canonical_source(path)
-        return validate_structure(RegionalStructureRepository().read().payload)
+        return _read_sql_structure(path)
     return json.loads(Path(path).read_text(encoding='utf-8'))
+
+
+def _read_sql_structure(path):
+    require_canonical_source(path)
+    return validate_structure(RegionalStructureRepository().read().payload)
+
+
+def read_publication_structure(path):
+    """Keep the publishers' strict legacy parser; SQL metadata never resolves secrets."""
+    if enabled():
+        return _read_sql_structure(path)
+    from scripts.database.import_switch_catalog import _load
+    return _load(Path(path).read_bytes())
+
+
+def http_error(error):
+    from flask import jsonify
+    status = {'conflito': 409, 'dados_invalidos': 400}.get(error.code, 503)
+    return jsonify({'success': False, 'code': error.code,
+                    'message': 'Operacao regional SQL nao confirmada. Confira o estado antes de repetir.'}), status
 
 
 def _references(value):

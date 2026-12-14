@@ -201,7 +201,8 @@ def publish_vpn_records(records, source_path, logger):
     try:
         if Path(source_path).resolve() != STATE_PATH.resolve():
             return False
-        snapshot = prepare_vpn_snapshot(records, _load(REGIONAL_PATH.read_bytes()))
+        from services.regional_structure_storage import read_publication_structure
+        snapshot = prepare_vpn_snapshot(records, read_publication_structure(REGIONAL_PATH))
         if not save_vpn_publication(snapshot):
             return False
         if shadow_enabled(CONFIG_PATH):
