@@ -147,8 +147,9 @@ def _synchronize_links(cursor, snapshot):
 
 
 class RegionalStructureRepository:
-    def __init__(self, *, connection_factory=None):
+    def __init__(self, *, connection_factory=None, identity_validator=None):
         self._connection_factory = connection_factory or _default_connection
+        self._identity_validator = identity_validator
 
     @contextmanager
     def _cursor(self, *, write=False):
@@ -160,7 +161,7 @@ class RegionalStructureRepository:
                                    'SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY')
                     cursor.execute("SET LOCAL lock_timeout='2s'")
                     cursor.execute("SET LOCAL statement_timeout='5s'")
-                    _identity(cursor)
+                    (self._identity_validator or _identity)(cursor)
                     if write:
                         from services.regional_structure_write_guard import lock_regional_writes
                         lock_regional_writes(cursor)
@@ -177,7 +178,9 @@ class RegionalStructureRepository:
             result = _decode(cursor.fetchone())
         return result
 
-    def initialize(self, payload):
+    def initialize(self, payload, *, verify_source=None):
+        if verify_source is not None and not callable(verify_source):
+            raise RegionalStructureError('dados_invalidos')
         payload = validate_structure(payload)
         projection = _server_projection(payload)
         links = _link_projection(payload, projection.published_at)
@@ -190,6 +193,8 @@ class RegionalStructureRepository:
                 raise RegionalStructureError('conflito')
             _synchronize_servers(cursor, projection)
             _synchronize_links(cursor, links)
+            if verify_source is not None:
+                verify_source()
         return result
 
     def save(self, payload, *, expected_revision):

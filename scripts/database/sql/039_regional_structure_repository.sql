@@ -4,7 +4,9 @@ SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '30s';
 DO $$
 BEGIN
-    IF current_database() <> 'sentinel' OR inet_server_port() IS DISTINCT FROM 5433
+    IF (current_database() <> 'sentinel' AND current_database() !~
+        '^sentinel_regional_rehearsal_[0-9]{8}_[0-9]{6}_[0-9]{3}$')
+       OR inet_server_port() IS DISTINCT FROM 5433
        OR replace(current_setting('data_directory'), chr(92), '/') <> 'E:/Sentinel/PostgreSQL/data'
     THEN
         RAISE EXCEPTION 'Instancia divergente. Migracao cancelada.';

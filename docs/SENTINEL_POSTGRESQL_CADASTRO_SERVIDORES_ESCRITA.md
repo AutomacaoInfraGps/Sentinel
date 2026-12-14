@@ -424,3 +424,61 @@ Baterias unitarias devem rodar no desenvolvimento com dependencias isoladas.
 No Rigel, usar conferencias operacionais somente de leitura e o ensaio isolado,
 nao suites legadas que possam herdar configuracao, cofre ou banco produtivo.
 039 e flags regionais continuam pendentes do procedimento de corte.
+
+## Ferramenta de carga e ensaio preparada
+
+`scripts/database/migrate_regional_structure.py` oferece quatro modos sem criar
+flags, retirar JSON, criar tabelas ou iniciar equipamentos:
+
+- Sem argumentos: simula a carga do cadastro regional canonico. Le somente a
+  origem e gera contagens/digest; nao abre banco ou cofre nem grava arquivos.
+- `--check-database`: confere agregado, servidores, regionais, links atuais e
+  marcadores no mesmo snapshot SQL somente de leitura, sem ler o JSON/cofre.
+- `--rehearse-db`: exercita a inicializacao no banco isolado e sempre executa
+  rollback/close, sem entrar em um contexto que confirme commit. Exige o digest
+  da simulacao e admite somente nomes no formato
+  sentinel_regional_rehearsal_YYYYMMDD_HHMMSS_mmm. Nunca admite sentinel/postgres.
+- `--apply`: carga produtiva unica, exigindo digest, origem canonica,
+  --writers-stopped e --runtime-account-confirmed. Usa a verificacao de web/monitor
+  parado ja existente, sem acessar o cadastro de VMs. Confere as referencias do
+  cofre em memoria antes de conectar e recusa carga em autoridade ja inicializada.
+
+A origem e validada pelos builders existentes. Credenciais em texto puro nos
+campos sensiveis conhecidos sao recusadas, nao convertidas, importadas ou
+publicadas em hash. Referencias existentes sao preservadas; o script nao cria,
+sobrescreve ou remove segredos. Nao se trata de detector universal de segredos
+em campos desconhecidos. Datas declaradas, campos desconhecidos e ordem das
+listas sao preservados. A carga inicial recusa catalogo sem nenhuma regional.
+
+O digest publico cobre apenas projecoes cadastrais, observacoes confirmadas,
+publicacao declarada e referencias, nao todos os campos legados arbitrarios.
+Nao e um hash publico de valores desconhecidos potencialmente sensiveis.
+O hash dos bytes integrais fica somente em memoria, privado, para conferir
+mudancas durante a operacao. O digest publico nao equivale a aprovar/revisar
+campos desconhecidos: a origem congelada e sua revisao operacional continuam
+necessarias. O payload completo e preservado na carga e conferido no retorno.
+
+O callback de verificacao da origem roda dentro da transacao antes do commit;
+alteracao dos bytes cancela agregado e projecoes juntos. Nao substitui pausar
+todos os escritores: arquivo e banco nao se tornam atomicamente capturados.
+O ensaio deve usar copia congelada e restrita da origem para evitar mudancas
+do arquivo vivo. Nenhuma equivalencia de credencial e inferida por nome.
+
+039 agora permite tambem esse nome estrito de banco isolado, mantendo os guards
+de porta 5433 e data_directory. No ensaio, a identidade deve ser exatamente o
+banco solicitado e sentinel_collector. No caminho produtivo, a identidade
+padrao do repositorio continua exigindo sentinel/collector/5433.
+Restaurar o banco isolado precisa preservar proprietarios e ACLs das tabelas;
+usar --no-owner/--no-privileges sem recompor esses contratos invalida o ensaio.
+Nenhum comando de criacao/restauracao/DDL foi executado nesta preparacao.
+
+Falhas informam etapa, codigo fixo e SQLSTATE sanitizado, sem mensagem do driver.
+Quando uma carga produtiva foi tentada, o resultado pode ser incerto: nao repetir
+ate conferir SQL. --check-database nao repete a carga nem altera configuracao.
+O retorno de carga confirmada NAO significa backend ativado ou aplicativo pronto.
+
+Os testes usam cursores/modelos transacionais sinteticos. Cobrem fontes invalidas,
+digest, referencias, identidade, rollback obrigatorio, falha antes do commit,
+mudanca de origem e leitura SQL independente do arquivo. Antes de aplicar 039
+ou executar carga, ainda e necessario revisar o plano operacional e ensaiar no
+banco isolado. O unico comando indicado agora no Rigel e a simulacao sem banco.
