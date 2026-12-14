@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from services import regional_structure_repository as repository
+from services import regional_structure_write_guard as guard
 
 
 def sample():
@@ -65,6 +66,11 @@ class Cursor:
         return False
 
     def execute(self, sql, params=None):
+        if sql == guard.ISOLATION_SQL:
+            self.result = ('read committed',)
+            return
+        if sql == guard.LOCK_SQL:
+            return
         if sql.startswith('SET '):
             return
         if sql == repository.READ_SQL:

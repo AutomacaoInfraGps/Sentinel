@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 from services import regional_structure_repository as repository
 from services import operational_server_postgres as servers
+from services import regional_structure_write_guard as guard
 from tests.unit.regional_structure_repository_test import Cursor, sample
 
 
@@ -20,6 +21,11 @@ class AtomicCursor(Cursor):
         self.calls.append(sql)
         if self.fail and self.fail in sql:
             raise RuntimeError('PRIVATE DRIVER DETAIL')
+        if sql == guard.ISOLATION_SQL:
+            self.result = ('read committed',)
+            return
+        if sql == guard.LOCK_SQL:
+            return
         if sql.startswith(('SET ', 'LOCK ')):
             return
         if 'operacional.estrutura_regional_runtime' in sql:

@@ -275,3 +275,42 @@ impedir escritores legados/filas antigas de republicar o JSON, adaptar os
 leitores de conferencia restantes e concluir carga, ativacao e testes SQL reais.
 Links e demais dominios nao ganham uma projecao transacional por esta mudanca.
 Nao aplicar 039 nem criar flags ou retirar o JSON operacional nesta etapa.
+
+## Bloqueio cooperativo dos escritores legados de servidores
+
+O publicador/sincronizador de servidores e o importador inicial agora obtem o
+mesmo advisory lock transacional que inicializacao e gravacao do agregado SQL.
+A ordem e: lock de autoridade, agregado quando aplicavel, tabelas normalizadas.
+O lock e liberado pelo commit/rollback do chamador, sem conexao auxiliar.
+
+Depois de obter o lock, o escritor legado verifica se a tabela 039 existe e,
+se existir, se possui a linha primaria id=1. Com autoridade inicializada, recusa
+a gravacao antes dos locks de tabela e de qualquer INSERT/UPDATE, mesmo que
+flags locais tenham desaparecido. Tabela ausente ou ainda sem linha permite o
+comportamento legado. Resultado ambiguo, erro de consulta/lock ou privilegio
+insuficiente nao autoriza gravacao. Nenhum payload ou segredo e consultado.
+
+A verificacao exige READ COMMITTED para nao reutilizar uma visao SQL anterior
+a ativacao depois de aguardar o lock. O importador inicial configura esse nivel
+antes da primeira consulta; o publicador e o repositorio ja o configuravam.
+Se uma publicacao legada obtiver o lock primeiro, conclui ou reverte antes da
+inicializacao primaria. Se a inicializacao concluir primeiro, a verificacao
+posterior do escritor legado encontra a linha primaria e bloqueia a publicacao.
+
+O enfileiramento e o consumo pelo worker tambem reconferem a selecao local.
+Modo SQL nao enfileira novas capturas legadas e descarta entradas antigas sem
+abrir conexao. Configuracao invalida e tratada como falha, nao como autorizacao.
+O check SQL continua necessario para mudancas entre o check local e a gravacao.
+
+Trata-se de protocolo cooperativo entre os caminhos atualizados, NAO de trigger,
+revogacao de privilegios ou protecao contra SQL arbitrario/versoes antigas.
+No corte, todos os processos antigos devem ser parados e reiniciados com o codigo
+atual; o lock nao obriga um binario antigo a respeitar o protocolo. Publicadores
+de outros dominios, leitores restantes, ativacao e tratamento de indisponibilidade
+continuam exigindo revisao. Nao ha rollback automatico de backend por remover flags.
+
+Os testes sinteticos cobrem ordem do lock, autoridade surgindo enquanto um
+escritor aguardava, bloqueio dos dois caminhos reais, isolamento inadequado,
+falhas/retornos ambiguos e descarte de fila apos selecao SQL. Nao executam locks
+no PostgreSQL real nem comprovam os privilegios produtivos dessas funcoes.
+Nenhuma migracao/flag foi aplicada; 039 continua aguardando o corte controlado.

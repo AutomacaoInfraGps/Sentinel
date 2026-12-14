@@ -147,6 +147,9 @@ class RegionalStructureRepository:
                     cursor.execute("SET LOCAL lock_timeout='2s'")
                     cursor.execute("SET LOCAL statement_timeout='5s'")
                     _identity(cursor)
+                    if write:
+                        from services.regional_structure_write_guard import lock_regional_writes
+                        lock_regional_writes(cursor)
                     yield cursor
         except RegionalStructureError:
             raise

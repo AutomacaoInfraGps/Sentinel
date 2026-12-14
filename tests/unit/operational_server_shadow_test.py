@@ -13,6 +13,7 @@ from gerenciar_regionais import GerenciadorRegionais
 from scripts.database.import_firewall_cache import ImportErrorSafe
 from scripts.database.sync_server_catalog import main as sync_main
 from services.operational_postgres import SnapshotError
+from services import regional_structure_write_guard as guard
 from services.operational_server_postgres import (
     CONFIG_PATH, PROJECT_ROOT, ServerShadowWorker, enqueue_server_snapshot,
     inspect_server_snapshot, prepare_server_snapshot, write_server_snapshot,
@@ -42,6 +43,12 @@ class Cursor:
 
     def execute(self, sql, params=None):
         self.calls.append((sql, params))
+        if sql == guard.ISOLATION_SQL:
+            self.result = ('read committed',)
+            return
+        if sql == guard.TABLE_SQL:
+            self.result = (False,)
+            return
         if sql.startswith('INSERT INTO operacional.servidores AS'):
             self.monitoring_rows.append((params[0], params[1], params[12]))
         if self.failure and self.failure in sql:

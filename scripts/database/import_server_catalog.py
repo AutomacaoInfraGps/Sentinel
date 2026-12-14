@@ -124,10 +124,14 @@ def write_catalog(connection, catalog, *, progress=None):
     progress = progress or DatabaseProgress()
     with connection.cursor() as cursor:
         progress.phase = "configuracao_transacao"
+        cursor.execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
         cursor.execute("SET LOCAL lock_timeout = '5s'")
         cursor.execute("SET LOCAL statement_timeout = '30s'")
         progress.phase = "validacao_destino"
         _identity(cursor)
+        progress.phase = "autoridade_regional"
+        from services.regional_structure_write_guard import require_legacy_server_writer
+        require_legacy_server_writer(cursor)
         progress.phase = "bloqueio_tabelas"
         # All catalog importers serialize on regionais, where collector has UPDATE.
         # INSERT on servidores permits ROW EXCLUSIVE, not SHARE ROW EXCLUSIVE.

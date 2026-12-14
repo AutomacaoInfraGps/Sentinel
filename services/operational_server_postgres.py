@@ -113,6 +113,9 @@ def write_server_snapshot(connection, snapshot):
 
 def write_server_snapshot_in_transaction(cursor, snapshot, *, require_write=False):
     """Reuse the caller's transaction and cursor; never begin, commit or roll back."""
+    if not require_write:
+        from services.regional_structure_write_guard import require_legacy_server_writer
+        require_legacy_server_writer(cursor)
     cursor.execute("""LOCK TABLE operacional.regionais, operacional.servidores,
         operacional.sincronizacoes_servidores IN SHARE ROW EXCLUSIVE MODE""")
     cursor.execute(MARKER_SQL)
@@ -170,7 +173,8 @@ class ServerShadowWorker(ShadowWorker):
         while True:
             snapshot, logger = self.pending.get()
             try:
-                if shadow_enabled(CONFIG_PATH):
+                from services.regional_structure_storage import enabled
+                if shadow_enabled(CONFIG_PATH) and not enabled():
                     with connect_collector() as connection:
                         write_server_snapshot(connection, snapshot)
             except Exception as exc:
@@ -186,6 +190,9 @@ def enqueue_server_snapshot(payload, source_path, logger):
     if not shadow_enabled(CONFIG_PATH):
         return False
     try:
+        from services.regional_structure_storage import enabled
+        if enabled():
+            return False
         if Path(source_path).resolve() != (PROJECT_ROOT / "estrutura_regionais.json").resolve():
             return False
         _worker.submit(prepare_server_snapshot(payload), logger)
