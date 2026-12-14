@@ -7,12 +7,14 @@ import io
 import json
 from pathlib import Path
 import sys
+import tempfile
 import types
 import unittest
 from unittest.mock import MagicMock, patch
 
 from scripts.database import audit_link_reader as audit
 from services import link_reader as reader
+from services import notification_state_primary as primary
 from services.operational_link_postgres import prepare_link_snapshot, _row_digest
 from tests.unit import link_reader_test as fixtures
 from tests.unit.operational_link_postgres_audit_test import payload
@@ -28,6 +30,15 @@ class LinkNotificationsReaderTest(unittest.TestCase):
 
     def setUp(self):
         fixtures.LinkReaderTest.setUp(self)
+        # These tests exercise JSON marks in a temporary fixture, not the host's bell backend.
+        for context in (
+            patch.object(primary, 'CONFIG_PATH', self.config.parent / 'bell-storage.json'),
+            patch.object(primary, 'REQUIRED_PATH', self.config.parent / 'bell-sql-only.json'),
+            patch.object(primary, 'user_state', side_effect=AssertionError('No bell SQL reads')),
+            patch.object(primary, 'record', side_effect=AssertionError('No bell SQL writes')),
+        ):
+            context.start()
+            self.addCleanup(context.stop)
         spec = importlib.util.spec_from_file_location('_link_notice_fixture', ROOT / 'notification_center.py')
         self.center = importlib.util.module_from_spec(spec)
         with patch.dict(sys.modules, {'config': types.SimpleNamespace(PROJECT_ROOT=self.config.parent)}):
@@ -194,6 +205,32 @@ class LinkNotificationsReaderTest(unittest.TestCase):
         self.assertEqual(result['leituras_observadas']['fontes']['postgresql'], 0)
         self.assertNotIn('PRIVATE', output.getvalue())
         self.assertNotIn(self.record['ip'], output.getvalue())
+
+
+class LinkNotificationsFixtureIsolationTest(unittest.TestCase):
+    def test_all_link_notification_cases_pass_with_ambient_sql_only_bell(self):
+        with tempfile.TemporaryDirectory() as folder:
+            config = Path(folder) / 'production-storage.json'
+            required = Path(folder) / 'production-sql-only.json'
+            config.write_text('{"backend":"postgresql"}', encoding='utf-8')
+            required.write_text('{"version":1}', encoding='utf-8')
+            original = config.read_bytes(), required.read_bytes()
+            with patch.object(primary, 'CONFIG_PATH', config), \
+                    patch.object(primary, 'REQUIRED_PATH', required), \
+                    patch.object(primary.shadow, 'allowed_runtime', return_value=True), \
+                    patch.object(primary, 'user_state', side_effect=AssertionError('No ambient SQL reads')) as read, \
+                    patch.object(primary, 'record', side_effect=AssertionError('No ambient SQL writes')) as write:
+                self.assertTrue(primary.enabled())
+                suite = unittest.defaultTestLoader.loadTestsFromTestCase(LinkNotificationsReaderTest)
+                result = unittest.TestResult()
+                suite.run(result)
+                self.assertTrue(result.wasSuccessful(), 'Notification fixture inherited host backend')
+                self.assertEqual(result.testsRun, 10)
+                read.assert_not_called()
+                write.assert_not_called()
+                self.assertTrue(primary.enabled())
+            self.assertEqual((config.read_bytes(), required.read_bytes()), original)
+            self.assertEqual(set(Path(folder).iterdir()), {config, required})
 
 
 if __name__ == '__main__':
