@@ -3,8 +3,8 @@
 ## Escopo
 
 Preparacao opt-in para substituir a persistencia JSON do relatorio por SQL.
-Sem flags, a web continua usando o backend legado. Nao altera scripts PowerShell,
-tarefas, AD ou permissoes de usuarios. Nao executar 043 manualmente.
+Sem flags, web e scripts continuam usando o backend legado. Nao altera tarefas,
+AD ou permissoes de usuarios. Nao executar 043 manualmente.
 
 Conferencia enviada pelo operador em 15/12/2026:
 
@@ -64,9 +64,9 @@ IP, credenciais ou documentos integrais. Nao acessa SQL, cofre ou equipamentos.
 
 ## Etapas Restantes
 
-Depois de conferir a simulacao, adaptar os scripts externos e fluxos do
-consolidado. Ainda NAO selecionar SQL, criar flags ou retirar arquivos: esses
-consumidores/publicadores ainda precisam ser integrados. A selecao de fonte
+Depois de conferir a simulacao, integrar telemetria primaria, carga/ensaio e
+ativacao controlada. Ainda NAO selecionar SQL, criar flags ou retirar arquivos.
+A selecao de fonte
 e normalizacao de apresentacao atuais nao devem ser alteradas pela persistencia.
 Preparar carga/ensaio com rollback e corte retomavel com backup.
 Publicacao destes arquivos nao ativa backend nem conclui a migracao da replicacao.
@@ -123,3 +123,54 @@ Testes da fronteira e das rotas isoladas por AST usam SQL/coleta falsos: modo
 legado, flags invalidas, autoridade ausente, revisao capturada antes da coleta,
 concorrencia, falha de commit, resumo agregado, leitura sem JSON e mensagem 503.
 O aplicativo web real nao e importado e nenhum equipamento e consultado.
+
+## Scripts E Consolidado Preparados
+
+Os scripts principais da raiz `Replicacao_Servers.ps1` (fonte publica) e
+`Replicacao_Final.ps1` (fonte local) usam `ReplicationPublication.ps1`.
+Sem flags, nao exigem Python/SQL e mantem as publicacoes legadas.
+Com qualquer flag presente, a ponte Python precisa confirmar modo SQL valido,
+autoridade e revisao ANTES de executar repadmin. Configuracao parcial nao
+autoriza coleta. Para a origem publica, JsonPath deve corresponder ao caminho
+configurado; destino customizado divergente e recusado, nao atribuido ao SQL global.
+O script local deixa de usar Desktop em modo SQL e publica explicitamente local.
+
+A ponte `publish_replication_report.py` recebe payload e recibo somente por stdin
+UTF-8. Recibo contem origem, revisao e hash de vinculo de caminhos, nao nomes,
+conteudo do relatorio ou credenciais; fica apenas em memoria. Publicacao relera
+a autoridade e exige a revisao capturada antes da coleta, mais CAS no UPDATE.
+Replay ou outra publicacao concorrente nao sobrescrevem dados novos. Somente
+a origem publicada e substituida; a outra permanece intacta.
+
+No modo SQL, erro de repadmin, ausencia de linhas reconhecidas ou erro de commit
+interrompem sem publicar e sem gravar JSON/HTML. Nao se declara inventario vazio
+a partir de saida nao interpretada. O parser original nao foi reescrito e nao
+ganhou novas inferencias. O script publico nao cria diretorios ou abre navegador
+nesse modo. As verificacoes do auxiliar SQL nao substituem conferencia de commit
+incerto nem autorizam repeticao automatica.
+
+Versoes antigas em `scripts/Replicacao_Servers.ps1` e `scripts/replicacao/`
+(Direto, JSON, Simple e Simples) sao bloqueadas antes de coleta/criacao de pastas
+quando qualquer flag existe, e conferem novamente antes de Out-File. Isso inclui
+o gerador de dados de teste Simple, que nunca deve publicar na autoridade real.
+
+`replication_report_presentation.py` monta HTML escapado para o consolidado.
+Em modo primario, os helpers e montagem principal leem SQL antes de procurar
+fragmentos/HTML/JSON; o bloco numerico usa a mesma captura primaria da tabela,
+sem reprocessar nomes em erros brutos com regex. Indicadores usam a apresentacao
+ja usada na tela (controladores por nome completo), com erros operacionais e
+linhas Origem/Destino separados. Nao somar os erros operacionais aos controladores
+como se fossem pessoas/controladores distintos. Desconhecido/sem linhas nao e
+sucesso. SQL indisponivel mostra aviso e status Indisponivel; zeros graficos sao
+placeholders, nao uma contagem de saude confirmada. Artefatos antigos nao sao
+lidos nem removidos pelo cleanup de replicacao no modo primario/invalido.
+
+A chamada existente ao script publico durante executar_tudo permanece: agora
+esse mesmo coletor publica no SQL quando o backend for ativado. Nao cria tarefa,
+nao muda periodicidade e nao acessa outras bases. Telemetria primaria e ensaio
+isolado ainda precisam ser preparados antes do corte.
+
+Testes PowerShell fazem parsing sem executar os scripts; os testes de fluxo
+executam os corpos reais com repadmin, Python/SQL e escrita substituidos por
+fakes locais. Cobrem ordem preflight/coleta/publicacao, modo legado, erro de
+coleta, nenhuma linha e commit falho. Nenhum teste usa AD, banco ou tarefa reais.
