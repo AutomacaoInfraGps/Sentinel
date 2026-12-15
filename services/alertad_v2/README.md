@@ -143,6 +143,16 @@ e bancos temporários, sem consultar o AD ou enviar mensagens.
 
 ## Dados e segurança
 
+O conteúdo bruto de eventos processados é mantido por 48 horas e os detalhes
+de autenticação por sete dias. A limpeza automática usa lotes pequenos,
+preservando eventos pendentes, checkpoints, chaves de deduplicação, bloqueios,
+alertas e totais dos gráficos. As chaves e os resumos continuam ocupando espaço;
+a retenção reduz o volume de conteúdo completo, sem limitar todo o histórico.
+
+O espaço liberado é reutilizado pelo SQLite; o tamanho dos arquivos no disco
+não diminui automaticamente. A [manutenção de retenção](../../docs/ALERTAD-V2-RETENCAO.md)
+permite inspecionar o espaço e executar uma limpeza offline da base existente.
+
 O estado inclui bancos de captura, efeitos, rotinas AD e pedidos manuais,
 além dos arquivos de saúde e publicação. Bancos, auxiliares SQLite, backups,
 logs, escopo real de contas e configurações locais não devem ser versionados.

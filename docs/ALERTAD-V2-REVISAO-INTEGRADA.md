@@ -108,4 +108,6 @@ No mesmo ciclo conferir tela, sino e uma atualização manual de validade. Crit�
 
 O piloto de dez minutos recebido em 03/12 confirmou 61.615 entradas capturadas/consumidas, zero fila final, zero falhas da fonte e contenção. Acumulado: 87.281 efeitos, 56 contas, dez intenções internas, uma faixa histórica ativa e duas lacunas antigas. A causa dessas lacunas não foi comprovada. Não é benchmark de produção ou aceite da nova integração web.
 
-Ainda faltam migração/importação de histórico para o perfil integrado, retenção automática, supervisor independente, serviço produtivo e transporte externo. `context_complete` permanece falso; alertas publicados limitam-se a 500, detalhes a 100 por página e offset de 10 mil. Não houve commit, push ou implantação. Testes Graph continuam exclusivos do responsável autorizado.
+A retenção de conteúdo bruto processado (48 horas) e detalhes de autenticação (sete dias) está descrita em [Retenção](ALERTAD-V2-RETENCAO.md), com limpeza automática em lotes e comando offline. Identidades, alertas, bloqueios e agregados são preservados; compactação física, retenção de backups e logs são manutenções separadas.
+
+Ainda faltam migração/importação de histórico para o perfil integrado, supervisor independente, serviço produtivo e transporte externo. `context_complete` permanece falso; alertas publicados limitam-se a 500, detalhes a 100 por página e offset de 10 mil. Testes Graph continuam exclusivos do responsável autorizado.

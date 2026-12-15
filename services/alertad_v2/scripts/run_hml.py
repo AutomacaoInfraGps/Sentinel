@@ -110,7 +110,7 @@ def main():
                     with IntegratedDirectoryTasks(state/'directory.db'),CommandMailbox(state/'web_commands'/'commands.db',create=True):
                         pass
                 directory = DirectoryService(state,selected_accounts,**({'mailbox_path':state/'web_commands'/'commands.db','tasks_factory':IntegratedDirectoryTasks} if args.profile=='integrated' else {})) if selected_accounts else None
-                publication=PublicationService(state,scope) if args.profile=='integrated' else None
+                publication=PublicationService(state,scope,clock=utcnow) if args.profile=='integrated' else None
                 runtime = Runtime(controller, effects, state / 'health.json',
                                   recover=args.recover_history, clock=utcnow, directory=directory,publication=publication)
                 runtime.start(now=utcnow())

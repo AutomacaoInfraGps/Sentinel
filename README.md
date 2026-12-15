@@ -201,6 +201,11 @@ Directory do Monitor de Admins. A V2 separa coleta recente de recuperacao
 historica, com persistencia em lotes, efeitos idempotentes e publicacao para a
 tela e o sino. Avisos de senha expirada comecam a partir do setimo dia.
 
+O worker aplica retencao do conteudo bruto processado apos 48 horas e dos
+detalhes de autenticacao apos sete dias, preservando alertas, bloqueios,
+deduplicacao e totais dos graficos. O SQLite reutiliza o espaco liberado;
+a limpeza nao reduz automaticamente o tamanho fisico dos arquivos.
+
 Funcionamento, regras, requisitos e estrutura estao no
 [README do AlertAD V2](services/alertad_v2/README.md).
 

@@ -202,7 +202,7 @@ class HmlRunnerTests(unittest.TestCase):
                                       '--scope',str(scope),'--duration','1']),redirect_stdout(io.StringIO()):
                 self.assertEqual(module.main(),0)
             snapshot=json.loads((root/'published/monitor.json').read_text())
-            self.assertEqual(snapshot['accounts'][0]['failure_events_today'],3)
+            self.assertEqual(snapshot['accounts'][0]['failure_events_today'],3,snapshot['health'])
             self.assertEqual(snapshot['accounts'][0]['password_expiry']['status'],'valid')
             self.assertTrue((root/'web_commands/commands.db').is_file())
             self.assertEqual(snapshot['health']['status'],'stopped')
