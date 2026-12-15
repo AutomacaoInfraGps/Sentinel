@@ -65,6 +65,9 @@ def prepare_replication_snapshot(catalog, source_path, captured_at):
 
 
 def read_current_snapshot(source_timezone=None, captured_at=None, *, expected_sha256=None):
+    from services.replication_report_storage import legacy_allowed
+    if not legacy_allowed():
+        raise SnapshotError('Espelho legado desabilitado pelo backend primario.')
     if source_timezone is None:
         settings = _read(CONFIG_PATH)
         source_timezone = settings.get('source_timezone') if isinstance(settings, dict) else None
@@ -173,6 +176,9 @@ def _verify_rows(cursor, catalog):
 
 
 def write_replication_snapshot(connection, snapshot, *, validate_source=verify_current):
+    from services.replication_report_storage import legacy_allowed
+    if not legacy_allowed():
+        raise SnapshotError('Espelho legado desabilitado pelo backend primario.')
     catalog = snapshot.catalog
     with connection.cursor() as cursor:
         cursor.execute('SET TRANSACTION ISOLATION LEVEL READ COMMITTED')
@@ -215,10 +221,15 @@ def write_replication_snapshot(connection, snapshot, *, validate_source=verify_c
                        'ON CONFLICT(fonte_id) DO UPDATE SET lido_em=EXCLUDED.lido_em,conteudo_sha256=EXCLUDED.conteudo_sha256,'
                        'origem_config_sha256=EXCLUDED.origem_config_sha256,sincronizado_em=CURRENT_TIMESTAMP',
                        (SOURCE_ID, snapshot.captured_at, snapshot.digest, snapshot.config_hash))
+        if not legacy_allowed():
+            raise SnapshotError('Backend alterado antes do commit do espelho legado.')
     return 'sincronizado' if changed else 'sem_alteracoes'
 
 
 def poll_replication_catalog(logger):
+    from services.replication_report_storage import legacy_allowed
+    if not legacy_allowed():
+        return False
     if os.environ.get('COMPUTERNAME', '').upper() != 'RIGEL' or not shadow_enabled(CONFIG_PATH):
         return False
     try:

@@ -13,6 +13,9 @@
     {% for category, message in get_flashed_messages(with_categories=true) %}
     <div class="alert alert-{{ category }}" role="status">{{ message }}</div>
     {% endfor %}
+    {% if replication.unavailable %}
+    <div class="alert alert-warning" role="status">Relatorio de replicacao indisponivel. Nenhuma ausencia de falhas foi confirmada.</div>
+    {% else %}
     <div class="replication-meta"><span>Coleta: <time id="replication-time">{{ replication.timestamp or 'Não informada' }}</time> <small id="replication-timezone" class="text-muted"></small></span><span id="replication-age"></span></div>
     <div class="replication-totals" role="group" aria-label="Filtrar controladores">
         <button type="button" data-state="" aria-pressed="true"><span>Controladores identificados</span><strong>{{ replication.controllers }}</strong></button>
@@ -37,7 +40,8 @@
         {% elif replication.rows %}<p>Nenhum erro operacional informado no resumo.</p>
         {% else %}<p>Sem resultado de coleta disponível.</p>{% endif %}
     </section>
+    {% endif %}
 </section>
 <script id="replication-data" type="application/json">{{ replication|tojson }}</script>
 {% endblock %}
-{% block extra_js %}<script src="{{ url_for('static', filename='replication/replication.js') }}"></script>{% endblock %}
+{% block extra_js %}{% if not replication.unavailable %}<script src="{{ url_for('static', filename='replication/replication.js') }}"></script>{% endif %}{% endblock %}

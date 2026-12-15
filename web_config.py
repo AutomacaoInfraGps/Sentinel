@@ -11116,12 +11116,24 @@ def api_fortimanager_adoms():
 def replicacao_ad():
     """Página de replicação Active Directory"""
     # Carrega os dados locais e o caminho público, escolhendo o mais completo
-    local_data = load_data("replicacao")
-    public_data = _load_public_replicacao_json()
-    replicacao_data = _choose_replicacao_data(local_data, public_data)
+    from services import replication_report_storage as storage
+    from services.replication_report_repository import ReplicationReportError
+    try:
+        primary = storage.enabled()
+        if primary:
+            replicacao_data = storage.selected_payload()
+        else:
+            local_data = load_data("replicacao")
+            public_data = _load_public_replicacao_json()
+            replicacao_data = _choose_replicacao_data(local_data, public_data)
+    except ReplicationReportError:
+        from services.replication_view import build_replication_view
+        return render_template('replicacao_simples.html',
+                               replication={**build_replication_view({}), 'unavailable': True}), 503
     try:
         from services.replication_reader import project_payload
-        replicacao_data = project_payload(replicacao_data, audit_surface='replicacao')
+        if not primary:
+            replicacao_data = project_payload(replicacao_data, audit_surface='replicacao')
     except Exception:
         pass
     from services.replication_view import build_replication_view
@@ -11151,6 +11163,10 @@ def executar_repadmin():
                 "success": False,
                 "error": direct_error
             }
+
+        from services.replication_report_storage import legacy_allowed
+        if not legacy_allowed():
+            return {'success': False, 'error': 'Coleta direta indisponivel; nenhum arquivo legado foi consultado.'}
 
         # Fallback opcional: tenta o script simples
         script_path_final = PROJECT_ROOT / "Replicacao_Final.ps1"
@@ -11488,6 +11504,9 @@ def executar_replicacao_direto():
         from pathlib import Path
         from config import PROJECT_ROOT
         
+        from services import replication_report_storage as storage
+        publication = storage.begin()
+
         # Executa o comando repadmin e processa a saída
         flash("Executando verificação de replicação AD...", "info")
         result = executar_repadmin()
@@ -11499,23 +11518,7 @@ def executar_replicacao_direto():
         # Obtém os dados de replicação
         replicacao_data = result["data"]
         
-        # Salva os dados em formato JSON
-        data_dir = PROJECT_ROOT / "data"
-        data_dir.mkdir(exist_ok=True)
-        
-        json_path = data_dir / "replicacao.json"
-        with open(json_path, 'w', encoding='utf-8') as f:
-            json.dump(replicacao_data, f, indent=2, ensure_ascii=False)
-
-        # Mantém também o JSON público usado por outros fluxos (executar_tudo.py)
-        public_json_path = Path(REPLICACAO_JSON)
-        try:
-            if public_json_path.resolve() != json_path.resolve():
-                public_json_path.parent.mkdir(parents=True, exist_ok=True)
-                with open(public_json_path, 'w', encoding='utf-8') as f:
-                    json.dump(replicacao_data, f, indent=2, ensure_ascii=False)
-        except OSError:
-            pass
+        storage.publish({'local': replicacao_data, 'publica': replicacao_data}, publication)
         
         # Mensagem de sucesso
         servidores_total = replicacao_data["total_servidores"]
@@ -11793,6 +11796,11 @@ def executar_replicacao():
         import subprocess
         import os
         
+        from services.replication_report_storage import legacy_allowed
+        if not legacy_allowed():
+            return jsonify({'success': False, 'code': 'coleta_legada_bloqueada',
+                            'message': 'Use a atualizacao direta da tela de replicacao.'}), 503
+
         # Executa o script PowerShell novo
         script_path = PROJECT_ROOT / "Replicacao_Final.ps1"
         
@@ -11897,6 +11905,15 @@ def api_public_status_replicacao():
         import json
         from datetime import datetime
         
+        from services import replication_report_storage as storage
+        from services.replication_report_repository import ReplicationReportError
+        try:
+            if storage.enabled():
+                return jsonify(storage.public_summary())
+        except ReplicationReportError:
+            return jsonify({'status': 'indisponivel', 'controladores': None, 'erros': None,
+                            'ultima_verificacao': 'Nao confirmada'}), 503
+
         # Caminho para o arquivo JSON
         json_path = os.path.join(os.environ["USERPROFILE"], "Public", "replicacao.json")
         

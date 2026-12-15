@@ -31,6 +31,9 @@ def connection(snapshot, *, source=None, marker=None, actual=None, errors=None):
 
 class ReplicationShadowTests(unittest.TestCase):
     def setUp(self):
+        legacy = patch('services.replication_report_storage.enabled', return_value=False)
+        legacy.start()
+        self.addCleanup(legacy.stop)
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)

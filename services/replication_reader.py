@@ -51,6 +51,9 @@ def allowed_runtime():
 def enabled():
     if not allowed_runtime():
         return False
+    from services.replication_report_storage import legacy_allowed
+    if not legacy_allowed():
+        return False
     try:
         value = json.loads(CONFIG_PATH.read_text(encoding='utf-8-sig'))
         return isinstance(value, dict) and value.get('enabled') is True
@@ -97,6 +100,9 @@ def prepare_snapshot(source, rows, errors, marker, source_timezone, now):
 def fetch_snapshot():
     if not allowed_runtime():
         raise ReplicationReadError('contexto_nao_autorizado')
+    from services.replication_report_storage import legacy_allowed
+    if not legacy_allowed():
+        raise ReplicationReadError('configuracao_invalida')
     try:
         config = json.loads(SYNC_CONFIG_PATH.read_text(encoding='utf-8-sig'))
         source_timezone = config.get('source_timezone') if isinstance(config, dict) else None
