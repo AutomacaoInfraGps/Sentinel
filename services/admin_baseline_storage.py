@@ -2,6 +2,7 @@
 
 import json
 import os
+from dataclasses import dataclass
 from pathlib import Path
 
 from services.admin_baseline_repository import AdminBaselineError, AdminBaselineRepository
@@ -95,3 +96,25 @@ def save(path, document):
     if not enabled() or _canonical(path) != document.source:
         raise AdminBaselineError('conflito')
     return AdminBaselineRepository().save(dict(document), expected_revision=document.revision)
+
+
+@dataclass(frozen=True, repr=False)
+class BaselineSource:
+    content: bytes
+    revision: object
+    source: Path
+
+
+def capture_baseline_source(path):
+    path = Path(path).resolve()
+    if not enabled():
+        return BaselineSource(path.read_bytes(), None, path)
+    document = read(path)
+    from services.admin_baseline_projection import baseline_bytes
+    content = baseline_bytes(dict(document))
+    return BaselineSource(content, document.revision, path)
+
+
+def baseline_source_unchanged(capture):
+    current = capture_baseline_source(capture.source)
+    return current.revision == capture.revision and current.content == capture.content
