@@ -55,6 +55,9 @@ def allowed_runtime():
 def enabled():
     if not allowed_runtime():
         return False
+    from services import firewall_observation_storage
+    if firewall_observation_storage.enabled():
+        return False
     try:
         value = json.loads(CONFIG_PATH.read_text(encoding='utf-8-sig'))
         return isinstance(value, dict) and value.get('enabled') is True
@@ -99,6 +102,9 @@ def fetch_snapshot():
     if not allowed_runtime():
         raise FirewallReadError('contexto_nao_autorizado')
     try:
+        from services import firewall_observation_storage
+        if firewall_observation_storage.enabled():
+            raise FirewallReadError('contexto_nao_autorizado')
         publication = prepare_cache_snapshot(json.loads(CACHE_PATH.read_text(encoding='utf-8-sig')))
         from services.operational_postgres import connect_collector, _identity
 
@@ -265,6 +271,9 @@ def project_records(records, *, regional=None, operational=False, audit_surface=
         raise ValueError('Superficie de leitura desconhecida.')
     if type(operational) is not bool:
         raise ValueError('Origem de exibicao invalida.')
+    from services import firewall_observation_storage
+    if firewall_observation_storage.enabled():
+        return deepcopy(list(records))
     records = list(records)
     if not records:
         return []

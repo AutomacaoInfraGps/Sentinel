@@ -100,6 +100,7 @@ from services.regional_structure_storage import RegionalStructureError
 from services.switch_metadata_repository import SwitchMetadataError
 from services.admin_baseline_repository import AdminBaselineError
 from services.admin_observation_repository import AdminObservationError
+from services.firewall_observation_repository import FirewallObservationError
 from verificar_servidores_v2 import VerificadorServidoresV2
 from dashboard_hierarquico import DashboardHierarquico
 from gerenciar_switches import GerenciadorSwitches
@@ -266,6 +267,13 @@ def admin_observation_unavailable(error):
     status = {'conflito': 409, 'dados_invalidos': 400}.get(error.code, 503)
     return jsonify({'success': False, 'code': error.code,
                     'message': 'Estado do Monitor de Admins nao confirmado. Sem fallback local; confira antes de repetir.'}), status
+
+
+@app.errorhandler(FirewallObservationError)
+def firewall_observation_unavailable(error):
+    status = {'conflito': 409, 'dados_invalidos': 400}.get(error.code, 503)
+    return jsonify({'success': False, 'code': error.code,
+                    'message': 'Observacoes de firewalls nao confirmadas. Sem fallback local; confira antes de repetir.'}), status
 
 @login_manager.user_loader
 @timed_stage('user_session')
@@ -3394,10 +3402,15 @@ def _list_fortimanager_devices(adom: str):
 def _list_cached_fortimanager_devices() -> list:
     """Recupera somente a identidade dos devices do ultimo cache de firewalls."""
     cache_path = PROJECT_ROOT / "output" / "dashboard_firewalls_cache.json"
-    try:
-        payload = json.loads(cache_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError, TypeError):
-        return []
+    from services import firewall_observation_storage
+    primary = firewall_observation_storage.enabled()
+    if primary:
+        payload = firewall_observation_storage.read(cache_path).payload
+    else:
+        try:
+            payload = json.loads(cache_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, TypeError):
+            return []
 
     devices_by_name = {}
     for firewalls in (payload.get("firewalls_por_regional") or {}).values():
@@ -3412,7 +3425,7 @@ def _list_cached_fortimanager_devices() -> list:
                 "hostname": str(firewall.get("hostname") or "").strip(),
                 "ip": str(firewall.get("ip") or "").strip(),
                 "status": firewall.get("status"),
-                "inventory_source": "firewall_cache",
+                "inventory_source": "postgresql_exclusivo" if primary else "firewall_cache",
             }
     return list(devices_by_name.values())
 
@@ -3420,10 +3433,15 @@ def _list_cached_fortimanager_devices() -> list:
 def _get_cached_fortimanager_device(codigo_regional: str) -> dict:
     """Retorna o firewall associado diretamente a uma regional no ultimo cache."""
     cache_path = PROJECT_ROOT / "output" / "dashboard_firewalls_cache.json"
-    try:
-        payload = json.loads(cache_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError, TypeError):
-        return {}
+    from services import firewall_observation_storage
+    primary = firewall_observation_storage.enabled()
+    if primary:
+        payload = firewall_observation_storage.read(cache_path).payload
+    else:
+        try:
+            payload = json.loads(cache_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, TypeError):
+            return {}
 
     regionais = payload.get("firewalls_por_regional") or {}
     codigo_normalizado = str(codigo_regional or "").strip().upper()
@@ -3440,7 +3458,7 @@ def _get_cached_fortimanager_device(codigo_regional: str) -> dict:
                     "hostname": str(firewall.get("hostname") or "").strip(),
                     "ip": str(firewall.get("ip") or "").strip(),
                     "status": firewall.get("status_disponibilidade") or firewall.get("status"),
-                    "inventory_source": "firewall_cache_regional",
+                    "inventory_source": "postgresql_exclusivo" if primary else "firewall_cache_regional",
                 }
     return {}
 
@@ -4127,6 +4145,10 @@ _MAPA_REGIONAL_ESTADOS = {
 
 
 def _mapa_ler_json_output(nome_arquivo):
+    if nome_arquivo == 'dashboard_firewalls_cache.json':
+        from services import firewall_observation_storage
+        if firewall_observation_storage.enabled():
+            return firewall_observation_storage.read(PROJECT_ROOT / 'output' / nome_arquivo).payload
     if nome_arquivo == 'dashboard_admins_cache.json':
         from services import admin_observation_storage
         if admin_observation_storage.enabled():
@@ -6994,7 +7016,9 @@ def _agrupar_firewalls_regionais_cache(
     regional_scope=None,
     regional_scopes=None,
 ):
-    firewalls = _fresh_operational_records(
+    from services import firewall_observation_storage
+    primary = firewall_observation_storage.enabled()
+    firewalls = [] if primary else _fresh_operational_records(
         "firewalls",
         state=operational_state,
         available_regionals=available_regionals,
@@ -7570,6 +7594,9 @@ def _obter_firewalls_regionais_live(codigo_regional):
 
 def _obter_firewalls_preventiva_regional(codigo_regional):
     firewalls = _obter_firewalls_regionais_cache(codigo_regional)
+    from services import firewall_observation_storage
+    if firewall_observation_storage.enabled():
+        return firewalls
     if firewalls:
         return firewalls
     try:
@@ -9017,6 +9044,18 @@ def _salvar_cache_dashboard(nome, dados, *, publication=None):
         if publication is not None or admin_observation_storage.enabled():
             return admin_observation_storage.publish(
                 PROJECT_ROOT / 'output/dashboard_admins_cache.json', dados, publication)
+    if nome == 'firewalls':
+        from services import firewall_observation_storage
+        if publication is not None or firewall_observation_storage.enabled():
+            saved = firewall_observation_storage.publish(
+                PROJECT_ROOT / 'output/dashboard_firewalls_cache.json', dados, publication)
+            if not publication.primary:
+                try:
+                    from services.operational_postgres import enqueue_firewall_snapshot
+                    enqueue_firewall_snapshot(dados, current_app.logger)
+                except Exception:
+                    current_app.logger.warning('Espelho PostgreSQL indisponivel; cache legado preservado.')
+            return saved
     try:
         cache_path = PROJECT_ROOT / "output" / f"dashboard_{nome}_cache.json"
         cache_path.parent.mkdir(parents=True, exist_ok=True)
@@ -9038,6 +9077,10 @@ def _salvar_cache_dashboard(nome, dados, *, publication=None):
 
 def _carregar_cache_dashboard(nome, ttl_seconds=None):
     """Carrega snapshot salvo e, opcionalmente, valida a idade maxima."""
+    if nome == 'firewalls':
+        from services import firewall_observation_storage
+        if firewall_observation_storage.enabled():
+            return firewall_observation_storage.read(PROJECT_ROOT / 'output/dashboard_firewalls_cache.json').payload
     if nome == 'admins':
         from services import admin_observation_storage
         if admin_observation_storage.enabled():
@@ -9162,6 +9205,9 @@ def _projetar_firewalls_pagina(grouped, *, operational=False):
 @login_required
 def listar_firewalls(return_data=False, force_refresh=False):
     """Página de listagem de firewalls (FortiGates) com status de licenças"""
+    from services import firewall_observation_storage
+    from services.firewall_observation_repository import FirewallObservationError
+    primary_firewalls = firewall_observation_storage.enabled()
     try:
         def _formatar_ultima_verificacao_firewall(valor):
             texto = str(valor or '').strip()
@@ -9210,8 +9256,8 @@ def listar_firewalls(return_data=False, force_refresh=False):
 
         force_refresh = bool(force_refresh) or request.args.get("refresh") in {"1", "true", "yes", "on"}
         if not force_refresh:
-            firewalls_operacionais = _fresh_operational_records("firewalls")
-            cached = None
+            firewalls_operacionais = [] if primary_firewalls else _fresh_operational_records("firewalls")
+            cached = _carregar_cache_dashboard('firewalls') if primary_firewalls else None
             if firewalls_operacionais:
                 firewalls_por_regional = {}
                 for firewall in firewalls_operacionais:
@@ -9259,6 +9305,9 @@ def listar_firewalls(return_data=False, force_refresh=False):
                 )
 
         cache_firewalls_anterior = _carregar_cache_dashboard("firewalls") or {}
+        publication = firewall_observation_storage.begin(firewall_observation_storage.SOURCE_PATH)
+        if publication.primary:
+            cache_firewalls_anterior = publication.previous
 
         def _retornar_ultimo_snapshot_firewalls(mensagem):
             firewalls_anteriores = cache_firewalls_anterior.get("firewalls_por_regional") or {}
@@ -9541,7 +9590,7 @@ def listar_firewalls(return_data=False, force_refresh=False):
                 **resumo_firewalls,
         }
         if resumo_firewalls.get("total_firewalls"):
-            _salvar_cache_dashboard("firewalls", firewall_snapshot)
+            _salvar_cache_dashboard("firewalls", firewall_snapshot, publication=publication)
         if return_data:
             return firewall_snapshot
 
@@ -9557,7 +9606,7 @@ def listar_firewalls(return_data=False, force_refresh=False):
             usando_cache=False,
         )
 
-    except RegionalStructureError:
+    except (RegionalStructureError, FirewallObservationError):
         raise
     except Exception as e:
         current_app.logger.exception("Erro ao coletar firewalls")
