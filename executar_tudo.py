@@ -932,6 +932,10 @@ def render_replicacao_card():
     Exibe a replicação usando 1) fragmento, 2) HTML completo, ou 3) JSON
     (nesta ordem). Assim evita duplicidade.
     """
+    from services.replication_report_presentation import primary_report
+    primary = primary_report()
+    if primary is not None:
+        return '<section class="card"><h2>Replicacao AD</h2><div class="card-body">' + primary['html'] + '</div></section>'
     # 1) Fragmento (sem <html>), se existir
     if REPLICACAO_HTML_FRAGMENT and Path(REPLICACAO_HTML_FRAGMENT).exists():
         frag = Path(REPLICACAO_HTML_FRAGMENT).read_text(encoding="utf-8")
@@ -972,6 +976,10 @@ def render_replicacao_card():
 
 def _carregar_replicacao_html():
     """Carrega o melhor artefato de replicação disponível para o dashboard final."""
+    from services.replication_report_presentation import primary_report
+    primary = primary_report()
+    if primary is not None:
+        return primary['html']
     if REPLICACAO_HTML_FRAGMENT and Path(REPLICACAO_HTML_FRAGMENT).exists():
         return Path(REPLICACAO_HTML_FRAGMENT).read_text(encoding="utf-8")
 
@@ -3419,13 +3427,18 @@ appgate_html = _montar_appgate_html()
 unifi_clientes_html = _montar_unifi_clientes_html()
 
 
-rep_html = REPLICACAO_HTML.read_text(encoding="utf-8") if REPLICACAO_HTML.exists() else """
-<div class="error-container">
-    <div class="error-icon">[ERROR]</div>
-    <div class="error-title">Arquivo não encontrado</div>
-    <div class="error-message">replsummary.html não encontrado</div>
-</div>
-"""
+from services.replication_report_presentation import primary_report as _primary_replication_report
+rep_primary_report = _primary_replication_report()
+if rep_primary_report is not None:
+    rep_html = rep_primary_report['html']
+else:
+    rep_html = REPLICACAO_HTML.read_text(encoding="utf-8") if REPLICACAO_HTML.exists() else """
+    <div class="error-container">
+        <div class="error-icon">[ERROR]</div>
+        <div class="error-title">Arquivo não encontrado</div>
+        <div class="error-message">replsummary.html não encontrado</div>
+    </div>
+    """
 # Reconstrói regionais_html a partir dos blocos armazenados com seus status
 regionais_html = "".join([block_string for block_string, _ in blocos_html_regionais_with_status])
 if not blocos_html_regionais_with_status:
@@ -3606,59 +3619,67 @@ if "[ERROR]" in unifi_html:
 # === LÓGICA CORRETA DE CONTAGEM BASEADA EM LATÊNCIA E ERRO ===
 # Lista de servidores com falha de replicação explícita (erros operacionais)
 # Busca por padrões como "58 - ALDEBARAN.Galaxia.local" ou "58 - ELTANIN.Galaxia.local"
-replication_errors_list = re.findall(r"\d+\s*-\s*([A-Z0-9\.\-]+\.(?:Galaxia\.)?local)", rep_html, re.IGNORECASE)
+if rep_primary_report is None:
+    replication_errors_list = re.findall(r"\d+\s*-\s*([A-Z0-9\.\-]+\.(?:Galaxia\.)?local)", rep_html, re.IGNORECASE)
 
-# Busca por dados na tabela HTML - padrão mais flexível
-# Procura por linhas da tabela que contenham dados de servidor
-table_rows = re.findall(r"<tr[^>]*>.*?<td[^>]*>([A-Z0-9\-]+)</td>.*?<td[^>]*>([^<]+)</td>.*?<td[^>]*>([^<]+)</td>.*?<td[^>]*>(\d+)</td>.*?</tr>", rep_html, re.IGNORECASE | re.DOTALL)
+    # Busca por dados na tabela HTML - padrão mais flexível
+    # Procura por linhas da tabela que contenham dados de servidor
+    table_rows = re.findall(r"<tr[^>]*>.*?<td[^>]*>([A-Z0-9\-]+)</td>.*?<td[^>]*>([^<]+)</td>.*?<td[^>]*>([^<]+)</td>.*?<td[^>]*>(\d+)</td>.*?</tr>", rep_html, re.IGNORECASE | re.DOTALL)
 
-# Conta servidores com erro na tabela (coluna Erros > 0)
-table_errors = 0
-rep_ok = 0
-
-# Processa cada linha da tabela
-for servidor, latencia, sucesso_total, erros in table_rows:
-    servidor_clean = servidor.strip().upper()
-    erros_num = int(erros.strip())
-    
-    if erros_num > 0:
-        table_errors += 1
-    else:
-        # Verifica se não está na lista de erros operacionais
-        servidor_base = servidor_clean.split('.')[0]  # Remove domínio se houver
-        is_in_error_list = any(servidor_base in erro.upper() or servidor_clean in erro.upper() for erro in replication_errors_list)
-        
-        # Conta como OK se não tem erros e não está na lista de erros operacionais
-        if not is_in_error_list:
-            rep_ok += 1
-
-# Total de erros = erros operacionais + erros da tabela
-rep_fail = len(replication_errors_list) + table_errors
-rep_total = rep_ok + rep_fail
-rep_taxa_ok = (rep_ok / rep_total * 100) if rep_total else 0
-
-# Debug: adiciona informações para troubleshooting
-print(f"[CHECK] Debug Replicação AD:")
-print(f"   - Servidores OK: {rep_ok}")
-print(f"   - Erros operacionais: {len(replication_errors_list)}")
-print(f"   - Erros da tabela: {table_errors}")
-print(f"   - Total de erros: {rep_fail}")
-print(f"   - Total geral: {rep_total}")
-if replication_errors_list:
-    print(f"   - Lista de erros operacionais: {replication_errors_list}")
-print(f"   - Linhas da tabela encontradas: {len(table_rows)}")
-
-# Ensure rep_ok is not negative
-if rep_ok < 0:
+    # Conta servidores com erro na tabela (coluna Erros > 0)
+    table_errors = 0
     rep_ok = 0
 
-# Determine AD replication status display with icons.
-if rep_fail == 0:
-    rep_status_display = "<i class='fas fa-check-circle text-green-500'></i> Sucesso"
-else:
-    rep_status_display = "<i class='fas fa-times-circle text-red-500'></i> Erro"
+    # Processa cada linha da tabela
+    for servidor, latencia, sucesso_total, erros in table_rows:
+        servidor_clean = servidor.strip().upper()
+        erros_num = int(erros.strip())
+
+        if erros_num > 0:
+            table_errors += 1
+        else:
+            # Verifica se não está na lista de erros operacionais
+            servidor_base = servidor_clean.split('.')[0]  # Remove domínio se houver
+            is_in_error_list = any(servidor_base in erro.upper() or servidor_clean in erro.upper() for erro in replication_errors_list)
+
+            # Conta como OK se não tem erros e não está na lista de erros operacionais
+            if not is_in_error_list:
+                rep_ok += 1
+
+    # Total de erros = erros operacionais + erros da tabela
+    rep_fail = len(replication_errors_list) + table_errors
+    rep_total = rep_ok + rep_fail
+    rep_taxa_ok = (rep_ok / rep_total * 100) if rep_total else 0
+
+    # Debug: adiciona informações para troubleshooting
+    print(f"[CHECK] Debug Replicação AD:")
+    print(f"   - Servidores OK: {rep_ok}")
+    print(f"   - Erros operacionais: {len(replication_errors_list)}")
+    print(f"   - Erros da tabela: {table_errors}")
+    print(f"   - Total de erros: {rep_fail}")
+    print(f"   - Total geral: {rep_total}")
+    if replication_errors_list:
+        print(f"   - Lista de erros operacionais: {replication_errors_list}")
+    print(f"   - Linhas da tabela encontradas: {len(table_rows)}")
+
+    # Ensure rep_ok is not negative
+    if rep_ok < 0:
+        rep_ok = 0
+
+    # Determine AD replication status display with icons.
+    if rep_fail == 0:
+        rep_status_display = "<i class='fas fa-check-circle text-green-500'></i> Sucesso"
+    else:
+        rep_status_display = "<i class='fas fa-times-circle text-red-500'></i> Erro"
 
 # Debug das novas métricas
+if rep_primary_report is not None:
+    rep_ok = rep_primary_report['ok']
+    rep_fail = rep_primary_report['problem']
+    rep_total = rep_primary_report['controllers']
+    rep_taxa_ok = (rep_ok / rep_total * 100) if rep_total else 0
+    rep_status_display = html.escape(rep_primary_report['status'])
+
 print(f"[CHECK] Debug VMs:")
 print(f"   - VMs Online: {vms_online}")
 print(f"   - VMs Offline: {vms_offline}")
@@ -6665,7 +6686,8 @@ for file in REGIONAL_HTMLS_DIR.glob("*.html"):
     file.unlink() # Remove cada arquivo HTML regional
 if GPS_HTML.exists():
     GPS_HTML.unlink() # Remove o arquivo HTML do GPS
-if REPLICACAO_HTML.exists():
+from services.replication_report_storage import legacy_allowed as _replication_legacy_allowed
+if _replication_legacy_allowed() and REPLICACAO_HTML.exists():
     REPLICACAO_HTML.unlink() # Remove o arquivo HTML do resumo de replicação
 if UNIFI_HTML.exists():
     UNIFI_HTML.unlink() # Remove o arquivo HTML dos dados das APs UniFi

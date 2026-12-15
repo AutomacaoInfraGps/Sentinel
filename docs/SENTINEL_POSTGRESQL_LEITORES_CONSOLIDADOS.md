@@ -67,6 +67,17 @@ valida o SQL atual sem criar eventos, acessar JSON legado ou alterar contadores
 de acoes. As saidas e o arquivo de status nao incluem usuarios, IDs, mensagens
 ou conteudo de estados; somente indicadores, contagens e horarios agregados.
 
+## Replicacao Com Persistencia SQL Exclusiva
+
+O dominio `replicacao_declarada` tambem reconhece a autoridade primaria quando
+configurada. Usa a telemetria do worker existente, sem adicionar dominio/worker.
+Revisao, horario de persistencia e contagens por fonte sao conferidos: local e
+publica nao sao somados como controladores unicos. Fonte ausente e null, nao zero.
+Prontidao SQL nao comprova saude do AD, coleta real ou uso da tela. Status antigo,
+vencido ou invalido nao e aceito como prontidao primaria. O comando padrao continua
+sem SQL; `audit_replication_reader.py --check-database` confere explicitamente a
+autoridade sem ler arquivos de origem. A ativacao exige ensaio e corte proprios.
+
 ## Certificados Com Persistencia SQL Exclusiva
 
 Quando o backend primario do relatorio estiver configurado, o dominio

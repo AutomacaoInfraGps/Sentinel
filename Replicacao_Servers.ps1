@@ -20,20 +20,26 @@ if (-not $JsonPath)         { $JsonPath         = Join-Path $BasePublic 'data\re
 if (-not $HtmlPath)         { $HtmlPath         = Join-Path $BasePublic 'output\replsummary.html' }
 if (-not $HtmlFragmentPath) { $HtmlFragmentPath = Join-Path $BasePublic 'output\replsummary_fragment.html' }
 
+. (Join-Path $PSScriptRoot 'scripts\replicacao\ReplicationPublication.ps1')
+$publication = Start-ReplicationPublication $PSScriptRoot 'publica' $JsonPath
+
 # Cria pastas
 $JsonDir = Split-Path -Parent $JsonPath
 $HtmlDir = Split-Path -Parent $HtmlPath
 $FragDir = Split-Path -Parent $HtmlFragmentPath
-New-Item -ItemType Directory -Force -Path $JsonDir | Out-Null
-New-Item -ItemType Directory -Force -Path $HtmlDir | Out-Null
-New-Item -ItemType Directory -Force -Path $FragDir | Out-Null
+if (-not $publication.Primary) {
+    New-Item -ItemType Directory -Force -Path $JsonDir | Out-Null
+    New-Item -ItemType Directory -Force -Path $HtmlDir | Out-Null
+    New-Item -ItemType Directory -Force -Path $FragDir | Out-Null
 
-Write-Host "JSON:        $JsonPath"
-Write-Host "HTML:        $HtmlPath"
-Write-Host "HTML (frag): $HtmlFragmentPath"
+    Write-Host "JSON:        $JsonPath"
+    Write-Host "HTML:        $HtmlPath"
+    Write-Host "HTML (frag): $HtmlFragmentPath"
+}
 
 # Executa repadmin /replsummary
 $saida = & repadmin /replsummary 2>&1
+$replicationExitCode = $LASTEXITCODE
 if ($null -eq $saida) { $saida = @() }
 
 # Parse
@@ -164,6 +170,12 @@ $jsonData = [ordered]@{
 }
 
 # Grava
+if ($publication.Primary) {
+    Complete-ReplicationPublication $PSScriptRoot 'publica' $publication $jsonData `
+        $dados.Count $replicationExitCode $JsonPath
+    return
+}
+Assert-ReplicationLegacyAllowed $PSScriptRoot
 $jsonData       | ConvertTo-Json -Depth 6 | Out-File -FilePath $JsonPath -Encoding UTF8
 $htmlCompleto   | Out-File -FilePath $HtmlPath -Encoding UTF8
 $fragmento      | Out-File -FilePath $HtmlFragmentPath -Encoding UTF8

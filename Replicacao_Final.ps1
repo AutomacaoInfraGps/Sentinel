@@ -3,10 +3,13 @@
 # Data: 24/07/2025
 
 # Define o caminho do arquivo JSON (usando ~ para o perfil do usuário)
+. (Join-Path $PSScriptRoot 'scripts\replicacao\ReplicationPublication.ps1')
+$publication = Start-ReplicationPublication $PSScriptRoot 'local'
 $jsonPath = "$env:USERPROFILE\Desktop\replicacao.json"
 
 # Executa o comando repadmin e captura a saída
 $output = repadmin /replsummary
+$replicationExitCode = $LASTEXITCODE
 
 # Cria listas para armazenar os dados
 $servidores = @()
@@ -156,6 +159,12 @@ $replicacaoData = @{
 }
 
 # Converte para JSON e salva
+if ($publication.Primary) {
+    Complete-ReplicationPublication $PSScriptRoot 'local' $publication $replicacaoData `
+        $servidores.Count $replicationExitCode
+    return
+}
+Assert-ReplicationLegacyAllowed $PSScriptRoot
 $jsonContent = $replicacaoData | ConvertTo-Json -Depth 4
 # Usa ASCII para evitar problemas com BOM
 $jsonContent | Out-File -FilePath $jsonPath -Encoding ascii

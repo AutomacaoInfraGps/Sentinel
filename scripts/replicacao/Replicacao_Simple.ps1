@@ -1,4 +1,8 @@
 # Define o caminho do JSON
+$replicationProjectRoot = (Split-Path -Parent (Split-Path -Parent $PSScriptRoot))
+. (Join-Path $replicationProjectRoot 'scripts\replicacao\ReplicationPublication.ps1')
+Assert-ReplicationLegacyAllowed $replicationProjectRoot
+
 $caminhoJson = "$env:USERPROFILE\Desktop\Automação\data\replicacao_ad.json"
 Write-Host "Caminho do JSON: $caminhoJson"
 
@@ -70,6 +74,7 @@ $jsonData = @{
 }
 
 # Exporta o JSON
+Assert-ReplicationLegacyAllowed $replicationProjectRoot
 $jsonData | ConvertTo-Json -Depth 4 | Out-File -FilePath $caminhoJson -Encoding UTF8
 Write-Host "Dados JSON salvos em: $caminhoJson"
 

@@ -58,6 +58,18 @@ def read():
     return ReplicationReportRepository().read_published()
 
 
+def primary_counts(payload):
+    result = {}
+    for source in ('local', 'publica'):
+        document = payload[source]
+        if document is None:
+            result[source] = None
+        else:
+            rows = document['servidores'] if 'servidores' in document else document['detalhes']['controladores']
+            result[source] = len(rows)
+    return result
+
+
 def selected_payload():
     from scripts.database.audit_replication_sources import predict_selection
     from copy import deepcopy

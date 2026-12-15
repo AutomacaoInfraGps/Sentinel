@@ -64,8 +64,8 @@ IP, credenciais ou documentos integrais. Nao acessa SQL, cofre ou equipamentos.
 
 ## Etapas Restantes
 
-Depois de conferir a simulacao, integrar telemetria primaria, carga/ensaio e
-ativacao controlada. Ainda NAO selecionar SQL, criar flags ou retirar arquivos.
+Depois do ensaio isolado aprovado, preparar carga de producao e ativacao
+controlada. Ainda NAO selecionar SQL, criar flags ou retirar arquivos.
 A selecao de fonte
 e normalizacao de apresentacao atuais nao devem ser alteradas pela persistencia.
 Preparar carga/ensaio com rollback e corte retomavel com backup.
@@ -87,8 +87,8 @@ A tela `/replicacao` le as duas fontes no mesmo snapshot SQL, aplica a regra
 existente e usa a apresentacao atual sem normalizar ou inferir identidades.
 Falha SQL retorna 503 e aviso de indisponibilidade, sem ler JSON nem exibir
 ausencia de falhas como confirmada. O leitor opcional do espelho e desabilitado
-nesse modo, inclusive em chamada direta de fetch; status primario ainda precisa
-ser integrado ao worker/consolidado antes da ativacao.
+nesse modo, inclusive em chamada direta de fetch. O worker existente publica
+status primario, descrito abaixo, sem criar outro worker.
 
 O refresh direto captura a revisao ANTES de executar a coleta. Publica local e
 publica juntas em um commit, como o fluxo web anteriormente publicava o mesmo
@@ -167,10 +167,51 @@ lidos nem removidos pelo cleanup de replicacao no modo primario/invalido.
 
 A chamada existente ao script publico durante executar_tudo permanece: agora
 esse mesmo coletor publica no SQL quando o backend for ativado. Nao cria tarefa,
-nao muda periodicidade e nao acessa outras bases. Telemetria primaria e ensaio
-isolado ainda precisam ser preparados antes do corte.
+nao muda periodicidade e nao acessa outras bases. O ensaio isolado precisa
+ser confirmado pelo operador antes de preparar o corte.
 
 Testes PowerShell fazem parsing sem executar os scripts; os testes de fluxo
 executam os corpos reais com repadmin, Python/SQL e escrita substituidos por
 fakes locais. Cobrem ordem preflight/coleta/publicacao, modo legado, erro de
 coleta, nenhuma linha e commit falho. Nenhum teste usa AD, banco ou tarefa reais.
+
+## Telemetria E Ensaio Isolado
+
+O worker de replicacao existente publica `persistencia_sql_preparada` no modo
+primario, com revisao, persistencia com fuso e contagem separada de cada fonte.
+Fonte ausente e null, lista vazia inicializada e zero. A soma das duas fontes
+nao e quantidade de controladores unicos. Erro SQL/configuracao invalida nunca
+publica prontidao ou zeros saudaveis. Nao afirma uso da tela nem nova coleta.
+O consolidado `audit_readers.py` reconhece o mesmo dominio `replicacao_declarada`;
+permanecem 17 dominios. Le apenas status/configuracao, sem SQL, no modo padrao.
+`audit_replication_reader.py --check-database` consulta a autoridade explicitamente,
+sem abrir JSON operacional nem executar AD/repadmin. Valores livres nao sao exportados.
+
+`migrate_replication_report.py` sem argumentos simula as duas fontes correntes.
+`--source COPIA` espera um unico documento congelado com local e publica, nao
+um arquivo individual. `--check-database` nao le origens; `--verify-source` junto
+dele compara os dois documentos completos, mantendo campos, tipos e ordem.
+O CLI desta etapa NAO expoe --apply nem seleciona backend.
+
+`--rehearse-db BANCO --source COPIA --expected-digest DIGEST` aceita somente
+nome de banco isolado aprovado. Conexoes recusam autocommit e SEMPRE terminam
+com rollback/close. A autoridade deve estar vazia antes e depois. O ensaio compara
+privadamente as tres tabelas do espelho 019 e o marcador 020 antes/depois; seus
+conteudos ou hashes nao sao publicados. A carga revertida conserva a revisao 1
+apenas dentro da transacao, nao como gravacao persistida no destino.
+
+`rehearse_replication_report.ps1` exige Rigel/producao e mesma conta da tarefa web.
+Congela ambas as fontes em documento novo na pasta de backup restrita; nenhuma
+permissao e ampliada antes de salvar conteudo sensivel. Leitura sequencial com
+conferencia de bytes nao e captura atomica entre escritores.
+Com `-ExpectedDigest`, a copia precisa corresponder exatamente ao digest revisado.
+Sem esse parametro, mostra a simulacao congelada e exige ENSAIAR antes de backup
+ou criacao de banco. Isso evita exigir um digest antigo enquanto a coleta corrente
+continua atualizando horarios. A confirmacao nao aprova saude real do AD.
+
+O script cria dump novo, confere catalogo, restaura com proprietarios/grants em
+banco restrito, aplica 043 SOMENTE nele e roda a carga revertida. Preserva banco
+temporario, dump e copia. Nao para web, nao cria flags, nao altera roles globais,
+nao consulta AD e nao aplica 043 em sentinel. -SomentePlano nao tem efeitos.
+Erro deve ser conferido, nao repetido automaticamente. A senha solicitada e de
+sentinel_admin existente, nao de AD ou da chave recuperavel de VMs.

@@ -1,4 +1,8 @@
 # Script para capturar a saída do repadmin /replsummary e converter para JSON
+$replicationProjectRoot = (Split-Path -Parent (Split-Path -Parent $PSScriptRoot))
+. (Join-Path $replicationProjectRoot 'scripts\replicacao\ReplicationPublication.ps1')
+Assert-ReplicationLegacyAllowed $replicationProjectRoot
+
 # Autor: Assistente IA
 # Data: 24/07/2025
 
@@ -17,6 +21,7 @@ $output = repadmin /replsummary | Out-String
 
 # Salva a saída bruta para debug
 $rawOutputPath = "$dataDir\repadmin_raw.txt"
+Assert-ReplicationLegacyAllowed $replicationProjectRoot
 $output | Out-File -FilePath $rawOutputPath -Encoding utf8
 Write-Host "Saída bruta salva em: $rawOutputPath"
 
@@ -157,6 +162,7 @@ $replicacaoData = @{
 
 # Converte para JSON e salva
 $jsonContent = $replicacaoData | ConvertTo-Json -Depth 4
+Assert-ReplicationLegacyAllowed $replicationProjectRoot
 $jsonContent | Out-File -FilePath $jsonPath -Encoding utf8
 Write-Host "Dados JSON salvos em: $jsonPath"
 
