@@ -167,3 +167,46 @@ ensaio isolado com rollback, bloqueio transacional de escritores legados,
 telemetria/auditoria primaria e verificacao dos tratamentos externos do mapa e
 notificacoes para nao anunciar ausencia de alertas quando o dominio falhar.
 A lista de caminhos acima nao afirma inventario completo de escritores externos.
+
+## Carga Preparada E Ensaio Isolado
+
+`scripts/database/migrate_admin_observation.py` reutiliza a simulacao completa
+por padrao. `--check-database` le somente a autoridade SQL; nao exige o JSON
+quando `--verify-source` nao for solicitado. A verificacao com origem compara
+o documento inteiro, incluindo listas, indicadores, motivos e eventos.
+
+`--rehearse-db` aceita somente nomes
+`sentinel_admin_observation_rehearsal_YYYYMMDD_HHMMSS_mmm`. A conexao valida
+database, conta `sentinel_collector` e porta; rejeita autocommit e sempre chama
+rollback e close, mesmo com erro. Confere autoridade inicialmente vazia,
+executa a carga integral, verifica que voltou a ficar vazia e compara em privado
+o espelho 016/017 e a autoridade de baseline 041 antes/depois. Nenhum conteudo
+dessas tabelas e exportado no retorno.
+
+O caminho de carga real `--apply` foi preparado, mas NAO deve ser executado
+nesta etapa. Exige digest, origem canonica, web parada, confirmacao de escritores
+externos e conta de execucao. Nao cria flags nem ativa backend. Qualquer retorno
+incerto exige conferencia SQL, nunca repeticao automatica. A ativacao exclusiva
+continua bloqueada ate completar os itens pendentes da secao anterior.
+
+O operador executa somente:
+
+```powershell
+& 'C:\Automacao\scripts\database\rehearse_admin_observation.ps1'
+```
+
+O script exige Rigel/producao e a mesma identidade Windows da tarefa web. Cria
+pasta restrita antes de copiar o cache; imprime somente a simulacao agregada e
+pede `ENSAIAR`. Com `-ExpectedDigest`, exige igualdade com a captura congelada;
+sem esse argumento, o operador revisa a captura atual e confirma antes do backup
+e criacao do banco. Isso evita exigir que um cache vivo mantenha o digest antigo.
+
+Depois faz backup novo, confere o catalogo, cria banco isolado sem acesso PUBLIC,
+restaura dados, ownership e permissoes, aplica 044 somente nele e executa o ensaio
+com rollback. Banco e pasta sao mantidos para conferencia. A restauracao desse
+dump e efetivamente testada nesse banco; isso nao equivale a recuperacao integral
+do host ou das credenciais DPAPI. Web e escritores nao sao parados; o banco de
+producao recebe somente leituras para preflight e backup, nao carga ou DDL.
+
+Nao repetir o ensaio automaticamente se houver erro. Enviar somente etapa e
+retorno agregado; nao enviar JSON bruto, eventos, nomes de contas ou senhas.
