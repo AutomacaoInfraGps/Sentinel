@@ -83,6 +83,13 @@ def inspect_reader(domain, module_name, now=None):
     active = None
     try:
         reader = import_module('services.' + module_name)
+        if domain == 'monitor_admins':
+            from services import admin_observation_storage
+            if admin_observation_storage.enabled():
+                active = True
+                status = json.loads(reader.STATUS_PATH.read_text(encoding='utf-8-sig'))
+                return summarize_admin_observation_primary_status(
+                    status, now=now or datetime.now(timezone.utc), max_age=reader.SNAPSHOT_TTL_SECONDS)
         if domain == 'replicacao_declarada':
             from services import replication_report_storage
             if replication_report_storage.enabled():
@@ -143,6 +150,29 @@ def summarize_certificate_primary_status(status, *, now, max_age):
     return {**result, 'backend': 'postgresql_exclusivo', 'fallback_local_permitido': False,
             'registros_confirmados': count if prepared else None, 'revisao': revision if prepared else None,
             'contagens_sao_registros_nao_certificados_unicos': True,
+            'prontidao_nao_comprova_coleta_ou_uso_na_tela': True}
+
+
+def summarize_admin_observation_primary_status(status, *, now, max_age):
+    if status.get('backend') != 'postgresql_exclusivo' or status.get('fallback_local_permitido') is not False:
+        raise ValueError()
+    prepared = status.get('modo') == 'persistencia_sql_preparada'
+    counts, revision = status.get('contagens_observadas'), status.get('revisao')
+    if prepared:
+        expected = {'dispositivos', 'contas_observadas', 'eventos', 'consultas_validas_declaradas',
+                    'consultas_invalidas_declaradas', 'consultas_sem_confirmacao'}
+        if (type(revision) is not int or revision < 1 or not isinstance(counts, dict)
+                or set(counts) != expected or any(type(value) is not int or value < 0 for value in counts.values())
+                or sum(counts[name] for name in ('consultas_validas_declaradas', 'consultas_invalidas_declaradas',
+                                               'consultas_sem_confirmacao')) != counts['dispositivos']
+                or _time(status['relatorio_persistido_em']) > now):
+            raise ValueError()
+    normalized = dict(status)
+    normalized['modo'] = 'leitura_preparada' if prepared else 'indisponivel'
+    result = summarize_status(normalized, active=True, surfaces=(), max_age=max_age, now=now)
+    return {**result, 'backend': 'postgresql_exclusivo', 'fallback_local_permitido': False,
+            'contagens_observadas': counts if prepared else None, 'revisao': revision if prepared else None,
+            'contagens_nao_sao_pessoas_unicas': True, 'baseline_aprovada_nao_consultada': True,
             'prontidao_nao_comprova_coleta_ou_uso_na_tela': True}
 
 

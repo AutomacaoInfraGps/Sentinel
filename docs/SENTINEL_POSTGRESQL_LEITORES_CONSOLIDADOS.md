@@ -67,6 +67,19 @@ valida o SQL atual sem criar eventos, acessar JSON legado ou alterar contadores
 de acoes. As saidas e o arquivo de status nao incluem usuarios, IDs, mensagens
 ou conteudo de estados; somente indicadores, contagens e horarios agregados.
 
+## Observacoes De Admins Com Persistencia SQL Exclusiva
+
+O dominio existente `monitor_admins` reconhece a autoridade de observacoes 044
+quando configurada. O worker existente publica somente contagens, revisao e
+horario de persistencia; nao consulta a baseline nessa verificacao. O consolidado
+le esse status sem SQL e mantem 17 dominios. Status antigo, incoerente, com
+diagnostico ou fora da validade nao comprova prontidao primaria. Uma falha nao
+vira contagem zero de contas ou dispositivos.
+
+`audit_admin_reader.py --check-database` confere explicitamente o SQL, sem
+JSON, equipamentos, aprovacao ou eventos brutos. Contas observadas nao sao
+pessoas unicas nem aprovacoes. Prontidao nao comprova coleta ou uso da tela.
+
 ## Replicacao Com Persistencia SQL Exclusiva
 
 O dominio `replicacao_declarada` tambem reconhece a autoridade primaria quando

@@ -112,14 +112,16 @@ def read_audit_snapshot():
                 'escopo': 'evidencia_admins_e_baseline_separadas', 'contagens_sao_payloads_nao_contas': True}
 
 
-def _publish_status(mode, diagnostic):
+def _publish_status(mode, diagnostic, *, primary=None):
     STATUS_PATH.parent.mkdir(parents=True, exist_ok=True)
     descriptor, temporary = tempfile.mkstemp(dir=STATUS_PATH.parent, prefix='.admins-read-', suffix='.tmp')
     try:
         with os.fdopen(descriptor, 'w', encoding='utf-8') as stream:
             json.dump({'modo': mode, 'consultado_em_utc': _now().isoformat(),
                        'diagnostico': diagnostic if diagnostic in FAILURE_CODES else None,
-                       'leituras_observadas': read_audit_snapshot()}, stream, allow_nan=False)
+                       'leituras_observadas': read_audit_snapshot() if primary is None else {
+                           'desde_inicio_processo_em_utc': _started_at, 'por_superficie': {}},
+                       **(primary or {})}, stream, allow_nan=False)
         os.replace(temporary, STATUS_PATH)
     finally:
         if os.path.exists(temporary):
@@ -128,6 +130,13 @@ def _publish_status(mode, diagnostic):
 
 def refresh(logger=None):
     global _snapshot, _loaded_at
+    from services import admin_observation_storage as storage
+    from services.admin_observation_repository import AdminObservationError
+    try:
+        if storage.enabled():
+            return _refresh_primary(logger)
+    except AdminObservationError:
+        return _refresh_primary(logger, invalid_config=True) if allowed_runtime() else False
     snapshot, diagnostic = None, None
     if enabled():
         try:
@@ -146,6 +155,33 @@ def refresh(logger=None):
             if logger:
                 logger.warning('Telemetria administrativa SQL indisponivel; cache local preservado.')
     return snapshot is not None
+
+
+def _refresh_primary(logger=None, *, invalid_config=False):
+    global _snapshot, _loaded_at
+    from services import admin_observation_storage as storage
+    data = {'backend': 'postgresql_exclusivo', 'fallback_local_permitido': False,
+            'contagens_observadas': None, 'revisao': None, 'relatorio_persistido_em': None}
+    diagnostic = None
+    with _lock:
+        _snapshot, _loaded_at = None, None
+    try:
+        if invalid_config or not allowed_runtime():
+            raise AdminReadError('falha_na_leitura')
+        snapshot = storage.read(storage.SOURCE_PATH)
+        counts = storage.primary_counts(snapshot.payload)
+        data.update(contagens_observadas=counts, revisao=snapshot.revision,
+                    relatorio_persistido_em=snapshot.stored_at.isoformat())
+    except Exception:
+        diagnostic = 'falha_na_leitura'
+    if allowed_runtime():
+        try:
+            _publish_status('persistencia_sql_preparada' if diagnostic is None else 'indisponivel',
+                            diagnostic, primary=data)
+        except Exception:
+            if logger:
+                logger.warning('Telemetria primaria do Monitor de Admins indisponivel.')
+    return diagnostic is None
 
 
 def _catalog():

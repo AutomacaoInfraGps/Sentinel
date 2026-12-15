@@ -210,3 +210,53 @@ producao recebe somente leituras para preflight e backup, nao carga ou DDL.
 
 Nao repetir o ensaio automaticamente se houver erro. Enviar somente etapa e
 retorno agregado; nao enviar JSON bruto, eventos, nomes de contas ou senhas.
+
+## Ensaio Confirmado No Rigel
+
+Em 15/12/2026, apos publicar `02e800a3`, o operador confirmou o ensaio com
+52 dispositivos, 220 contas e 3 eventos, digest
+`c446e5839e6f3ad6252e945e31d1aa7df09209ce0cb3a1a7974c17530164791b`.
+O retorno confirmou rollback, autoridade isolada vazia e espelho/baseline
+preservados. Banco mantido:
+`sentinel_admin_observation_rehearsal_20261215_153323_652`.
+Pasta restrita:
+`E:\Sentinel\PostgreSQL\backups\admin-observation-rehearsal-20261215_153323_652`.
+Nenhuma ativacao, parada de web ou nova consulta de equipamentos ocorreu.
+Nao repetir o ensaio por causa das alteracoes abaixo.
+
+## Indisponibilidade E Auditoria Primaria
+
+O worker existente do `admin_reader` passa a conferir a autoridade primaria
+quando selecionada e publica `persistencia_sql_preparada` no mesmo status.
+Nao cria worker adicional nem registra contas, nomes, motivos ou eventos brutos.
+Publica somente revisao, horario de persistencia e contagens de dispositivos,
+contas, eventos e situacoes da consulta. Falha ou flags invalidas limpam essas
+contagens para null; nao reutilizam o espelho como resultado primario.
+
+`audit_admin_reader.py` seleciona automaticamente a auditoria primaria. Sem
+argumentos, le somente configuracao e telemetria, sem SQL. `--check-database`
+confere diretamente a autoridade sem ler o JSON ou a baseline. Falha explicita
+no SQL invalida a prontidao dessa consulta, mesmo com status anterior recente.
+`audit_readers.py` reconhece o modo no dominio existente `monitor_admins`, sem
+alterar o total de 17 leitores. Exige contagens inteiras coerentes, revisao,
+horarios com fuso e status recente; prontidao nao comprova coleta, aprovacao
+ou interacao no navegador.
+
+Na resposta do mapa, os admins sao reprojectados do SQL apos o filtro de escopo,
+usando o resolvedor regional existente e somente as regionais permitidas.
+Cache derivado antigo nao fornece as observacoes de admins no modo exclusivo.
+Consulta declarada indisponivel aparece como desconhecida, nao online. Falha SQL
+propaga erro antes do ramo que devolveria cache antigo como resposta valida.
+
+Nas notificacoes, a leitura primaria ocorre antes do cache operacional. Os
+registros regionais ja filtrados por escopo recebem o estado SQL somente com
+correspondencia exata e unica de nome/chave; ausencia ou ambiguidade fica
+desconhecida, sem inventar vinculos ou exclusoes. A consulta de divergencias
+centrais permanece restrita ao operador. Os retornos nao incluem listas de contas.
+A API de estado operacional usa a mesma projecao apos o filtro de escopo e
+tambem recusa leitura SQL indisponivel antes de carregar o resumo derivado.
+
+Esta publicacao ainda nao ativa o backend. A etapa seguinte deve fechar o
+bloqueio transacional de escritores legados e preparar o corte retomavel com
+backup atual, conferencia SQL e retirada restrita do JSON. Nao criar flags
+manualmente ou repetir a carga de ensaio na producao.

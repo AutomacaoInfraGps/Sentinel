@@ -5273,11 +5273,46 @@ def _mapa_projetar_antenas_leitura(payload, *, audit_surface):
     return changed
 
 
+def _mapa_projetar_admins_primarios(payload, *, binding_regionals=None):
+    from services import admin_observation_storage
+    if not admin_observation_storage.enabled():
+        return False
+    snapshot = admin_observation_storage.read(PROJECT_ROOT / 'output/dashboard_admins_cache.json').payload
+    regionais = {item['codigo']: item for item in payload.get('regionais') or [] if item.get('codigo')}
+    bindings = ({item['codigo']: item for item in binding_regionals if item.get('codigo')}
+                if binding_regionals is not None else regionais)
+    for regional in regionais.values():
+        regional['admins'] = []
+    for key, device in snapshot['dispositivos'].items():
+        if device.get('tipo') in {'fortimanager', 'fortianalyzer'}:
+            continue
+        code = (_mapa_encontrar_regional_por_nome(bindings, key)
+                or _mapa_encontrar_regional_por_nome(bindings, device.get('nome')))
+        if code not in regionais:
+            continue
+        unavailable = device.get('consulta_valida') is not True or device.get('consulta_indisponivel') is True
+        alert = bool(device.get('novos') or device.get('removidos') or device.get('offline') or device.get('sem_permissao'))
+        if any(item.get('status_disponibilidade') in {'offline', 'inativo'}
+               for item in regionais[code].get('firewalls') or []):
+            alert = False
+        regionais[code]['admins'].append({
+            'nome': device.get('nome') or key, 'ip': '',
+            'descricao': f'{len(device["admins"])} admin(s)',
+            'status': 'desconhecido' if unavailable else 'offline' if alert else 'online',
+            'ultima_verificacao': snapshot.get('atualizado_em'),
+        })
+    payload.setdefault('fontes', {})['admins'] = 'postgresql_exclusivo'
+    return True
+
+
 def _mapa_filtrar_payload_leitura(payload, *, audit_surface='mapa'):
     """Project operational evidence only into the scoped response copy, never its source cache."""
     groups = _current_user_groups()
     available_regionals = _available_regional_codes()
     filtered = filter_map_payload(payload, groups, available_regionals)
+    from services import admin_observation_storage
+    admins_changed = (_mapa_projetar_admins_primarios(filtered, binding_regionals=payload.get('regionais') or [])
+                      if admin_observation_storage.enabled() else False)
     try:
         filtered['regionais'] = [_regional_metadata_leitura_sql(item, audit_surface=audit_surface)
                                  for item in filtered.get('regionais') or []]
@@ -5332,12 +5367,12 @@ def _mapa_filtrar_payload_leitura(payload, *, audit_surface='mapa'):
     links_changed = _mapa_projetar_links_leitura(filtered, audit_surface=audit_surface)
     _mapa_projetar_firewalls_leitura(filtered, audit_surface=audit_surface)
     antennas_changed = _mapa_projetar_antenas_leitura(filtered, audit_surface=audit_surface)
-    if changed or switches_changed or links_changed:
+    if changed or switches_changed or links_changed or admins_changed:
         _mapa_recalcular_regionais({item['codigo']: item for item in filtered.get('regionais') or []})
     elif antennas_changed:
         _mapa_recalcular_regionais({item['codigo']: item for item in filtered.get('regionais') or []
                                    if item['codigo'] in antennas_changed})
-    if changed or switches_changed or links_changed or antennas_changed:
+    if changed or switches_changed or links_changed or antennas_changed or admins_changed:
         filtered = filter_map_payload(filtered, groups, available_regionals)
     try:
         from services import wlan_reader
@@ -5368,6 +5403,7 @@ def _mapa_filtrar_payload_leitura(payload, *, audit_surface='mapa'):
 @login_required
 def api_mapa_dados():
     """Dados consolidados para o mapa de monitoramento."""
+    from services.admin_observation_repository import AdminObservationError
     try:
         force_refresh = str(request.args.get("refresh") or "").strip().lower() in {"1", "true", "yes", "on"}
         cached, idade = _mapa_carregar_cache()
@@ -5400,6 +5436,8 @@ def api_mapa_dados():
         dados["cache_status"] = "fresh"
         dados["cache_idade_segundos"] = 0
         return jsonify(_mapa_filtrar_payload_leitura(dados))
+    except AdminObservationError:
+        raise
     except Exception as exc:
         current_app.logger.exception("Falha ao montar dados do mapa")
         cached, idade = _mapa_carregar_cache()
@@ -5495,10 +5533,17 @@ def api_fluxo_neural_exportar_xlsx():
 @login_required
 def api_operational_state():
     """Estado operacional comum consumido pelas visoes do Sentinel."""
+    from services import admin_observation_storage
+    primary_admins = (admin_observation_storage.read(PROJECT_ROOT / 'output/dashboard_admins_cache.json').payload
+                      if admin_observation_storage.enabled() else None)
     payload = load_operational_state()
     if not payload:
         return jsonify({"success": False, "message": "Estado operacional ainda nao inicializado."}), 404
     payload = filter_operational_payload(payload, _current_user_groups(), _available_regional_codes())
+    if primary_admins is not None:
+        admins = payload.setdefault('groups', {}).setdefault('admins', {})
+        admins['records'] = _notification_project_primary_admins(admins.get('records') or [], primary_admins)
+        admins['fonte'] = 'postgresql_exclusivo'
     payload["success"] = True
     return jsonify(payload)
 
@@ -5688,8 +5733,34 @@ def _projetar_antenas_notificacoes(records):
     return projected
 
 
+def _notification_project_primary_admins(records, snapshot):
+    # Keep existing scoped regional bindings; never assign a new regional by guessing.
+    devices = snapshot['dispositivos']
+    result = []
+    for record in records:
+        name = record.get('nome')
+        candidates = [device for key, device in devices.items()
+                      if name and (key == name or device.get('nome') == name)
+                      and device.get('tipo') == 'fortigate']
+        item = dict(record)
+        if len(candidates) != 1:
+            item.update(status='desconhecido', descricao='Consulta administrativa nao confirmada')
+        else:
+            device = candidates[0]
+            unavailable = device.get('consulta_valida') is not True or device.get('consulta_indisponivel') is True
+            alert = bool(device.get('novos') or device.get('removidos') or device.get('sem_permissao') or device.get('offline'))
+            item.update(status='desconhecido' if unavailable else 'alerta' if alert else 'online',
+                        descricao=f'{len(device["admins"])} admin(s)',
+                        ultima_verificacao=snapshot.get('atualizado_em'))
+        result.append(item)
+    return result
+
+
 def _notification_payload():
     """Projeta os alertas ja coletados, com escopo e leitura do usuario atual."""
+    from services import admin_observation_storage
+    primary_admins = (admin_observation_storage.read(PROJECT_ROOT / 'output/dashboard_admins_cache.json').payload
+                      if admin_observation_storage.enabled() else None)
     state = load_operational_state()
     groups = state.get("groups") or {}
     notification_groups = {"links", "vpns", "aps", "switches", "firewalls", "servidores", "admins"}
@@ -5713,6 +5784,9 @@ def _notification_payload():
     records_by_group["servidores"] = _reconcile_notification_servers(
         records_by_group.get("servidores") or []
     )
+    if primary_admins is not None:
+        records_by_group['admins'] = _notification_project_primary_admins(
+            records_by_group.get('admins') or [], primary_admins)
     if "vpns" not in stale_groups:
         records_by_group["vpns"] = fortimanager_vpn_reader.project_records(
             records_by_group.get("vpns") or [], audit_surface='notificacoes',

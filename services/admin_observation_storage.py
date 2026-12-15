@@ -62,6 +62,18 @@ def read(path=SOURCE_PATH):
     return AdminObservationRepository().read_published()
 
 
+def primary_counts(payload):
+    from services.admin_observation_repository import validate_report
+    payload = validate_report(payload)
+    devices = payload['dispositivos']
+    return {'dispositivos': len(devices),
+            'contas_observadas': sum(len(device['admins']) for device in devices.values()),
+            'eventos': len(payload.get('admin_eventos', [])),
+            'consultas_validas_declaradas': sum(device.get('consulta_valida') is True for device in devices.values()),
+            'consultas_invalidas_declaradas': sum(device.get('consulta_valida') is False for device in devices.values()),
+            'consultas_sem_confirmacao': sum(device.get('consulta_valida') is None for device in devices.values())}
+
+
 @dataclass(repr=False)
 class Publication:
     source: Path
