@@ -134,7 +134,36 @@ retry nem escrita JSON. A leitura SQL retorna tambem o horario de persistencia,
 que nao substitui `atualizado_em` nem `ultima_coleta_valida` declarados na fonte.
 O ramo legado usa substituicao atomica do JSON, sem mudar as regras de coleta.
 
-Esta camada ainda nao esta ligada ao web, mapa/notificacoes ou worker do
-espelho. Nao criar flags, parar a web, rodar nova simulacao no Rigel ou aplicar
-DDL por causa desta publicacao. A proxima implementacao e integrar os consumidores
-e bloquear o publicador antigo antes de permitir ativacao.
+A publicacao inicial dessa camada ainda nao a ligava ao web, mapa/notificacoes
+ou worker do espelho. A integracao posterior esta descrita abaixo. Nao criar
+flags, parar a web, rodar nova simulacao no Rigel ou aplicar DDL por causa
+desta preparacao.
+
+## Integracao Dos Consumidores Conhecidos
+
+A implementacao seguinte conecta o caminho conhecido `listar_admin_logins`
+ao token de publicacao, antes de qualquer consulta ao FMG/FGT/FAZ. No modo SQL,
+usa o estado anterior do token para reconciliar as contas e remocoes pendentes;
+os dois caminhos de gravacao (atualizacao automatica e tela) passam esse token
+para `_salvar_cache_dashboard`. Uma chamada sem token nao grava no modo SQL.
+Falha ou conflito de commit propaga erro, sem anunciar atualizacao confirmada.
+
+`_carregar_cache_dashboard('admins')` e o carregamento de admins do mapa passam
+a ler a autoridade no modo exclusivo. O leitor opcional anterior nao reprojeta
+esse payload nem substitui a baseline. Erros SQL/configuracao saem antes dos
+tratamentos legados que retornavam cache vazio. O contrato HTTP e 409 para
+conflito, 400 para payload invalido e 503 para indisponibilidade, sem dados brutos.
+No modo primario, invalidar cache apos aprovar conta nao apaga a reconciliacao;
+as rotas de aprovacao ja redirecionam para `refresh=1`.
+
+O publicador do espelho 016/017 e o leitor opcional recusam o modo primario
+antes de ler os JSONs ou conectar ao SQL antigo. As regras de duas coletas FGT,
+interrupcao por falha e preservacao FAZ continuam sendo as existentes; testes
+executam a rota real extraida por AST com dispositivos e banco sinteticos.
+Nenhum teste consulta equipamentos ou importa o aplicativo de producao.
+
+Nao ativar ainda. Permanecem para a etapa de corte: carga/conferencia SQL,
+ensaio isolado com rollback, bloqueio transacional de escritores legados,
+telemetria/auditoria primaria e verificacao dos tratamentos externos do mapa e
+notificacoes para nao anunciar ausencia de alertas quando o dominio falhar.
+A lista de caminhos acima nao afirma inventario completo de escritores externos.

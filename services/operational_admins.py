@@ -71,6 +71,9 @@ def prepare_admin_snapshot(catalog, baseline_path, captured_at):
 
 
 def read_current_snapshot(source_timezone=None, captured_at=None):
+    from services import admin_observation_storage
+    if admin_observation_storage.enabled():
+        raise SnapshotError('Espelho legado de observacoes bloqueado no modo primario.')
     if source_timezone is None:
         settings = _read(CONFIG_PATH)
         source_timezone = settings.get('source_timezone') if isinstance(settings, dict) else None
@@ -234,6 +237,9 @@ def _verify_rows(cursor, catalog):
 
 
 def write_admin_snapshot(connection, snapshot, *, validate_source=verify_current):
+    from services import admin_observation_storage
+    if admin_observation_storage.enabled():
+        raise SnapshotError('Espelho legado de observacoes bloqueado no modo primario.')
     catalog = snapshot.catalog
     with connection.cursor() as cursor:
         cursor.execute('SET TRANSACTION ISOLATION LEVEL READ COMMITTED')
@@ -294,6 +300,9 @@ def poll_admin_catalog(logger):
     if os.environ.get('COMPUTERNAME', '').upper() != 'RIGEL' or not shadow_enabled(CONFIG_PATH):
         return False
     try:
+        from services import admin_observation_storage
+        if admin_observation_storage.enabled():
+            return False
         with _InterprocessFileLock(LOCK_PATH, timeout=0.25):
             snapshot = read_current_snapshot()
             save_admin_publication(snapshot, PUBLICATION_PATH)

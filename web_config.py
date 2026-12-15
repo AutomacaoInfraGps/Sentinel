@@ -99,6 +99,7 @@ from gerenciar_regionais import GerenciadorRegionais
 from services.regional_structure_storage import RegionalStructureError
 from services.switch_metadata_repository import SwitchMetadataError
 from services.admin_baseline_repository import AdminBaselineError
+from services.admin_observation_repository import AdminObservationError
 from verificar_servidores_v2 import VerificadorServidoresV2
 from dashboard_hierarquico import DashboardHierarquico
 from gerenciar_switches import GerenciadorSwitches
@@ -258,6 +259,13 @@ def admin_baseline_unavailable(error):
     status = {'conflito': 409, 'dados_invalidos': 400}.get(error.code, 503)
     return jsonify({'success': False, 'code': error.code,
                     'message': 'Alteracao da baseline nao confirmada. Confira o estado antes de repetir.'}), status
+
+
+@app.errorhandler(AdminObservationError)
+def admin_observation_unavailable(error):
+    status = {'conflito': 409, 'dados_invalidos': 400}.get(error.code, 503)
+    return jsonify({'success': False, 'code': error.code,
+                    'message': 'Estado do Monitor de Admins nao confirmado. Sem fallback local; confira antes de repetir.'}), status
 
 @login_manager.user_loader
 @timed_stage('user_session')
@@ -4119,6 +4127,10 @@ _MAPA_REGIONAL_ESTADOS = {
 
 
 def _mapa_ler_json_output(nome_arquivo):
+    if nome_arquivo == 'dashboard_admins_cache.json':
+        from services import admin_observation_storage
+        if admin_observation_storage.enabled():
+            return admin_observation_storage.read(PROJECT_ROOT / 'output' / nome_arquivo).payload
     try:
         caminho = PROJECT_ROOT / "output" / nome_arquivo
         if caminho.exists():
@@ -8924,8 +8936,13 @@ def listar_links():
             resumo_links={}
         )
 
-def _salvar_cache_dashboard(nome, dados):
+def _salvar_cache_dashboard(nome, dados, *, publication=None):
     """Persiste snapshots leves para o dashboard e para o preview rapido."""
+    if nome == 'admins':
+        from services import admin_observation_storage
+        if publication is not None or admin_observation_storage.enabled():
+            return admin_observation_storage.publish(
+                PROJECT_ROOT / 'output/dashboard_admins_cache.json', dados, publication)
     try:
         cache_path = PROJECT_ROOT / "output" / f"dashboard_{nome}_cache.json"
         cache_path.parent.mkdir(parents=True, exist_ok=True)
@@ -8947,6 +8964,18 @@ def _salvar_cache_dashboard(nome, dados):
 
 def _carregar_cache_dashboard(nome, ttl_seconds=None):
     """Carrega snapshot salvo e, opcionalmente, valida a idade maxima."""
+    if nome == 'admins':
+        from services import admin_observation_storage
+        if admin_observation_storage.enabled():
+            dados = admin_observation_storage.read(PROJECT_ROOT / 'output/dashboard_admins_cache.json').payload
+            atualizado_em = dados.get('atualizado_em')
+            if ttl_seconds is not None and atualizado_em:
+                atualizado_dt = datetime.fromisoformat(str(atualizado_em))
+                if atualizado_dt.tzinfo is not None:
+                    atualizado_dt = atualizado_dt.astimezone().replace(tzinfo=None)
+                if (datetime.now() - atualizado_dt).total_seconds() > ttl_seconds:
+                    return None
+            return dados
     try:
         cache_path = PROJECT_ROOT / "output" / f"dashboard_{nome}_cache.json"
         if not cache_path.exists():
@@ -9029,6 +9058,11 @@ def _aplicar_ultima_licenca_valida(firewall_info, regional, cache_anterior):
 
 def _invalidar_cache_dashboard(nome):
     """Remove snapshot salvo para forcar nova consulta na proxima abertura."""
+    if nome == 'admins':
+        from services import admin_observation_storage
+        if admin_observation_storage.enabled():
+            # Approval routes already redirect with refresh=1. Keep reconciliation state.
+            return
     try:
         cache_path = PROJECT_ROOT / "output" / f"dashboard_{nome}_cache.json"
         if cache_path.exists():
@@ -9532,6 +9566,9 @@ def _get_admin_baseline_path() -> str:
 
 
 def _admin_leitura_sql(payload, baseline=None, *, audit_surface):
+    from services import admin_observation_storage
+    if admin_observation_storage.enabled():
+        return payload, baseline
     try:
         from services.admin_reader import project_payload
         return project_payload(payload, baseline=baseline, audit_surface=audit_surface)
@@ -9656,6 +9693,12 @@ def listar_admin_logins(return_data=False):
                 cache_atualizado_em=cached.get("atualizado_em"),
                 usando_cache=True,
             )
+
+    from services import admin_observation_storage
+    publication = admin_observation_storage.begin(PROJECT_ROOT / 'output/dashboard_admins_cache.json')
+    if publication.primary:
+        cache_anterior = publication.previous
+        dispositivos_anteriores = cache_anterior.get('dispositivos') or {}
 
     try:
         fmg = FortiManagerClient()
@@ -9828,7 +9871,7 @@ def listar_admin_logins(return_data=False):
         "total_ok": total_ok,
     }
     if return_data:
-        _salvar_cache_dashboard("admins", admin_snapshot)
+        _salvar_cache_dashboard("admins", admin_snapshot, publication=publication)
         return admin_snapshot
 
     for err in erros:
@@ -9844,7 +9887,7 @@ def listar_admin_logins(return_data=False):
         erros.append('Histórico de administradores indisponível no FortiAnalyzer.')
 
     admin_snapshot['admin_eventos'] = admin_eventos
-    _salvar_cache_dashboard('admins', admin_snapshot)
+    _salvar_cache_dashboard('admins', admin_snapshot, publication=publication)
 
     return render_template(
         'admin_logins.html',

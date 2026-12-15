@@ -53,6 +53,9 @@ def allowed_runtime():
 
 
 def enabled():
+    from services import admin_observation_storage
+    if admin_observation_storage.enabled():
+        return False
     if not allowed_runtime():
         return False
     try:
@@ -86,6 +89,9 @@ def prepare_snapshot(native, state, now):
 
 
 def fetch_snapshot():
+    from services import admin_observation_storage
+    if admin_observation_storage.enabled():
+        raise AdminReadError('contexto_nao_autorizado')
     if not allowed_runtime():
         raise AdminReadError('contexto_nao_autorizado')
     try:
@@ -174,6 +180,9 @@ def _cache_signature(payload, zone):
 def project_payload(payload, *, baseline=None, audit_surface):
     if audit_surface not in READ_SURFACES:
         raise ValueError('Superficie administrativa desconhecida.')
+    from services import admin_observation_storage
+    if admin_observation_storage.enabled():
+        return deepcopy(payload), deepcopy(baseline)
     result, result_baseline = deepcopy(payload), deepcopy(baseline)
     catalog = _catalog()
     reason = None
