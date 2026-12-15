@@ -67,7 +67,19 @@ valida o SQL atual sem criar eventos, acessar JSON legado ou alterar contadores
 de acoes. As saidas e o arquivo de status nao incluem usuarios, IDs, mensagens
 ou conteudo de estados; somente indicadores, contagens e horarios agregados.
 
-## Consulta Explicita dos Metadados de Switches
+## Certificados Com Persistencia SQL Exclusiva
+
+Quando o backend primario do relatorio estiver configurado, o dominio
+`certificados_legados` reconhece o status primario publicado pelo worker ja
+existente. O leitor opcional desabilitado nesse modo e esperado. Status de
+espelho nao prova prontidao primaria. Contagens sao registros do relatorio,
+nao certificados unicos nem consultas HTTP; nao exigem navegar ou executar coleta.
+O modo padrao continua lendo apenas status/configuracao, sem consultar SQL.
+`audit_certificate_reader.py --check-database` permite conferir a autoridade
+explicitamente sem abrir o JSON. Nao afirma origem, chaves, confianca criptografica
+ou migracao integral do Sentinel. O total permanece em 17 dominios.
+
+## Consulta Explicita Dos Metadados De Switches
 
 O modo padrao permanece local e sem SQL. Opcionalmente, executar
 `audit_readers.py --check-switch-metadata` consulta a autoridade SQL de metadados

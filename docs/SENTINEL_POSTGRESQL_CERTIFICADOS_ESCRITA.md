@@ -82,11 +82,60 @@ Nenhuma conta real, segredo DPAPI ou permissao de equipamento e alterada.
 
 ## Proximos Passos
 
-Adaptar auditorias e
-leitor do espelho para reconhecer autoridade primaria sem ler JSON operacional.
-Depois preparar carga/ensaio/ativacao com backup e retirada controlada do arquivo.
+Concluir o ensaio isolado abaixo e depois preparar ativacao com backup novo,
+retomada e retirada controlada do arquivo. Nao ativar apenas por ter publicado
+estes scripts ou aplicado DDL em banco temporario.
 Nao tratar mtime legado como horario de coleta ou inferir origem do relatorio
 antigo a partir da configuracao atual do coletor.
+
+## Conferencia E Carga Preparadas
+
+`migrate_certificate_report.py` sem argumentos mantem a simulacao anterior,
+mesmo digest canonico, sem conexao SQL. Nao altera backend nem aplica DDL.
+SQL exige Rigel/producao; a conexao usa o segredo PostgreSQL ja existente.
+Resultados SQL nao afirmam ausencia de acesso ao cofre PostgreSQL, mas nao
+acessam chaves privadas nem credenciais de equipamentos.
+
+- `--check-database`: le somente a autoridade SQL, sem abrir o JSON. Autoridade
+  ausente nao e relatorio vazio confirmado. Saida contem contagens e revisao.
+- `--check-database --verify-source`: compara o documento inteiro, incluindo
+  envelope, aliases, valores e ordem, contra a origem ou `--source COPIA`.
+- `--rehearse-db BANCO --source COPIA --expected-digest DIGEST`: aceita somente
+  banco isolado com nome validado, coletor/porta previstos e autocommit false.
+  Conexoes SEMPRE encerram com rollback e close. Exige autoridade inicialmente
+  vazia, compara o espelho legado 021 antes/depois privadamente e confirma que
+  a autoridade segue vazia. Nao exporta hashes dos conteudos do espelho.
+- `--apply --expected-digest DIGEST --writers-stopped --runtime-account-confirmed`:
+  reservado para corte planejado, ainda NAO executar. Exige web parada, caminho
+  canonico, backend legado e origem inalterada ate o commit. Inicializacao unica;
+  falha nao autoriza repetir carga. Nao modifica o espelho legado.
+
+`--allow-empty` e explicito; ausencia/erro de arquivo nao vira lista vazia.
+`rehearse_certificate_report.ps1 -ExpectedDigest DIGEST` faz copia restrita,
+confere digest, cria dump, restaura com proprietarios e grants em banco novo
+restrito e aplica 042 SOMENTE nesse banco. Executa a carga revertida e conserva
+banco/backup para conferencia. Nao para web/escritores, nao cria flags, nao altera
+roles globais nem consulta equipamentos. Exige mesma conta Windows da tarefa.
+Se 042 ja existir em producao, interrompe para conferencia sem repetir DDL.
+`-SomentePlano` nao exige Rigel, senha nem dependencias PostgreSQL.
+
+## Auditoria Primaria
+
+O worker existente em `certificate_reader.py` troca a verificacao do espelho
+por leitura SQL primaria quando configurado. Publica no mesmo arquivo de status
+modo `persistencia_sql_preparada`, contagem de registros, revisao e horario de
+persistencia, sem JSON operacional, coleta ou novo worker. Nao conta como leitura
+de usuario, nao prova uso da tela e nao afirma origem ou confianca criptografica.
+Erro SQL/autoridade ausente publica indisponivel; lista vazia inicializada e pronta.
+
+`audit_certificate_reader.py` seleciona o modo primario automaticamente.
+Sem argumentos, le apenas configuracao/status; `--check-database` confere SQL
+explicitamente, sem depender da existencia do JSON. `audit_readers.py` reconhece
+esse status no dominio `certificados_legados` por compatibilidade: continuam 17
+dominios, sem somar o antigo espelho com a autoridade nova. Telemetria vencida,
+status legado ou dados invalidos nao comprovam prontidao primaria.
+O consolidado padrao continua sem consultar SQL. Estas conferencias nao substituem
+testes de coleta ou confirmacao visual apos o futuro corte.
 
 ## Cobertura
 
@@ -97,3 +146,7 @@ restauracao PostgreSQL ou CRUD pelo navegador.
 Testes de storage/consumidores exercitam coletor real com WinRM/cofre falsos e
 funcoes web isoladas por AST: concorrencia, commit falho, retorno vazio/ausente,
 falha remota, autorizacao existente, flags alteradas e nenhum fallback para JSON.
+Testes de migracao cobrem confirmacoes, rollback, destino isolado e preservacao
+do espelho. Testes de auditoria primaria verificam status sem identidades,
+configuracao invalida, erro SQL e contagem zero confirmada. O PowerShell e testado
+somente no parser/plano/guardas, sem executar PostgreSQL ou tarefas reais.

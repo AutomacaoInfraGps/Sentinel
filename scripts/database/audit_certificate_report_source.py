@@ -17,13 +17,17 @@ from services.certificate_report_repository import CertificateReportError, valid
 SOURCE_PATH = ROOT / 'certificate_disk_report_acrab.json'
 
 
-def simulate(raw, *, allow_empty=False):
+def _load(raw):
     if not isinstance(raw, bytes) or not raw or len(raw) > 8_000_000:
         raise CertificateReportError('dados_invalidos')
     try:
-        payload = validate_report(json.loads(raw.decode('utf-8-sig'), object_pairs_hook=_unique_object))
+        return validate_report(json.loads(raw.decode('utf-8-sig'), object_pairs_hook=_unique_object))
     except (ValueError, UnicodeError, RecursionError):
         raise CertificateReportError('dados_invalidos') from None
+
+
+def simulate(raw, *, allow_empty=False):
+    payload = _load(raw)
     if payload == [] and not allow_empty:
         raise CertificateReportError('dados_invalidos')
     records = [payload] if isinstance(payload, dict) else payload

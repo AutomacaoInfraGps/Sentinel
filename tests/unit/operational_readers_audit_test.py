@@ -21,6 +21,9 @@ def status():
 
 
 class OperationalReadersAuditTest(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch('services.certificate_report_storage.enabled', return_value=False))
+
     def summarize(self, value=None, active=True):
         return audit.summarize_status(status() if value is None else value, active=active,
                                       surfaces=('mapa', 'regionais'), max_age=10, now=NOW)
