@@ -10,6 +10,7 @@ from unittest.mock import MagicMock, patch
 
 from scripts.database.import_firewall_cache import ImportErrorSafe
 from scripts.database.import_server_catalog import build_catalog, inspect_catalog, main, write_catalog
+from services import regional_structure_write_guard as guard
 
 
 def payload():
@@ -27,7 +28,17 @@ def build(data=None):
 def connection(results):
     conn = MagicMock()
     cursor = conn.cursor.return_value.__enter__.return_value
-    cursor.fetchone.side_effect = results
+    pending = iter(results)
+
+    def fetchone():
+        sql = cursor.execute.call_args.args[0]
+        if sql == guard.ISOLATION_SQL:
+            return ('read committed',)
+        if sql == guard.TABLE_SQL:
+            return (False,)
+        return next(pending)
+
+    cursor.fetchone.side_effect = fetchone
     return conn, cursor
 
 

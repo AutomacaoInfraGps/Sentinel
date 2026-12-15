@@ -243,8 +243,8 @@ def publish_ap_catalog(payload, source_path, logger):
     if Path(source_path).resolve() != SOURCE_PATH.resolve():
         return False
     try:
-        from scripts.database.import_switch_catalog import _load
-        snapshot = prepare_ap_snapshot(payload, _load(REGIONALS_PATH.read_bytes()), datetime.now(timezone.utc))
+        from services.regional_structure_storage import read_publication_structure
+        snapshot = prepare_ap_snapshot(payload, read_publication_structure(REGIONALS_PATH), datetime.now(timezone.utc))
         snapshot = save_ap_publication(snapshot, PUBLICATION_PATH)
         # The native collectors are short-lived subprocesses: do not use a daemon queue.
         if shadow_enabled(CONFIG_PATH):

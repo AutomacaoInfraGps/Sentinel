@@ -92,4 +92,3 @@ class LocalDatabase:
             return cursor.fetchone()
         finally:
             cursor.close()
-

@@ -69,7 +69,7 @@ def assess(catalog, hardware, firmware, checked_at=None):
         return result
 
     family_releases = [release for release in catalog[identity]
-                       if release[0] == installed[0]]
+                       if release[:2] == installed[:2]]
     if not family_releases:
         return result
 
@@ -83,7 +83,7 @@ def assess(catalog, hardware, firmware, checked_at=None):
             url=_release_notes_url(target),
             message=f"Versão compatível disponível: {target_text}. Instalada: {firmware}.",
             available_version=target_text,
-            update_kind="same_major",
+            update_kind="same_family",
         )
     else:
         result.update(

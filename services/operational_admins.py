@@ -1,6 +1,6 @@
 """Opt-in, one-way polling of admin cache and baseline; no approvals or device calls."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -18,6 +18,8 @@ from scripts.database.import_vpn_catalog import _aware_time
 from services.operational_postgres import (
     PROJECT_ROOT, SnapshotError, _identity, _safe_warning, connect_collector, shadow_enabled,
 )
+from services.regional_structure_storage import capture_regional_source, regional_source_unchanged
+from services.admin_baseline_storage import capture_baseline_source, baseline_source_unchanged
 
 CONFIG_PATH = PROJECT_ROOT / 'instance/operational-postgres-admins-shadow.json'
 PUBLICATION_PATH = PROJECT_ROOT / 'output/admins_postgres_publication.json'
@@ -37,6 +39,8 @@ class AdminSnapshot:
     digest: str
     config_hash: str
     catalog: object
+    regional_source: object = field(default=None, repr=False)
+    baseline_source: object = field(default=None, repr=False)
 
     def receipt(self):
         return {'version': 1, 'capturado_em': self.captured_at.isoformat(),
@@ -49,7 +53,8 @@ class AdminSnapshot:
         summary = self.catalog.summary()
         for key in ('digest_carga', 'sincronizacao_automatica_admins'):
             summary.pop(key)
-        return {**summary, **self.receipt()}
+        provenance = self.regional_source.provenance() if self.regional_source else {}
+        return {**summary, **self.receipt(), **provenance}
 
 
 def prepare_admin_snapshot(catalog, baseline_path, captured_at):
@@ -80,11 +85,20 @@ def read_current_snapshot(source_timezone=None, captured_at=None):
         baseline = PROJECT_ROOT / baseline
     paths = (PROJECT_ROOT / 'output/dashboard_admins_cache.json', baseline,
              PROJECT_ROOT / 'output/dashboard_firewalls_cache.json', PROJECT_ROOT / 'estrutura_regionais.json')
-    raw = tuple(path.read_bytes() for path in paths)
-    catalog = build_admin_catalog(*raw, source_timezone)
-    if tuple(path.read_bytes() for path in paths) != raw:
+    baseline_source = capture_baseline_source(baseline)
+    raw = (paths[0].read_bytes(), baseline_source.content, paths[2].read_bytes())
+    regionals = capture_regional_source(paths[3])
+    options = {'allow_empty_baseline': True} if baseline_source.revision is not None else {}
+    catalog = build_admin_catalog(*raw, regionals.content, source_timezone, **options)
+    if ((paths[0].read_bytes(), baseline_source.content, paths[2].read_bytes()) != raw
+            or not baseline_source_unchanged(baseline_source)
+            or not regional_source_unchanged(paths[3], regionals)):
         raise SnapshotError('Fonte mudou durante a leitura. Banco preservado.')
-    return prepare_admin_snapshot(catalog, baseline, captured_at or datetime.now(timezone.utc))
+    snapshot = prepare_admin_snapshot(catalog, baseline, captured_at or datetime.now(timezone.utc))
+    if baseline_source.revision is not None:
+        snapshot = replace(snapshot, digest=hashlib.sha256(
+            _json((snapshot.digest, baseline_source.revision))).hexdigest())
+    return replace(snapshot, regional_source=regionals, baseline_source=baseline_source)
 
 
 def _same_revision(first, second):
@@ -229,6 +243,12 @@ def write_admin_snapshot(connection, snapshot, *, validate_source=verify_current
         cursor.execute('SELECT pg_try_advisory_xact_lock(%s,%s)', BOOTSTRAP_LOCK)
         if cursor.fetchone() != (True,):
             raise SnapshotError('Outra carga de admins em andamento.')
+        from services.admin_baseline_write_guard import require_current_baseline_writer
+        from services.admin_baseline_repository import AdminBaselineError
+        try:
+            require_current_baseline_writer(cursor, snapshot)
+        except AdminBaselineError:
+            raise SnapshotError('Publicacao legada da baseline bloqueada.') from None
         cursor.execute('LOCK TABLE operacional.regionais IN ACCESS SHARE MODE')
         for table in (*TABLES, 'sincronizacoes_monitor_admins'):
             cursor.execute('LOCK TABLE operacional.' + table + ' IN ROW EXCLUSIVE MODE')

@@ -68,6 +68,17 @@ class RecoveryTest(unittest.TestCase):
         self.assertTrue((root / 'dados/documentos' / self.destination / 'manifest.json').exists())
         self.assertFalse(recovery_available(root, self.source, 'admanager'))
 
+    def test_admanager_metadata_belongs_to_original_collection(self):
+        path = self.root / 'dados/execucoes/ADManager/Resultado-AuditoriaADManager.json'
+        path.parent.mkdir(parents=True, exist_ok=True)
+        original = {'metadados_documento': {'responsavel': 'TESTE\\operador', 'coletor': 'HOST-ORIGINAL'}}
+        path.write_text(json.dumps(original), encoding='utf-8')
+        preserve_evidence(self.root, self.source, 'admanager')
+        path.write_text(json.dumps({'metadados_documento': {'coletor': 'OUTRA-COLETA'}}), encoding='utf-8')
+        work = prepare_recovery(self.root, self.source, 'admanager', self.destination)
+        preserved = work / 'dados/execucoes/ADManager/Resultado-AuditoriaADManager.json'
+        self.assertEqual(json.loads(preserved.read_text(encoding='utf-8')), original)
+
     def test_collection_failure_never_enables_regeneration(self):
         class Process:
             def wait(self, timeout):

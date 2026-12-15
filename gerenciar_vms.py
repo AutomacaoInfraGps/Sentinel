@@ -551,6 +551,11 @@ class GerenciadorVMsLocal:
     
     def _carregar_vms(self):
         """Carrega VMs do arquivo JSON"""
+        from services import vm_storage
+        if vm_storage.enabled():
+            records = vm_storage.repository().list()
+            self._sql_records = {record.catalog['id']: record for record in records}
+            return [record.native() for record in records]
         try:
             if self.arquivo_vms.exists():
                 with open(self.arquivo_vms, 'r', encoding='utf-8') as f:
@@ -563,6 +568,10 @@ class GerenciadorVMsLocal:
     
     def _salvar_vms(self):
         """Salva VMs no arquivo JSON"""
+        from services import vm_storage
+        from services.vm_repository import VMRepositoryError
+        if vm_storage.enabled():
+            raise VMRepositoryError('conflito')
         try:
             # Cria diretório se não existir
             self.arquivo_vms.parent.mkdir(parents=True, exist_ok=True)
@@ -576,6 +585,9 @@ class GerenciadorVMsLocal:
     
     def listar_vms(self):
         """Lista todas as VMs cadastradas"""
+        from services import vm_storage
+        if vm_storage.enabled():
+            self.vms = self._carregar_vms()
         print(f"\n📱 VMs Cadastradas ({len(self.vms)}):")
         print("=" * 50)
         
@@ -594,6 +606,13 @@ class GerenciadorVMsLocal:
     def adicionar_vm(self, name, ip, username, password, regional, description=""):
         """Adiciona uma nova VM seguindo o padrão dos servidores"""
         
+        from services import vm_storage
+        if vm_storage.enabled():
+            vm_storage.create(name, ip, username, password, regional, description, grupo='regionais', tipo='vm')
+            self._sql_records = {}
+            self.vms = []
+            print('Cadastro SQL confirmado; liste novamente para atualizar a selecao.')
+            return True
         # Valida se a regional segue o padrão RG_*
         if not regional.startswith('RG_'):
             print("⚠️ Aviso: A regional deve seguir o padrão 'RG_NOME' (ex: RG_PARANA, RG_SAO_PAULO)")
@@ -630,6 +649,14 @@ class GerenciadorVMsLocal:
     
     def remover_vm(self, vm_id_ou_nome):
         """Remove uma VM pelo ID ou nome"""
+        from services import vm_storage
+        if vm_storage.enabled():
+            record = self._sql_selection(vm_id_ou_nome)
+            vm_storage.repository().delete(record.catalog['id'], expected_revision=record.revision)
+            self._sql_records = {}
+            self.vms = []
+            print('Exclusao SQL confirmada.')
+            return True
         vm_encontrada = None
         indice = -1
         
@@ -654,6 +681,15 @@ class GerenciadorVMsLocal:
     def atualizar_regional_vm(self, vm_id_ou_nome, nova_regional):
         """Atualiza a regional de uma VM"""
         
+        from services import vm_storage
+        if vm_storage.enabled():
+            record = self._sql_selection(vm_id_ou_nome)
+            vm_storage.repository().update_catalog(record.catalog['id'], {'regional': nova_regional},
+                expected_revision=record.revision, regional_code=vm_storage.regional_code(nova_regional))
+            self._sql_records = {}
+            self.vms = []
+            print('Alteracao SQL confirmada; liste novamente para atualizar a selecao.')
+            return True
         # Valida se a regional segue o padrão RG_*
         if not nova_regional.startswith('RG_'):
             print("⚠️ Aviso: A regional deve seguir o padrão 'RG_NOME' (ex: RG_PARANA, RG_SAO_PAULO)")
@@ -676,6 +712,17 @@ class GerenciadorVMsLocal:
         
         print(f"❌ VM '{vm_id_ou_nome}' não encontrada")
         return False
+
+    def _sql_selection(self, identifier):
+        from services.vm_repository import VMRepositoryError
+        records = getattr(self, '_sql_records', {})
+        if identifier in records:
+            return records[identifier]
+        matches = [item for item in records.values() if item.catalog['name'] == identifier]
+        if len(matches) != 1:
+            raise VMRepositoryError('conflito')
+        return matches[0]
+
 
 def gerenciar_vms_cli():
     """Interface de linha de comando para gerenciar VMs"""
@@ -702,7 +749,8 @@ def gerenciar_vms_cli():
             name = input("Nome da VM: ").strip()
             ip = input("IP da VM: ").strip()
             username = input("Usuário: ").strip()
-            password = input("Senha: ").strip()
+            from getpass import getpass
+            password = getpass("Senha: ")
             regional = input("Regional (ex: PARANA, SAO_PAULO): ").strip()
             description = input("Descrição (opcional): ").strip()
             

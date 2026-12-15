@@ -117,7 +117,7 @@ class AdminCatalogTests(unittest.TestCase):
     def test_sql_parameterized_independent_inserts_and_no_updates(self):
         snap = build()
         expected = [1, len(snap.devices), len(snap.observed), len(snap.approved), len(snap.differences)]
-        conn, cur = connection([('sentinel', 'sentinel_collector', 5433), (True,),
+        conn, cur = connection([('sentinel', 'sentinel_collector', 5433), (True,), (False,),
                                 *((0,) for _ in module.TABLES), *((count,) for count in expected)],
                                [[('REG_TEST',)]])
         module.write_admin_catalog(conn, snap)
@@ -131,9 +131,9 @@ class AdminCatalogTests(unittest.TestCase):
     def test_loaded_tables_lock_conflict_missing_regions_or_bad_counts_block(self):
         for ones, lists in (
             ([('sentinel', 'sentinel_collector', 5433), (False,)], []),
-            ([('sentinel', 'sentinel_collector', 5433), (True,), (1,), (0,), (0,), (0,), (0,)], [[('REG_TEST',)]]),
-            ([('sentinel', 'sentinel_collector', 5433), (True,), *((0,) for _ in module.TABLES)], [[]]),
-            ([('sentinel', 'sentinel_collector', 5433), (True,), *((0,) for _ in module.TABLES), (9,)], [[('REG_TEST',)]])):
+            ([('sentinel', 'sentinel_collector', 5433), (True,), (False,), (1,), (0,), (0,), (0,), (0,)], [[('REG_TEST',)]]),
+            ([('sentinel', 'sentinel_collector', 5433), (True,), (False,), *((0,) for _ in module.TABLES)], [[]]),
+            ([('sentinel', 'sentinel_collector', 5433), (True,), (False,), *((0,) for _ in module.TABLES), (9,)], [[('REG_TEST',)]])):
             conn, cur = connection(ones, lists)
             with self.assertRaises(module.ImportErrorSafe):
                 module.write_admin_catalog(conn, build())

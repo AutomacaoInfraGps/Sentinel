@@ -13,7 +13,7 @@ from regional_access import normalize_regional_code
 def load_page_functions(namespace):
     path = Path(__file__).resolve().parents[2] / "web_config.py"
     tree = ast.parse(path.read_text(encoding="utf-8"))
-    names = {"_coletar_links_multiregional", "_ordenar_regionais_links", "listar_links"}
+    names = {"_coletar_links_multiregional", "_ordenar_regionais_links", "listar_links", "_projetar_links_pagina"}
     nodes = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name in names]
     for node in nodes:
         node.decorator_list = []
@@ -39,6 +39,7 @@ class LinksPageLoadingTests(unittest.TestCase):
         self.flash = Mock()
         self.ns = load_page_functions({
             "datetime": datetime, "gerenciador_regionais": self.manager,
+            "_display_regional_catalog": lambda: self.manager.recarregar_regionais()['regionais'],
             "_obter_links_internet_exibicao": lambda regional: regional.get("links_internet_auto", []),
             "_preparar_link_para_template": dict,
             "_formatar_nome_link_dashboard": lambda link: link["nome"],

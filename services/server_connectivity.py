@@ -11,6 +11,10 @@ import tempfile
 from time import monotonic
 
 from core.secret_store import _InterprocessFileLock
+from services.server_connectivity_signal import request_sync
+from services import server_connectivity_reader
+from services import server_connectivity_read_audit
+from services.request_timing import timed_stage
 
 
 ROOT = Path(__file__).resolve().parents[1] / 'output' / 'server_connectivity'
@@ -73,7 +77,7 @@ def read_observation(ip):
         return None
 
 
-def _collect(ip, max_age=REUSE_SECONDS, requested_at=None):
+def _collect(ip, max_age=REUSE_SECONDS, requested_at=None, notify=True):
     from vm_manager import verificar_vm_online
 
     path = _path(ip)
@@ -104,11 +108,13 @@ def _collect(ip, max_age=REUSE_SECONDS, requested_at=None):
                 if field in previous:
                     observation[field] = previous[field]
         _write(path, observation)
+        if notify:
+            request_sync()
         return observation
 
 
-def submit(ip, *, max_age=REUSE_SECONDS):
-    return POOL.submit(_collect, ip, max_age, datetime.now(timezone.utc))
+def submit(ip, *, max_age=REUSE_SECONDS, notify=True):
+    return POOL.submit(_collect, ip, max_age, datetime.now(timezone.utc), notify)
 
 
 def collect(ip):
@@ -127,7 +133,9 @@ def poll_catalog(catalog_path):
                 return last
         except (OSError, ValueError, KeyError, TypeError):
             pass
-        catalog = json.loads(Path(catalog_path).read_text(encoding='utf-8-sig'))
+        from services import regional_structure_storage as storage
+        source = storage.capture_connectivity_source(catalog_path)
+        catalog = json.loads(source.content.decode('utf-8-sig'))
         if not isinstance(catalog, dict) or not isinstance(catalog.get('regionais'), dict):
             raise ValueError('Cadastro de servidores invalido')
         targets = set()
@@ -145,6 +153,8 @@ def poll_catalog(catalog_path):
                     targets.add(str(ipaddress.ip_address(str(server.get('ip') or '').strip())))
                 except ValueError:
                     invalid += 1
+        if not storage.connectivity_source_unchanged(catalog_path, source):
+            raise ValueError('Cadastro mudou antes da coleta de conectividade')
         del catalog
         started = monotonic()
         status = {
@@ -156,7 +166,7 @@ def poll_catalog(catalog_path):
         }
         _write(status_path, status)
         # Refresh old samples but share a probe already running when requested.
-        jobs = [submit(ip, max_age=0) for ip in sorted(targets)]
+        jobs = [submit(ip, max_age=0, notify=False) for ip in sorted(targets)]
         for job in as_completed(jobs):
             try:
                 observation = job.result()
@@ -170,14 +180,53 @@ def poll_catalog(catalog_path):
             duracao_segundos=round(monotonic() - started, 2),
         )
         _write(status_path, status)
+        request_sync()
         return status
 
 
-def project(server):
+def _prefer_newer_observation(local, database):
+    if database is None:
+        return local
+    if local is None:
+        return database
+    try:
+        database_attempt = datetime.fromisoformat(database['tentativa_em'])
+        local_attempt = datetime.fromisoformat(local['tentativa_em'])
+        if database_attempt < local_attempt:
+            return local
+        if database_attempt == local_attempt:
+            evidence_fields = ('status', 'tempo_resposta', 'coleta_status_confirmada',
+                               'coleta_status_origem', 'erro_coleta_codigo')
+            if any(database.get(field) != local.get(field) for field in evidence_fields):
+                return local
+            for field in ('ultima_verificacao', 'coletado_em'):
+                before, after = local.get(field), database.get(field)
+                if bool(before) != bool(after) or (before and datetime.fromisoformat(before) != datetime.fromisoformat(after)):
+                    return local
+            return database
+        local_confirmed = local.get('ultima_verificacao')
+        database_confirmed = database.get('ultima_verificacao')
+        if local_confirmed:
+            if not database_confirmed or datetime.fromisoformat(database_confirmed) < datetime.fromisoformat(local_confirmed):
+                return local
+            if (datetime.fromisoformat(database_confirmed) == datetime.fromisoformat(local_confirmed)
+                    and (database.get('status'), database.get('tempo_resposta')) !=
+                    (local.get('status'), local.get('tempo_resposta'))):
+                return local
+        return database
+    except (TypeError, ValueError, KeyError):
+        return local
+
+
+@timed_stage('connectivity_projection')
+def project(server, *, regional=None, audit_surface=None):
     """Overlay observations, preserving identity, maintenance and legacy fallback."""
     item = dict(server)
-    observation = read_observation(item.get('ip'))
+    local = read_observation(item.get('ip'))
+    database = server_connectivity_reader.lookup(item, regional)
+    observation = _prefer_newer_observation(local, database)
     if not observation:
+        server_connectivity_read_audit.record('cadastro', surface=audit_surface)
         return item
     previous = item.get('ultima_verificacao')
     observed = observation.get('ultima_verificacao')
@@ -188,8 +237,10 @@ def project(server):
             if before.tzinfo is None:
                 before = before.astimezone()
             if before > after:
+                server_connectivity_read_audit.record('cadastro', surface=audit_surface)
                 return item
         except (TypeError, ValueError):
+            server_connectivity_read_audit.record('cadastro', surface=audit_surface)
             return item
     protected = item.get('ativo') is False or item.get('em_manutencao') is True or str(item.get('status')).lower() in {
         'maintenance', 'inativo', 'inactive', 'disabled',
@@ -205,6 +256,9 @@ def project(server):
         observation.get('coleta_status_confirmada') is not True or not observed or
         (datetime.now(timezone.utc) - datetime.fromisoformat(observed)).total_seconds() > 300
     )
+    server_connectivity_read_audit.record(
+        'postgresql' if observation is database else 'cache_local',
+        surface=audit_surface, status_preserved=protected)
     return item
 
 

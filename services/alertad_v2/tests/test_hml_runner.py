@@ -185,6 +185,7 @@ class HmlRunnerTests(unittest.TestCase):
 
     def test_integrated_profile_connects_capture_ad_mailbox_and_publication_in_fresh_state(self):
         from alertad_v2.directory_service import DirectoryService
+        from alertad_v2.publication import PublicationService
         from tests.test_directory_service import FakeReader
         module=runner()
         with tempfile.TemporaryDirectory() as folder:
@@ -194,15 +195,19 @@ class HmlRunnerTests(unittest.TestCase):
                 'contas':[{'SID':'S-1-5-21-1-2-3-10','SamAccountName':'service-a','Enabled':True}]}))
             def factory(root,accounts,**kwargs):
                 return DirectoryService(root,accounts,reader=FakeReader(),clock=lambda:NOW,poll_seconds=.02,**kwargs)
+            def publication_factory(root,scope,*,clock):
+                return PublicationService(root,scope,clock=clock,poll_seconds=.02)
             with patch.object(module,'state_directory',return_value=root), \
                     patch.object(module,'WindowsLogFactory',return_value=IntegratedLogFactory()), \
                     patch.object(module,'DirectoryService',side_effect=factory), \
+                    patch.object(module,'PublicationService',side_effect=publication_factory), \
                     patch.object(module,'utcnow',return_value=NOW), \
                     patch('sys.argv',['run_hml.py','--profile','integrated','--directory-all','--recover-history',
                                       '--scope',str(scope),'--duration','1']),redirect_stdout(io.StringIO()):
                 self.assertEqual(module.main(),0)
             snapshot=json.loads((root/'published/monitor.json').read_text())
-            self.assertEqual(snapshot['accounts'][0]['failure_events_today'],3,snapshot['health'])
+            self.assertEqual(snapshot['updated_at_utc'],NOW.isoformat())
+            self.assertEqual(snapshot['accounts'][0]['failure_events_today'],3)
             self.assertEqual(snapshot['accounts'][0]['password_expiry']['status'],'valid')
             self.assertTrue((root/'web_commands/commands.db').is_file())
             self.assertEqual(snapshot['health']['status'],'stopped')

@@ -6,7 +6,7 @@ import vm from 'node:vm';
 const source = readFileSync(new URL('../../static/notifications/notifications.js', import.meta.url), 'utf8');
 const settle = async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); };
 
-function setup(fetch) {
+function setup(fetch, initial = null) {
     const elements = new Map();
     const timers = new Map();
     const listeners = new Map();
@@ -22,6 +22,7 @@ function setup(fetch) {
     const document = {
         title: 'Sentinel', hidden: false,
         getElementById(id) {
+            if (id === 'notificationInitialState') return { textContent: JSON.stringify(initial) };
             if (!elements.has(id)) elements.set(id, element());
             return elements.get(id);
         },
@@ -94,6 +95,38 @@ test('a later timeout keeps previously loaded alerts visible', async () => {
     assert.equal(ui.elements.get('notificationList').children.length, 1);
     ui.fireTimer();
     await settle();
+    ui.fireTimer();
+    await settle();
+    assert.equal(ui.elements.get('notificationList').children.length, 1);
+    assert.match(ui.elements.get('notificationSummary').textContent, /Reconectando; exibindo/);
+});
+
+test('initial alerts and badge render synchronously without another request', () => {
+    let calls = 0;
+    const ui = setup(() => { calls++; }, {
+        success: true, notifications: [{ id: 'initial', title: 'Inicial', message: 'Alerta' }], unread_count: 1,
+    });
+    assert.equal(calls, 0);
+    assert.equal(ui.elements.get('notificationList').children.length, 1);
+    assert.equal(ui.elements.get('notificationCount').textContent, '1');
+    assert.equal(ui.elements.get('notificationCount').hidden, false);
+    assert.equal(ui.elements.get('notificationSummary').textContent, '1 alerta ativo');
+    assert.equal([...ui.timers.values()][0].delay, 30000);
+});
+
+test('initial empty results are not mistaken for a missing snapshot', () => {
+    const ui = setup(() => { throw new Error('unnecessary initial fetch'); }, {
+        success: true, notifications: [], unread_count: 0,
+    });
+    assert.equal(ui.elements.get('notificationSummary').textContent, '0 alertas ativos');
+    assert.equal(ui.elements.get('notificationEmpty').hidden, false);
+});
+
+test('initial alerts survive failure on background refresh', async () => {
+    const ui = setup((url, { signal }) => pendingUntilAbort(signal), {
+        success: true, notifications: [{ id: 'initial', title: 'Alerta' }], unread_count: 1, refreshing: true,
+    });
+    assert.equal(ui.fireTimer(), 10000);
     ui.fireTimer();
     await settle();
     assert.equal(ui.elements.get('notificationList').children.length, 1);

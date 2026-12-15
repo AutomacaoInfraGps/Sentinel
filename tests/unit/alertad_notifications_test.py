@@ -50,6 +50,71 @@ def synthetic_alert(index=1, occurred_at="2026-10-02T12:00:00+00:00"):
 
 
 class AlertADNotificationTests(unittest.TestCase):
+    def test_v2_full_feed_keeps_newer_group_notice_before_limiting(self):
+        from services import alertad_v2_bridge as v2
+        recent_group = synthetic_alert(101, occurred_at='2026-12-07T11:00:00+00:00')
+        reader = FakeReader((recent_group,))
+        v2_notices = [{'id': f'v2-{index:03d}', 'occurred_at': '2026-12-07T10:00:00+00:00'}
+                      for index in range(100)]
+        with patch.object(v2, 'settings', return_value=Path.cwd()), \
+                patch.object(v2, 'notifications', return_value=v2_notices):
+            result = load_alertad_notifications(
+                {'alertad': {'enabled': True, 'sqlite_path': str(Path.cwd() / 'synthetic.db')}},
+                authorized=True, reader_factory=Mock(return_value=reader), environ={})
+        self.assertEqual(len(result), 100)
+        self.assertEqual(result[0]['id'], recent_group.notification_id)
+        self.assertEqual(reader.limits, [100])
+        self.assertEqual(len(v2_notices), 100)
+
+    def test_v2_and_groups_are_sorted_by_instant_not_timezone_text(self):
+        from services import alertad_v2_bridge as v2
+        group = synthetic_alert(101, occurred_at='2026-12-07T08:30:00-03:00')
+        v2_notices = [
+            {'id': 'older', 'occurred_at': '2026-12-07T11:00:00Z'},
+            {'id': 'newer', 'occurred_at': '2026-12-07T12:00:00+00:00'},
+        ]
+        with patch.object(v2, 'settings', return_value=Path.cwd()), \
+                patch.object(v2, 'notifications', return_value=v2_notices):
+            result = load_alertad_notifications(
+                {'alertad': {'enabled': True, 'sqlite_path': str(Path.cwd() / 'synthetic.db')}},
+                authorized=True, reader_factory=Mock(return_value=FakeReader((group,))), environ={})
+        self.assertEqual([row['id'] for row in result], ['newer', group.notification_id, 'older'])
+
+    def test_v2_feed_has_deterministic_ties_and_tolerates_missing_dates(self):
+        from services import alertad_v2_bridge as v2
+        v2_notices = [
+            {'id': 'b', 'occurred_at': '2026-12-07T11:00:00Z'},
+            {'id': 'a', 'occurred_at': '2026-12-07T08:00:00-03:00'},
+            {'id': 'missing', 'occurred_at': None},
+            {'id': 'invalid', 'occurred_at': 'not-a-date'},
+            {'id': 'naive', 'occurred_at': '2026-12-07T11:00:00'},
+        ]
+        with patch.object(v2, 'settings', return_value=Path.cwd()), \
+                patch.object(v2, 'notifications', return_value=v2_notices):
+            result = load_alertad_notifications({}, authorized=True, environ={})
+            again = load_alertad_notifications({}, authorized=True, environ={})
+        self.assertEqual(result, again)
+        self.assertEqual([row['id'] for row in result[:2]], ['b', 'a'])
+        self.assertEqual(len(result), 5)
+
+    def test_v2_preserves_filtering_and_isolates_group_reader_failure(self):
+        from services import alertad_v2_bridge as v2
+        group = synthetic_alert(101)
+        reader = FakeReader((group, replace(group, action='authentication'),
+                             replace(group, action='password_expiry')))
+        config = {'alertad': {'enabled': True, 'sqlite_path': str(Path.cwd() / 'synthetic.db')}}
+        v2_notices = [{'id': 'v2', 'occurred_at': '2026-12-07T10:00:00+00:00'}]
+        with patch.object(v2, 'settings', return_value=Path.cwd()), \
+                patch.object(v2, 'notifications', return_value=v2_notices):
+            result = load_alertad_notifications(config, authorized=True, environ={},
+                                               reader_factory=Mock(return_value=reader))
+            self.assertEqual({row['id'] for row in result}, {'v2', group.notification_id})
+            logger = Mock()
+            result = load_alertad_notifications(config, authorized=True, environ={}, logger=logger,
+                                               reader_factory=Mock(side_effect=OSError('synthetic-secret')))
+        self.assertEqual(result, v2_notices)
+        self.assertNotIn('synthetic-secret', str(logger.warning.call_args))
+
     def test_account_notification_preserves_severity_and_account_context(self):
         alert = replace(synthetic_alert(), action='authentication', severity='warning',
                         title='Aviso preventivo de autenticação', group_name='',

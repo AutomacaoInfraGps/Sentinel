@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Mapping
 from urllib.parse import urlencode
@@ -159,6 +160,17 @@ def _notification(alert) -> dict[str, object]:
     }
 
 
+def _notification_order(notice):
+    try:
+        instant = datetime.fromisoformat((notice.get('occurred_at') or '').replace('Z', '+00:00'))
+        if instant.utcoffset() is None:
+            raise ValueError('timezone required')
+        instant = instant.astimezone(timezone.utc)
+    except (AttributeError, TypeError, ValueError, OverflowError):
+        instant = datetime.min.replace(tzinfo=timezone.utc)
+    return instant, str(notice.get('id') or '')
+
+
 def load_alertad_notifications(
     environment_config: Mapping[str, object] | None,
     *,
@@ -176,7 +188,7 @@ def load_alertad_notifications(
         from services import alertad_v2_bridge as v2
         root=v2.settings(environment_config,environ=environ)
         if root is not None:
-            notices=v2.notifications(root,now=now)
+            notices=list(v2.notifications(root,now=now))
             try:
                 legacy=AlertADNotificationSettings.from_external_config(environment_config,environ=environ)
                 if legacy.enabled:
@@ -185,7 +197,8 @@ def load_alertad_notifications(
             except Exception as exc:
                 if logger is not None:
                     logger.warning('AlertAD group feed unavailable; reason=%s',type(exc).__name__)
-            return notices[:100]
+            # Limit the merged timeline, not the first backend's share of it.
+            return sorted(notices, key=_notification_order, reverse=True)[:100]
         settings = AlertADNotificationSettings.from_external_config(
             environment_config,
             environ=environ,

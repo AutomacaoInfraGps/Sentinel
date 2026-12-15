@@ -47,7 +47,7 @@ class ConnectivityShadowTests(unittest.TestCase):
         with patch.object(worker, 'automatic_enabled', return_value=True), patch.object(worker, '_InterprocessFileLock'), \
              patch.object(worker, '_recent_success', return_value=False), patch.object(worker, 'read_current_catalog', return_value=value), \
              patch.object(worker, 'connect_collector') as connect, patch.object(worker, 'write_catalog', return_value='sincronizado') as write, \
-             patch.object(worker, 'save_status', side_effect=lambda *_args: events.append('save')):
+             patch.object(worker, 'save_status', side_effect=lambda *_args, **_kwargs: events.append('save')):
             connect.return_value.__exit__.side_effect = lambda *_args: events.append('commit')
             self.assertTrue(worker.poll_server_connectivity(MagicMock()))
             write.assert_called_once_with(connect.return_value.__enter__.return_value, value)
@@ -147,13 +147,14 @@ class ConnectivityShadowTests(unittest.TestCase):
             self.assertIs(worker.start_server_connectivity_sync_worker(), existing)
         with patch.object(worker, '_worker', None), patch.object(worker.threading, 'Thread') as thread, \
              patch.object(worker, 'poll_server_connectivity', side_effect=[False, StopIteration]) as poll, \
-             patch.object(worker.threading, 'Event') as event:
+             patch.object(worker, 'monotonic', side_effect=[0, 0, 31]), \
+             patch.object(worker, 'WAKE_EVENT') as event:
             worker.start_server_connectivity_sync_worker()
             self.assertTrue(thread.call_args.kwargs['daemon'])
             with self.assertRaises(StopIteration):
                 thread.call_args.kwargs['target']()
             self.assertEqual(poll.call_count, 2)
-            event.return_value.wait.assert_called_once_with(30)
+            event.wait.assert_called_once_with(worker.WATCH_SECONDS)
 
     def test_startup_hook_and_no_equipment_or_live_monitor_imports(self):
         root = Path(__file__).resolve().parents[2]

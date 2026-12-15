@@ -18,6 +18,7 @@ from services.operational_postgres import PROJECT_ROOT, _safe_warning, connect_c
 CONFIG_PATH = PROJECT_ROOT / 'instance/operational-postgres-ap-radios-shadow.json'
 SOURCE_PATH = PROJECT_ROOT / 'data/unifi.json'
 PUBLICATION_PATH = PROJECT_ROOT / 'output/ap_radios_postgres_sync_status.json'
+READ_PUBLICATION_PATH = PROJECT_ROOT / 'instance/ap-radios-sql-confirmed.json'
 LOCK_PATH = PROJECT_ROOT / 'instance/ap-radios-shadow.lock'
 POLL_SECONDS = 300
 _worker = None
@@ -35,6 +36,32 @@ def read_current_catalog(captured_at=None):
     if SOURCE_PATH.read_bytes() != raw:
         raise ImportErrorSafe('Fonte RF mudou durante a leitura. Banco preservado.')
     return catalog
+
+
+def read_confirmed_catalog():
+    raw = READ_PUBLICATION_PATH.read_bytes()
+    catalog = build_catalog(raw)
+    if READ_PUBLICATION_PATH.read_bytes() != raw:
+        raise ImportErrorSafe('Publicacao RF confirmada mudou durante a leitura.')
+    return catalog
+
+
+def save_read_publication(catalog):
+    """Private canonical evidence, published only after the SQL transaction commits."""
+    path = READ_PUBLICATION_PATH
+    raw = _encode(catalog.payload)
+    build_catalog(raw)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(dir=path.parent, prefix='.rf-confirmed-', suffix='.tmp')
+    try:
+        with os.fdopen(fd, 'wb') as stream:
+            stream.write(raw)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
 
 
 def save_status(catalog, mode, path=None):
@@ -70,6 +97,7 @@ def poll_ap_radios(logger):
                 mode = write_catalog(connection, catalog)
                 if not automatic_enabled():
                     raise ImportErrorSafe('Espelhamento RF desabilitado antes de confirmar transacao.')
+            save_read_publication(catalog)
             save_status(catalog, mode)
         return True
     except Exception as exc:

@@ -43,6 +43,7 @@
     .review-operation-header h2 { margin:0; font-size:.95rem; font-weight:600; }
     .review-operation-body { display:flex; flex-direction:column; min-height:200px; padding:1.25rem; }
     .review-operation-body > .document-actions { margin-top:auto; padding-top:.5rem; }
+    #windowsOutputOptions { margin:.25rem 0 1.25rem; }
     .document-refresh { display:inline-grid; place-items:center; flex:0 0 30px; width:30px; height:30px; padding:0; border:0; border-radius:50%; background:transparent; color:inherit; font-size:1.05rem; }
     .document-refresh:hover, .document-refresh:focus-visible { background:rgba(255,255,255,.15); }
     .document-area-options { display:flex; flex-wrap:wrap; gap:.5rem 1rem; margin-bottom:.75rem; }
@@ -73,7 +74,7 @@
         box-shadow:0 12px 32px rgba(1,46,64,.2); font-weight:400;
     }
     .execution-actions {
-        display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:.75rem; margin-top:auto;
+        display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:.75rem; margin-top:0;
     }
     .selection-buttons { display:flex; align-items:center; justify-content:flex-end; gap:.65rem; flex-wrap:wrap; margin-left:auto; }
     .selection-count { color: #536771; font-size: .78rem; margin-right: .2rem; }
@@ -100,6 +101,11 @@
     #progressBar.is-running::after { content: ''; position: absolute; top: 0; bottom: 0; left: -35%; width: 35%; background: linear-gradient(90deg, transparent, rgba(255,255,255,.3), transparent); animation: review-progress-flow 2.2s linear infinite; }
     #progressBar.is-failed { background: #cf354c; }
     #progressBar.is-completed { background: #209b60; }
+    #progressBar.is-warning { background: #c28a00; }
+    .execution-badge.warning, .history-status.warning { color: #725400; background: #fff3cd; }
+    .execution-badge.cancelled,.execution-badge.interrupted { color:#53616c;background:#e6ebef; }
+    .history-status.cancelled,.history-status.interrupted { color:#53616c;background:#e6ebef; }
+    #progressBar.is-stopped { background:#74838e;animation:none; }
     @keyframes review-progress-flow { from { transform: translateX(0); } to { transform: translateX(400%); } }
     @media (prefers-reduced-motion: reduce) { #progressBar { transition: none; } #progressBar.is-running::after { animation: none; } }
     .execution-event { border-left: 4px solid #27a7c1; padding: .38rem .55rem; margin-bottom: .3rem; color: #314a56; background: #f8fbfc; }
@@ -158,6 +164,304 @@
     .review-recovery-option label { display:flex; align-items:center; gap:.5rem; }
     .review-recovery-option small { color:#637f8c; }
     @media(max-width:767.98px) { .review-history-line { grid-template-columns:1fr; gap:.85rem; } .review-history-actions { justify-content:flex-start; } }
+    /* Page-scoped layout keeps the shared Sentinel navigation intact. */
+    .access-hero { border-radius:12px; padding:1.1rem 1.5rem; margin-bottom:1rem!important; box-shadow:0 3px 10px #012e4020; }
+    .access-hero h1 { font-size:1.7rem; margin-bottom:.3rem!important; }
+    .access-eyebrow { font-size:.8rem; margin-bottom:.2rem!important; }
+    .access-hero p { color:#eefaff!important; font-size:.85rem; }
+    .review-top-grid { --bs-gutter-x:1rem; --bs-gutter-y:1rem; margin-left:0; margin-right:0; }
+    .review-top-grid>.col-lg-6:first-child { padding-left:0; }
+    .review-top-grid>.col-lg-6:last-child { padding-right:0; }
+    .review-top-grid .card,.review-execution-card,.review-history-card { border:1px solid #d0dfe5; border-radius:12px; overflow:hidden; box-shadow:0 3px 10px #012e4012; }
+    .review-operation-header,.review-history-card>.card-header { background:linear-gradient(110deg,#012e40,#07596a); color:white; padding:.7rem 1rem; min-height:54px; }
+    .review-header-subtitle { font-size:.75rem; margin:.15rem 0 0; font-weight:400; }
+    .review-operation-header .selection-buttons { gap:.5rem; flex-wrap:nowrap; }
+    .review-operation-header .selection-button { min-width:0!important; min-height:32px; padding:.4rem .65rem; }
+    .review-operation-body { padding:1rem; min-height:0; }
+    .review-area-grid { grid-template-columns:repeat(4,minmax(0,1fr)); gap:.6rem; align-items:stretch; flex:none; }
+    .review-area-choice { align-items:flex-start; text-align:left; justify-content:flex-start; gap:.35rem; background:#eef1f4; border:1px solid transparent; border-radius:11px; padding:.75rem; color:#455561; min-height:150px; }
+    .review-area-choice:has(input:checked) { color:#102f3d; background:#e0f0ff; border-color:#1679ff; box-shadow:inset 0 0 0 1px #1679ff20; }
+    .review-area-icon { width:44px; height:44px; font-size:26px; border-radius:9px; margin-bottom:.3rem; }
+    .review-area-name { font-size:.8rem; font-weight:700; }
+    .review-area-description { font-size:.73rem; line-height:1.4; }
+    label[for="audit-firewalls"] .review-area-description { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; }
+    #windowsOutputOptions { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:.75rem; background:#f2f6f8; padding:.75rem; border-radius:10px; margin:0 0 1.25rem; }
+    #windowsOutput { width:auto; min-width:160px; }
+    .windows-output-radios { display:flex; flex-wrap:wrap; gap:.6rem 1rem; font-size:.75rem; }
+    .windows-output-radios label { display:flex; gap:.35rem; align-items:center; cursor:pointer; }
+    .windows-output-radios input { accent-color:#1679ff; }
+    .execution-actions { margin-top:auto; }
+    .run-button { min-height:40px; border-radius:8px; }
+    .review-right-column { display:flex; flex-direction:column; gap:.8rem; }
+    .review-right-column>.review-operation-card { min-height:0; }
+    .status-help-panel { position:static; z-index:auto; width:auto; max-height:240px; border:0; box-shadow:none; padding:0; background:transparent; }
+    .review-availability .card-body { background:#f5fcf7; }
+    #statusIssues:empty { display:none; }
+    #statusSummary { margin:0!important; font-size:.8rem; }
+    #statusIssues { margin-top:.5rem; font-size:.78rem; }
+    .document-area-options { gap:.5rem; }
+    .document-area-options label { flex-direction:row; min-height:40px; padding:.45rem .65rem; gap:.5rem; background:#edf3f7; border-radius:8px; }
+    .document-area-options label:has(input:checked) { background:#dcefff; color:#123e50; }
+    .document-area-options input { position:static!important; width:16px!important; height:16px!important; clip:auto!important; clip-path:none!important; margin:0!important; accent-color:#079c43; }
+    .document-area-icon { width:25px; height:25px; flex-basis:25px; font-size:15px; }
+    #downloadDocuments { background:#043c4d; border-color:#043c4d; }
+    #progressPanel { margin:0!important; display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:.75rem 2rem; }
+    #progressPanel>div:first-of-type,#progressPanel>.progress,#progressDetail { grid-column:1; }
+    #progressPanel>.fw-semibold { grid-column:2; grid-row:1; margin:0!important; }
+    #executionEvents { grid-column:2; grid-row:2 / span 3; height:170px; min-height:170px; max-height:170px; background:white; color:#253e49; border:0; border-left:1px solid #dae4e9; border-radius:0; padding:0 .75rem; font-family:inherit; font-size:.78rem; line-height:1.4; }
+    #executionEvents .execution-event { color:#253e49; border:0; padding:.25rem .4rem; margin:0; }
+    #executionEvents .execution-event.completed { color:#187c41; }
+    #executionEvents .execution-event.failed { color:#ac2439; }
+    #executionEvents .execution-event.warning,#executionEvents .execution-event.retry { color:#8a6500; }
+    #stopExecution { margin:0!important; background:#df1736; color:white; }
+    #historySearch { max-width:250px; }
+    .review-history-card>.card-header { gap:1rem; flex-wrap:wrap; }
+    .review-state-legend { font-size:.72rem; padding:.65rem 1rem; }
+    .review-history-line { grid-template-columns:minmax(200px,1fr) minmax(190px,1fr) auto; gap:1rem; }
+    .review-processes { gap:.8rem; padding:0; }
+    .review-process { width:30px; height:30px; border-radius:6px; font-size:17px; }
+    .review-process .review-state { width:18px; height:18px; font-size:10px; border-width:2px; }
+    .review-history-entry { padding:.75rem 0; }
+    @media(max-width:1200px) { .review-area-grid { grid-template-columns:repeat(2,minmax(0,1fr)); } .review-area-choice { min-height:130px; } }
+    @media(max-width:767.98px) { .review-operation-header { flex-wrap:wrap; } #progressPanel { display:flex; flex-direction:column; } #executionEvents { border-left:0; } .review-history-line { grid-template-columns:1fr; } .review-operation-header .selection-buttons { margin-left:0; } #historySearch { max-width:none; } }
+    .review-top-grid { align-items:start; }
+    .review-top-grid .run-panel { min-height:0; }
+    .review-top-grid .execution-actions { margin-top:0; }
+    .run-panel .review-operation-body { flex:none; }
+    #windowsOutputOptions,.execution-actions { flex-shrink:0; }
+    .review-right-column>.review-operation-card { flex:none; }
+    .availability-message { display:flex; align-items:center; gap:.75rem; }
+    #availabilityIcon { color:#079e3c; font-size:1.65rem; flex:none; }
+    #availabilityTitle { display:block; font-size:.85rem; margin-bottom:.15rem; }
+    .review-right-column .review-operation-body { padding:.85rem 1rem; }
+    .review-right-column .review-operation-body:has(#documentExecution) { display:grid; grid-template-columns:165px minmax(0,1fr); gap:.65rem 1rem; align-items:center; }
+    label[for=documentExecution] { font-size:.8rem; margin:0!important; }
+    #documentExecution { margin:0!important; min-height:36px; font-size:.8rem; }
+    #documentAreaSelection,.document-actions,#downloadDocumentsStatus { grid-column:1 / -1; }
+    #documentAreaSelection legend { font-size:.78rem; }
+    .document-actions { padding-top:0!important; }
+    #documentExecutionDetails { font-size:.72rem!important; }
+    .document-area-options label { color:#7a8993; background:#e9edf1; border:1px solid transparent; min-width:110px; justify-content:flex-start; font-weight:600; }
+    .document-area-options label:has(input:checked) { color:#123e50; background:#dcefff; border-color:#b9dcf6; }
+    .document-area-options input { position:absolute!important; width:1px!important; height:1px!important; padding:0!important; overflow:hidden!important; clip:rect(0,0,0,0)!important; clip-path:inset(50%)!important; white-space:nowrap!important; border:0!important; }
+    .document-area-options label:has(input:focus-visible) { outline:2px solid #1679ff; outline-offset:2px; }
+    .review-execution-card .card-body { padding:1rem; }
+    #progressPanel { grid-template-columns:minmax(0,1fr) minmax(0,1fr); grid-template-rows:auto 12px auto; align-content:start; }
+    #progressPanel .progress { height:12px; border-radius:20px; }
+    #progressPanel>div:first-of-type { gap:.5rem; flex-wrap:wrap; }
+    #progressPanel>div:first-of-type>span { display:flex; flex-wrap:wrap; gap:.4rem; font-size:.75rem; }
+    #executionEvents { height:145px; min-height:145px; max-height:145px; }
+    .review-execution-card .card-body { min-height:0; }
+    .review-history-card>.card-header { display:grid!important; grid-template-columns:minmax(220px,1fr) auto; gap:.6rem 1rem; }
+    .history-filters { display:flex; align-items:center; gap:.75rem; }
+    .history-filters #historySearch { width:240px; max-width:none; }
+    .history-filters #historyPeriod { width:230px!important; }
+    .history-filters .form-control,.history-filters .form-select { height:36px; min-height:36px; margin:0; font-size:.78rem; }
+    #recentLogsStatus { grid-column:1 / -1; text-align:right; font-size:.7rem; }
+    .history-table-scroll { overflow-x:auto; padding:.5rem 1rem; }
+    .history-table { min-width:1000px; }
+    .review-history-line { display:grid; grid-template-columns:minmax(205px,1.5fr) 160px 125px 140px 160px 85px minmax(85px,1fr); align-items:center; gap:.65rem; font-size:.75rem; }
+    .history-table-heading { background:#f0f5f8; padding:.55rem .4rem; font-weight:700; border-bottom:1px solid #d7e2e8; }
+    .review-history-entry { padding:.35rem .4rem; min-height:40px; }
+    .review-history-name strong { font-size:.75rem; }
+    .review-history-actions { justify-content:flex-start; flex-wrap:wrap; }
+    .history-table .review-history-actions { flex-wrap:nowrap; }
+    .review-history-actions .btn { font-size:.72rem; padding:.25rem .5rem; }
+    .review-history-actions button { white-space:normal; }
+    .history-status { border-radius:20px; font-weight:600; padding:.25rem .45rem; width:fit-content; }
+    .history-status.success { color:#07832d; background:#e0f6e7; }
+    .history-status.failed { color:#a2253a; background:#fdecef; }
+    .review-processes { gap:.55rem; }
+    .review-process { width:26px; height:26px; font-size:15px; }
+    .review-recovery { margin-top:.7rem; }
+    .review-state-legend[hidden] { display:none; }
+    @media(max-width:1400px) { .review-history-card>.card-header { grid-template-columns:1fr; } .history-filters { justify-content:flex-end; } }
+    @media(max-width:767.98px) { .review-top-grid>.col-lg-6 { padding:0; } .history-filters { flex-wrap:wrap; } .history-filters #historySearch,.history-filters #historyPeriod { width:100%!important; } .review-right-column .review-operation-body:has(#documentExecution) { grid-template-columns:1fr; } #progressPanel { display:flex; } .review-execution-card .card-body { min-height:0; } }
+    .review-top-grid { align-items:stretch; }
+    .review-top-grid .run-panel { height:100%; }
+    .run-panel .review-operation-body { flex:1; padding:.75rem 1rem; }
+    .review-top-grid .execution-actions { margin-top:auto; }
+    #windowsOutputOptions { margin-bottom:.5rem; padding:.6rem .75rem; }
+    #windowsOutputOptions.windows-output-inactive { background:#e9edf1; color:#87949e; filter:grayscale(1); }
+    .windows-output-inactive label { cursor:default; }
+    .review-right-column { justify-content:flex-start; gap:.65rem; }
+    .review-right-column>.review-operation-card { flex:1; }
+    .review-availability .review-operation-body { height:60px; min-height:60px; padding:.5rem 1rem; overflow-y:auto; flex:none; }
+    .review-right-column .review-operation-body:has(#documentExecution) { grid-template-columns:minmax(0,1fr) auto; gap:.4rem .8rem; padding:.6rem 1rem .45rem; }
+    .document-execution-picker { display:grid; grid-template-columns:165px minmax(0,1fr); align-items:center; gap:.75rem; grid-column:1 / -1; }
+    #documentAreaSelection { grid-column:1; grid-row:2; min-width:0; }
+    .document-area-options { margin-bottom:0; gap:.5rem; }
+    .document-area-options label { min-width:0; padding:.4rem .5rem; font-size:.73rem; }
+    #downloadDocuments { grid-column:2; grid-row:2; align-self:end; min-height:40px; border-radius:7px; }
+    #downloadDocuments:disabled { color:#77868d; background:#dce4e7; border-color:#dce4e7; opacity:1; box-shadow:none; cursor:not-allowed; }
+    #documentExecutionDetails { grid-column:1 / -1; font-size:.66rem!important; line-height:1.25; margin-top:0!important; }
+    #documentExecutionDetails::before { content:"\F431"; font-family:"bootstrap-icons"; display:inline-block; margin-right:.35rem; vertical-align:-.1em; }
+    #downloadDocumentsStatus { grid-column:1 / -1; }
+    @media(max-width:1200px) { .document-execution-picker { grid-template-columns:1fr; gap:.4rem; } #downloadDocuments { grid-column:1 / -1; grid-row:auto; justify-self:end; } #documentAreaSelection { grid-column:1 / -1; } }
+    @media(max-width:991.98px) { .review-right-column { gap:.8rem; } .review-top-grid .run-panel { height:auto; } }
+    .review-heading { display:flex; align-items:center; gap:.75rem; min-width:0; }
+    .review-heading>.bi { display:grid; place-items:center; flex:0 0 30px; width:30px; font-size:1.7rem; line-height:1; }
+    .review-heading>div { min-width:0; }
+    .review-heading h2 { margin:0; font-size:.95rem; font-weight:600; }
+    .review-heading .review-header-subtitle { margin:.15rem 0 0; }
+    #progressPanel { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); grid-template-rows:auto; gap:0; }
+    #progressPanel>.execution-overview { grid-column:1!important; grid-row:1!important; padding-right:1.25rem; min-width:0; }
+    #progressPanel>.execution-log-pane { grid-column:2; grid-row:1; border-left:1px solid #d8e3e9; padding-left:1.25rem; min-width:0; display:flex; flex-direction:column; gap:.5rem; }
+    .execution-log-pane>strong { font-size:.8rem; }
+    .execution-summary { display:grid; grid-template-columns:72px minmax(0,1fr); gap:.4rem .8rem; align-items:center; }
+    .execution-state-icon { grid-column:1; grid-row:1 / span 3; align-self:center; display:grid; place-items:center; width:72px; height:72px; aspect-ratio:1; border-radius:14px; background:#e7eef2; color:#075265; font-size:2.5rem; line-height:1; }
+    .execution-gears { position:relative; width:72px; height:72px; }
+    .execution-gears .bi { position:absolute; display:grid; place-items:center; animation:review-gear-turn 8s linear infinite; }
+    .execution-gear-large { left:8px; top:27px; width:40px; height:40px; font-size:40px; }
+    .execution-gears .execution-gear-small { left:37px; top:10px; width:28px; height:28px; font-size:28px; animation-duration:5.6s; animation-direction:reverse; }
+    @keyframes review-gear-turn { to { transform:rotate(360deg); } }
+    @media (prefers-reduced-motion:reduce) { .execution-gears .bi { animation:none; } }
+    .execution-identity { grid-column:2; display:flex; flex-wrap:wrap; align-items:center; gap:.5rem; font-size:.9rem; }
+    .execution-badge { border-radius:20px; font-size:.7rem; padding:.2rem .6rem; white-space:nowrap; }
+    .execution-badge.waiting,.execution-badge.queued { color:#65727c; background:#e7ecef; }
+    .execution-badge.running { color:#0865d6; background:#dbecff; }
+    .execution-badge.completed { color:#07832d; background:#e0f6e7; }
+    .execution-badge.failed { color:#a2253a; background:#fdecef; }
+    #progressDetail { grid-column:2; font-size:.75rem; margin:0; color:#344d5a; }
+    .execution-progress-line { grid-column:2; display:flex; align-items:center; gap:.75rem; margin-top:.35rem; }
+    .execution-progress-line .progress { flex:1; height:12px; border-radius:20px; background:#e7eef2; }
+    #progressPercent { font-size:.8rem; min-width:34px; text-align:right; }
+    .execution-metrics { display:grid; grid-template-columns:1fr 1fr 1.5fr .8fr; margin-top:1.4rem; gap:.65rem; }
+    .execution-metrics>div { display:flex; align-items:center; gap:.6rem; min-width:0; border-right:1px solid #dce6eb; padding-right:.6rem; }
+    .execution-metrics>div:last-child { border:0; }
+    .execution-metrics .bi { display:grid; place-items:center; flex:0 0 34px; width:34px; height:36px; color:#075265; font-size:2rem; line-height:1; }
+    .execution-metrics span { font-size:.7rem; color:#526b78; min-width:0; }
+    .execution-metrics strong { display:block; color:#142f3c; font-size:.8rem; margin-top:.2rem; overflow-wrap:anywhere; }
+    #executionEvents { grid-column:auto; grid-row:auto; background:#e7eef2; color:#253e49; border:1px solid #d8e3e9; border-radius:8px; padding:.6rem; flex:1 1 0; height:0; min-height:0; max-height:none; }
+    #stopExecution:disabled { color:#77868d; background:#dce4e7; border-color:#dce4e7; opacity:1; box-shadow:none; cursor:not-allowed; }
+    @media(max-width:767.98px) { #progressPanel { display:flex; flex-direction:column; gap:1rem; } #progressPanel>.execution-overview { padding-right:0; } #progressPanel>.execution-log-pane { border-left:0; border-top:1px solid #d8e3e9; padding:1rem 0 0; } #executionEvents { flex:none; height:145px; } .execution-metrics { grid-template-columns:1fr 1fr; } }
+    .review-history-card>.card-header { grid-template-columns:minmax(0,1fr) auto; min-height:58px; padding:.65rem 1rem; gap:1rem; }
+    .history-filters { gap:.65rem; flex-wrap:nowrap; }
+    .history-filter-field { position:relative; flex:0 0 auto; }
+    .history-filter-field>.bi { position:absolute; left:.7rem; top:50%; transform:translateY(-50%); color:#54717f; font-size:.85rem; pointer-events:none; z-index:1; }
+    .history-filters #historySearch { width:230px; }
+    .history-filters #historyPeriod { width:250px!important; }
+    .history-filters #historySearch,.history-filters #historyPeriod { height:36px; min-height:36px; padding:.35rem 2rem .35rem 2.1rem; line-height:1.4; color:#183d4e; background-color:#fff; font-size:.76rem; border-radius:7px; }
+    .history-footer { display:flex; justify-content:flex-end; padding:.35rem 1rem .6rem; color:#56717e; }
+    #recentLogsStatus { font-size:.72rem; }
+    .history-table { width:100%; min-width:1100px; }
+    .review-history-line { grid-template-columns:minmax(230px,2.2fr) minmax(150px,1.2fr) minmax(130px,1fr) minmax(135px,1fr) minmax(165px,1.4fr) minmax(85px,.7fr) minmax(190px,1.4fr); column-gap:1.2rem; }
+    .review-history-name { display:flex; align-items:center; gap:.5rem; }
+    .review-history-name strong { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    .history-file-icon { color:#075265; font-size:1rem; flex:none; }
+    .history-status { display:inline-flex; justify-content:center; align-items:center; width:128px; height:26px; padding:0 .45rem; white-space:nowrap; }
+    .history-log-button { display:inline-flex; align-items:center; justify-content:center; gap:.25rem; min-height:28px; }
+    .review-history-actions { flex-wrap:wrap; gap:.3rem; }
+    .review-metrics-modal .modal-body { overflow-y:auto; padding:1.1rem; }
+    .review-metrics-modal.fade .modal-dialog { transition:transform .16s ease-out; transform:translateY(-6px); }
+    .review-metrics-modal.show .modal-dialog { transform:translateY(0); }
+    .metrics-opening .modal-content { animation:metrics-unfold .25s ease-out .08s both,metrics-sequence-end .85s linear; }
+    .metrics-opening .modal-header { animation:metrics-appear .16s ease-out both; }
+    .metrics-opening .metrics-toolbar { animation:metrics-appear .16s ease-out .14s both; }
+    .metrics-opening .metrics-overview { animation:metrics-appear .16s ease-out .20s both; }
+    .metrics-opening .metrics-card { animation-duration:.18s; animation-delay:calc(.22s + var(--card-delay,0s)); }
+    .metrics-opening .metrics-systems { animation:metrics-appear .16s ease-out .32s both; }
+    .metrics-opening .metrics-comparison { animation:metrics-appear .16s ease-out .42s both; }
+    .metrics-opening .metrics-notes { animation:metrics-appear .12s ease-out .48s both; }
+    .metrics-opening .metrics-bar { animation-delay:.46s; animation-duration:.30s; }
+    .metrics-opening .metrics-gauge-needle { animation-delay:.28s; }
+    @keyframes metrics-unfold { from { clip-path:inset(0 0 calc(100% - 64px) 0 round 12px); } to { clip-path:inset(0 round 12px); } }
+    @keyframes metrics-sequence-end { from { opacity:1; } to { opacity:1; } }
+    .metrics-toolbar { display:flex; justify-content:space-between; align-items:center; gap:1rem; margin-bottom:1rem; }
+    .metrics-toolbar label { display:flex; align-items:center; gap:.5rem; white-space:nowrap; font-size:.8rem; }
+    .metrics-toolbar select { width:190px; }
+    .metrics-cards { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:.65rem; margin-bottom:1.2rem; }
+    .metrics-overview { display:grid; grid-template-columns:minmax(0,1fr) 210px; gap:.8rem; align-items:stretch; }
+    .metrics-overview .metrics-cards { margin-bottom:0; }
+    .metrics-gauge { display:flex; flex-direction:column; align-items:center; justify-content:center; text-align:center; background:var(--sentinel-raised,#eef5f8); border:1px solid var(--sentinel-line,#d4e3e9); border-radius:9px; padding:.65rem; }
+    .metrics-gauge svg { width:170px; height:100px; overflow:visible; }
+    .metrics-gauge strong { font-size:1.2rem; }
+    .metrics-gauge span,.metrics-gauge small { color:var(--sentinel-muted,#526b78); font-size:.72rem; }
+    .metrics-gauge-needle { transform-origin:90px 90px; transform:rotate(var(--gauge-angle,-90deg)); animation:metrics-needle .5s ease-out both; }
+    .metrics-card { animation:metrics-appear .3s ease-out both; }
+    .metrics-card:nth-child(2) { animation-delay:.03s; }
+    .metrics-card:nth-child(3) { animation-delay:.06s; }
+    .metrics-card:nth-child(4) { animation-delay:.09s; }
+    .metrics-card:nth-child(5) { animation-delay:.12s; }
+    .metrics-card:nth-child(6) { animation-delay:.15s; }
+    .metrics-bar { transform-origin:left center; animation:metrics-grow .45s ease-out both; }
+    .metrics-bar.before { transform-origin:right center; }
+    @keyframes metrics-appear { from { opacity:0; transform:translateY(6px); } to { opacity:1; transform:translateY(0); } }
+    @keyframes metrics-grow { from { transform:scaleX(0); } to { transform:scaleX(1); } }
+    @keyframes metrics-needle { from { transform:rotate(-90deg); } to { transform:rotate(var(--gauge-angle,-90deg)); } }
+    @media(prefers-reduced-motion:reduce) { .metrics-card,.metrics-bar,.metrics-gauge-needle { animation:none; } }
+    @media(prefers-reduced-motion:reduce) {
+        .review-metrics-modal.fade .modal-dialog { transition:none; }
+        .review-metrics-modal.metrics-opening :is(.modal-content,.modal-header,.metrics-toolbar,.metrics-overview,.metrics-card,.metrics-systems,.metrics-comparison,.metrics-notes,.metrics-bar,.metrics-gauge-needle) { animation:none; clip-path:none; }
+    }
+    @media(max-width:850px) { .metrics-overview { grid-template-columns:1fr; } .metrics-gauge { margin-top:.4rem; } }
+    .metrics-card { padding:.8rem 1rem; background:var(--sentinel-raised,#eef5f8); border:1px solid var(--sentinel-line,#d4e3e9); border-radius:9px; }
+    .metrics-card span { display:flex; align-items:center; gap:.4rem; font-size:.76rem; color:var(--sentinel-muted,#526b78); }
+    .metrics-card .bi { font-size:1.15rem; color:var(--sentinel-text,#07596a); }
+    .metrics-system-icon { margin-right:.45rem; color:var(--sentinel-text,#07596a); }
+    .metrics-card strong { font-size:1.55rem; color:var(--sentinel-text,#064b63); font-variant-numeric:tabular-nums; }
+    .metrics-table-wrap { overflow-x:auto; margin-bottom:1rem; }
+    .metrics-table { width:100%; font-size:.78rem; border-collapse:collapse; white-space:nowrap; }
+    .metrics-table th,.metrics-table td { text-align:right; padding:.55rem; border-bottom:1px solid var(--sentinel-line,#d4e3e9); }
+    .metrics-table th:first-child,.metrics-table td:first-child { text-align:left; }
+    .metrics-table th { color:var(--sentinel-muted,#526b78); font-weight:600; }
+    .metrics-comparison { background:var(--sentinel-raised,#f2f7f9); border:1px solid var(--sentinel-line,#d4e3e9); border-radius:10px; padding:1rem; }
+    .metrics-compare-heading,.metrics-compare-row { display:grid; grid-template-columns:minmax(0,1fr) 150px minmax(0,1fr); align-items:center; gap:.6rem; }
+    .metrics-compare-heading { font-size:.75rem; color:var(--sentinel-muted,#526b78); margin-bottom:.8rem; }
+    .metrics-compare-heading>:last-child { text-align:right; }
+    .metrics-compare-row { margin:.6rem 0; }
+    .metrics-compare-label { text-align:center; font-size:.75rem; font-weight:600; }
+    .metrics-compare-label small { display:block; color:var(--sentinel-muted,#526b78); font-weight:400; }
+    .metrics-bar-track { position:relative; height:36px; }
+    .metrics-bar-track::before { content:''; position:absolute; bottom:0; left:0; right:0; height:12px; background:var(--sentinel-surface,#e2ecf0); border-radius:4px; }
+    .metrics-bar { position:absolute; height:12px; bottom:0; background:#07596a; border-radius:4px; }
+    .metrics-bar.before { right:0; background:#587b8a; }
+    .metrics-bar.after { left:0; background:#087c91; }
+    .metrics-bar-value { position:relative; display:block; color:var(--sentinel-text,#143f50); font-size:.75rem; font-weight:600; font-variant-numeric:tabular-nums; }
+    .metrics-bar-track:last-child .metrics-bar-value { text-align:right; }
+    .metrics-notes { margin-top:.8rem; }
+    .metrics-notes .metrics-note { margin:.25rem 0; }
+    .metrics-note { color:var(--sentinel-muted,#526b78); font-size:.72rem; margin:.65rem 0 0; }
+    .metrics-section-title { font-size:.95rem; font-weight:700; margin:1rem 0 .6rem; }
+    @media(max-width:600px) { .metrics-cards { grid-template-columns:repeat(2,minmax(0,1fr)); } .metrics-toolbar { align-items:flex-start; flex-direction:column; gap:.5rem; } .metrics-compare-heading,.metrics-compare-row { grid-template-columns:minmax(0,1fr) 100px minmax(0,1fr); gap:.35rem; } .metrics-comparison { padding:.6rem; } }
+    @media(max-width:1450px) { .review-history-card>.card-header { grid-template-columns:1fr; } .history-filters { justify-content:flex-end; } }
+    @media(max-width:767.98px) { .history-filters { flex-direction:column; align-items:stretch; } .history-filter-field { width:100%; } .history-filters #historySearch,.history-filters #historyPeriod { width:100%!important; } }
+    @media screen {
+        html[data-sentinel-theme="dark"] .review-area-choice,
+        html[data-sentinel-theme="dark"] .document-area-options label {
+            background:var(--sentinel-raised); color:var(--sentinel-muted); border-color:var(--sentinel-line);
+        }
+        html[data-sentinel-theme="dark"] .review-area-choice:has(input:checked),
+        html[data-sentinel-theme="dark"] .document-area-options label:has(input:checked) {
+            background:#173f54; color:#e6f6ff; border-color:#4abbdc;
+        }
+        html[data-sentinel-theme="dark"] #windowsOutputOptions { background:var(--sentinel-raised); color:var(--sentinel-text); }
+        html[data-sentinel-theme="dark"] #windowsOutputOptions.windows-output-inactive { background:#25303b; color:#a6b6c2; }
+        html[data-sentinel-theme="dark"] .windows-output-radios input { color-scheme:dark; accent-color:#60cef0; }
+        html[data-sentinel-theme="dark"] :is(.selection-count,.history-footer,.execution-metrics span,.review-recovery-option small) { color:var(--sentinel-muted); }
+        html[data-sentinel-theme="dark"] :is(.execution-metrics strong,#progressDetail,#progressTitle,#progressPercent,.review-log-content) { color:var(--sentinel-text); }
+        html[data-sentinel-theme="dark"] :is(.execution-state-icon,.execution-metrics .bi,.history-file-icon,.history-filter-field>.bi) { color:#85d5ec; }
+        html[data-sentinel-theme="dark"] :is(.execution-state-icon,.execution-progress-line .progress,#executionEvents,.history-table-heading,.review-recovery) { background:var(--sentinel-raised); color:var(--sentinel-text); }
+        html[data-sentinel-theme="dark"] :is(#executionEvents,.execution-metrics>div,#progressPanel>.execution-log-pane,.history-table-heading,.review-history-entry,.review-recovery,.review-recovery-option) { border-color:var(--sentinel-line); }
+        html[data-sentinel-theme="dark"] #executionEvents .execution-event { color:var(--sentinel-text); }
+        html[data-sentinel-theme="dark"] #executionEvents .execution-event.completed { color:#80e0ae; }
+        html[data-sentinel-theme="dark"] #executionEvents :is(.execution-event.warning,.execution-event.retry) { color:#f4cc7d; }
+        html[data-sentinel-theme="dark"] #executionEvents .execution-event.failed { color:#ff9caf; }
+        html[data-sentinel-theme="dark"] .review-availability .review-operation-body,
+        html[data-sentinel-theme="dark"] #statusHelpPanel { background:var(--sentinel-surface); color:var(--sentinel-text); }
+        html[data-sentinel-theme="dark"] .selection-button { background:var(--sentinel-raised); color:var(--sentinel-text); border-color:#587284; }
+        html[data-sentinel-theme="dark"] .selection-button:hover { background:#294454; border-color:#70cbe8; }
+        html[data-sentinel-theme="dark"] :is(.run-button:disabled,#downloadDocuments:disabled,#stopExecution:disabled) { background:#293743; color:#afbfca; border-color:#425666; opacity:1; }
+        html[data-sentinel-theme="dark"] .history-filters :is(#historySearch,#historyPeriod) { background-color:#111a23; color:var(--sentinel-text); border-color:#405565; }
+        html[data-sentinel-theme="dark"] .history-filters :is(#historySearch,#historyPeriod):focus { background-color:#16232e; border-color:#4abbdc; }
+        html[data-sentinel-theme="dark"] :is(.execution-badge.waiting,.execution-badge.queued) { background:#293743; color:#cfdee7; }
+        html[data-sentinel-theme="dark"] .execution-badge.running { background:#163d5f; color:#a6dbff; }
+        html[data-sentinel-theme="dark"] :is(.history-status.success,.execution-badge.completed) { background:#183b30; color:#a4e5c3; }
+        html[data-sentinel-theme="dark"] :is(.history-status.failed,.execution-badge.failed) { background:#42202b; color:#ffb8c6; }
+        html[data-sentinel-theme="dark"] .review-process.not-included { background:#293743; color:#a6b6c2; }
+        html[data-sentinel-theme="dark"] .review-process .review-state { border-color:var(--sentinel-surface); }
+        html[data-sentinel-theme="dark"] :is(.review-area-choice,.document-area-options label):has(input:focus-visible) { outline:2px solid #85d5ec; outline-offset:2px; }
+    }
 </style>
 {% endblock %}
 
@@ -170,11 +474,56 @@
     </div>
 </section>
 
-<div class="row g-4">
+<div class="row g-4 review-top-grid">
     <div class="col-lg-6 d-flex">
         <section class="card run-panel review-operation-card">
                 <div class="card-header review-operation-header">
-                    <h2><i class="bi bi-play-circle me-2"></i>Iniciar revisão de acessos</h2>
+                    <div class="review-heading"><i class="bi bi-gear" aria-hidden="true"></i><div><h2>Seleção das revisões</h2><p class="review-header-subtitle">Escolha as áreas e as opções de coleta.</p></div></div>
+                    <div class="selection-buttons">
+                        <button type="button" class="selection-button" id="clearAudits"><i class="bi bi-x-lg"></i>Limpar</button>
+                        <button type="button" class="selection-button" id="selectAllAudits"><i class="bi bi-check2-all"></i>Selecionar Todos</button>
+                    </div>
+                </div>
+            <div class="card-body review-operation-body">
+                <div class="review-area-grid" role="group" aria-label="Áreas da revisão">
+                    {% for audit_id, icon, title, description in [
+                        ('windows', 'bi-windows', 'Servidores Windows', 'Grupos, membros e permissões do AD.'),
+                        ('linux', 'bi-terminal', 'Linux', 'Usuários do Zabbix e Grafana.'),
+                        ('admanager', 'bi-people', 'ADManager Plus', 'Configurações e técnicos de Help Desk.'),
+                        ('firewalls', 'bi-shield-lock', 'Firewalls', 'Administradores de firewalls e consoles.')
+                    ] %}
+                    <label class="review-area-choice" for="audit-{{ audit_id }}">
+                        <input class="visually-hidden audit-choice" type="checkbox" value="{{ audit_id }}" id="audit-{{ audit_id }}" checked>
+                        <span class="review-area-icon" aria-hidden="true"><i class="bi {{ icon }}"></i></span>
+                        <span class="review-area-name">{{ title }}</span>
+                        <span class="review-area-description" title="{{ description }}">{{ description }}</span>
+                    </label>
+                    {% endfor %}
+                </div>
+                <div id="windowsOutputOptions">
+                    <label for="windowsOutput" class="form-label small fw-semibold mb-0"><i class="bi bi-windows me-2"></i>Coleta de Servidores Windows</label>
+                    <select id="windowsOutput" class="form-select form-select-sm d-none" aria-label="Conteúdo da coleta de Servidores Windows">
+                        <option value="evidencias">Evidências do AD</option>
+                        <option value="xlsx">Extração do XLSX</option>
+                        <option value="ambos" selected>Ambos</option>
+                    </select>
+                    <div class="windows-output-radios" role="radiogroup" aria-label="Conteúdo da coleta de Servidores Windows">
+                        <label><input type="radio" name="windowsOutputChoice" value="evidencias"> Evidências do AD</label>
+                        <label><input type="radio" name="windowsOutputChoice" value="xlsx"> Extração do XLSX</label>
+                        <label><input type="radio" name="windowsOutputChoice" value="ambos" checked> Ambos</label>
+                    </div>
+                </div>
+                <div class="execution-actions">
+                    <span class="selection-count"><strong id="selectedAuditCount">0</strong> <span id="selectedAuditLabel">áreas selecionadas</span></span>
+                    <button id="runButton" class="run-button"><i class="bi bi-play-fill"></i><span id="runButtonLabel">Iniciar Revisão</span><i class="bi bi-arrow-right run-arrow"></i></button>
+                </div>
+            </div>
+        </section>
+    </div>
+    <div class="col-lg-6 review-right-column">
+        <section class="card review-availability">
+            <div class="card-header review-operation-header">
+                <div class="review-heading"><i class="bi bi-activity" aria-hidden="true"></i><div><h2>Disponibilidade e pendências</h2><p class="review-header-subtitle">Status atualizado conforme as áreas selecionadas.</p></div></div>
                     <div class="runner-status">
                         <span id="runnerBadge" class="runner-badge {{ 'available' if runner.available else 'unavailable' }}">
                             <span id="runnerOrb" class="status-orb {{ '' if runner.available else 'offline' }} me-2"></span>
@@ -186,90 +535,82 @@
                     </div>
                 </div>
             <div class="card-body review-operation-body">
-                <p class="small text-muted mb-3">Selecione as áreas abaixo. A revisão continua em segundo plano após o início.</p>
-                <div class="review-area-grid" role="group" aria-label="Áreas da revisão">
-                    {% for audit_id, icon, title, description in [
-                        ('windows', 'bi-windows', 'Servidores Windows', 'Grupos, membros e permissões do Active Directory.'),
-                        ('linux', 'bi-terminal', 'Linux', 'Usuários do Zabbix e da organização Grafana.'),
-                        ('admanager', 'bi-people', 'ADManager Plus', 'Configurações e técnicos de Help Desk.'),
-                        ('firewalls', 'bi-shield-lock', 'Firewalls', 'Administradores do FortiAnalyzer e FortiManager.')
-                    ] %}
-                    <label class="review-area-choice" for="audit-{{ audit_id }}" title="{{ description }}">
-                        <input class="visually-hidden audit-choice" type="checkbox" value="{{ audit_id }}" id="audit-{{ audit_id }}" checked>
-                        <span class="review-area-icon" aria-hidden="true"><i class="bi {{ icon }}"></i></span>
-                        <span class="review-area-name">{{ title }}</span>
-                    </label>
-                    {% endfor %}
-                </div>
-                <div id="statusHelpPanel" class="status-help-panel small d-none" role="tooltip">
-                    <div id="statusSummary" class="fw-semibold mb-1">{{ runner.message }}</div>
+                <div id="statusHelpPanel" class="status-help-panel small" role="status" aria-live="polite">
+                    <div class="availability-message"><i id="availabilityIcon" class="bi bi-check-circle-fill" aria-hidden="true"></i><div><strong id="availabilityTitle">Tudo certo!</strong><div id="statusSummary">{{ runner.message }}</div></div></div>
                     <ul id="statusIssues" class="mb-0 ps-3"></ul>
                 </div>
 
-                <div class="execution-actions">
-                    <span class="selection-count"><strong id="selectedAuditCount">0</strong> <span id="selectedAuditLabel">áreas selecionadas</span></span>
-                    <div class="selection-buttons">
-                        <button type="button" class="selection-button" id="clearAudits"><i class="bi bi-x-lg"></i>Limpar</button>
-                        <button type="button" class="selection-button" id="selectAllAudits"><i class="bi bi-check2-all"></i>Selecionar Todos</button>
-                        <button id="runButton" class="run-button">
-                            <i class="bi bi-play-fill"></i><span id="runButtonLabel">Iniciar Revisão</span><i class="bi bi-arrow-right run-arrow"></i>
-                        </button>
+
+                <div id="progressPanel" aria-live="polite">
+                    <button type="button" id="stopExecution" class="btn btn-sm btn-outline-danger" disabled>Interromper execução</button>
+                    <div class="execution-overview">
+                        <div class="execution-summary">
+                            <div id="executionStateIcon" class="execution-state-icon"><i class="bi bi-hourglass" aria-hidden="true"></i></div>
+                            <div class="execution-identity"><strong id="progressTitle">Nenhuma execução em andamento</strong><span id="executionBadge" class="execution-badge waiting">Aguardando</span></div>
+                            <p id="progressDetail">Selecione as áreas e inicie uma revisão para acompanhar o progresso.</p>
+                            <p id="executionRequester" class="small text-muted mb-1">Solicitante: —</p>
+                            <div class="execution-progress-line"><div class="progress" role="progressbar" aria-label="Progresso da revisão" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div id="progressBar" class="progress-bar" style="width:0%"></div></div><strong id="progressPercent">0%</strong></div>
+                        </div>
+                        <div class="execution-metrics">
+                            <div><i class="bi bi-clock" aria-hidden="true"></i><span>Duração<strong id="executionDuration">00:00</strong></span></div>
+                            <div><i class="bi bi-hourglass-split" aria-hidden="true"></i><span>Estimativa<strong id="executionEstimate" title="Tempo restante baseado em execuções anteriores equivalentes; sem histórico, aguarda uma referência.">00:00</strong></span></div>
+                            <div><i class="bi bi-layers" aria-hidden="true"></i><span>Etapa atual<strong id="executionStage">—</strong></span></div>
+                            <div><i class="bi bi-file-earmark-text" aria-hidden="true"></i><span>Eventos<strong id="executionEventCount">—</strong></span></div>
+                        </div>
                     </div>
+                    <div class="execution-log-pane"><strong>Log em tempo real</strong><div id="executionEvents" role="log" aria-label="Log da execução" tabindex="0">Aguardando o início de uma revisão.</div></div>
                 </div>
 
-                <div id="progressPanel" class="mt-4 d-none" aria-live="polite">
-                    <button type="button" id="stopExecution" class="btn btn-sm btn-outline-danger mb-3 d-none">Interromper execução</button>
-                    <div class="d-flex justify-content-between mb-2">
-                        <strong id="progressTitle">Preparando execução...</strong>
-                        <span><span id="executionDuration" class="small text-muted me-3">Duração: —</span><span id="progressPercent">0%</span></span>
-                    </div>
-                    <div class="progress" role="progressbar" aria-label="Progresso da revisão" aria-valuemin="0" aria-valuemax="100">
-                        <div id="progressBar" class="progress-bar" style="width:0%"></div>
-                    </div>
-                    <p id="progressDetail" class="small text-muted mt-2 mb-0"></p>
-                    <div class="small fw-semibold mt-3 mb-2">Log em tempo real</div>
-                    <div id="executionEvents" role="log" aria-label="Log da execução" tabindex="0"></div>
-                </div>
             </div>
         </section>
-    </div>
-
-    <div class="col-lg-6 d-flex">
         <section class="card review-operation-card">
             <div class="card-header review-operation-header">
-                <h2><i class="bi bi-folder-check me-2"></i>Documentos das revisões</h2>
+                <div class="review-heading"><i class="bi bi-folder-check" aria-hidden="true"></i><div><h2>Documentos das revisões</h2><p class="review-header-subtitle">Manuais disponíveis por 45 dias após o encerramento. Mensais preservadas no histórico.</p></div></div>
                 <button type="button" id="refreshDocumentExecutions" class="document-refresh" aria-label="Atualizar lista de documentos" title="Atualizar lista de documentos"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i></button>
             </div>
             <div class="card-body review-operation-body">
-                <label for="documentExecution" class="form-label fw-semibold">Selecione a execução</label>
-                <select id="documentExecution" class="form-select mb-2" disabled><option value="">Carregando execuções...</option></select>
+                <div class="document-execution-picker"><label for="documentExecution" class="form-label fw-semibold">Selecione a execução</label>
+                <select id="documentExecution" class="form-select mb-2" disabled><option value="">Carregando execuções...</option></select></div>
                 <fieldset id="documentAreaSelection" class="border-0 p-0 m-0 d-none">
                     <legend class="small fw-semibold mb-2">Documentos para baixar</legend>
                     <div id="documentAreaOptions" class="document-area-options"></div>
                 </fieldset>
-                <div class="document-actions d-flex align-items-center justify-content-between flex-wrap gap-3">
-                    <p id="documentExecutionDetails" class="small text-muted mb-0">Somente documentos finais aprovados de cada execução.</p>
-                    <button type="button" id="downloadDocuments" class="btn btn-sm btn-primary" disabled><i class="bi bi-file-earmark-zip me-1"></i>Baixar DOCX (.zip)</button>
-                </div>
+                <button type="button" id="downloadDocuments" class="btn btn-sm btn-primary" disabled><i class="bi bi-file-earmark-zip me-1"></i>Baixar DOCX (.zip)</button>
                 <p id="downloadDocumentsStatus" class="small text-muted mt-2 mb-0 d-none" role="status"></p>
             </div>
         </section>
     </div>
 </div>
 
-<section class="card mt-4">
+<section class="card review-execution-card mt-3" id="executionCard">
+<div class="card-header review-operation-header"><div class="review-heading"><i class="bi bi-play-btn" aria-hidden="true"></i><div><h2>Execução atual</h2><p class="review-header-subtitle">Acompanhe a revisão e os eventos em tempo real.</p></div></div><div id="executionStopSlot"></div></div><div class="card-body" id="executionBody"></div></section>
+<section class="card mt-3 review-history-card">
     <div class="card-header d-flex justify-content-between align-items-center">
-        <span><i class="bi bi-clock-history me-2"></i>Logs recentes</span>
-        <span id="recentLogsStatus" class="small" role="status"></span>
+        <div class="review-heading"><i class="bi bi-clock-history" aria-hidden="true"></i><div><h2>Histórico de execuções</h2><p class="review-header-subtitle">Consulte os logs e gere novamente os documentos a partir das evidências.</p></div></div>
+        <div class="history-filters">
+            <div class="history-filter-field"><i class="bi bi-search" aria-hidden="true"></i><input id="historySearch" type="search" class="form-control form-control-sm" placeholder="Nome, data ou status..." aria-label="Buscar por nome, data ou status"></div>
+            <div class="history-filter-field"><i class="bi bi-calendar3" aria-hidden="true"></i><select id="historyPeriod" class="form-select form-select-sm" aria-label="Período do histórico"><option value="7">Período: Últimos 7 dias</option><option value="30" selected>Período: Últimos 30 dias</option><option value="90">Período: Últimos 90 dias</option><option value="all">Todo o histórico disponível</option></select></div>
+        </div>
     </div>
-    <div class="review-state-legend">
+    <div class="review-state-legend" hidden>
         <span><b class="review-state collection">×</b> Falha na coleta</span>
         <span><b class="review-state document">!</b> Falha na geração do documento</span>
         <span><b class="review-state success">✓</b> Concluído com sucesso</span>
     </div>
-    <div class="card-body" id="recentLogsList">Carregando logs...</div>
+    <div class="history-table-scroll"><div class="history-table"><div class="review-history-line history-table-heading"><span>Execução</span><span>Áreas</span><span>Opção Windows</span><span>Status</span><span>Início</span><span>Duração</span><span>Ações</span></div><div id="recentLogsList">Carregando logs...</div></div></div>
+    <div class="history-footer"><span id="recentLogsStatus" role="status"></span></div>
 </section>
 
+<div class="modal fade review-log-modal review-metrics-modal" id="executionMetricsModal" tabindex="-1" aria-labelledby="executionMetricsTitle" aria-hidden="true">
+    <div class="modal-dialog modal-xl"><div class="modal-content">
+        <div class="modal-header"><h2 class="modal-title fs-5" id="executionMetricsTitle"><i class="bi bi-bar-chart-line me-2" aria-hidden="true"></i>Métricas da revisão</h2><button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Fechar"></button></div>
+        <div class="modal-body">
+            <div class="metrics-toolbar"><strong id="metricsExecutionName"></strong><label for="metricsSystem">Visão <select id="metricsSystem" class="form-select form-select-sm"></select></label></div>
+            <div id="metricsContent" aria-live="polite"></div>
+        </div>
+        <div class="modal-footer"><button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Fechar</button></div>
+    </div></div>
+</div>
 <div class="modal fade review-log-modal" id="executionLogModal" tabindex="-1" aria-labelledby="executionLogTitle" aria-hidden="true">
     <div class="modal-dialog modal-xl modal-dialog-centered modal-dialog-scrollable">
         <div class="modal-content">
@@ -293,10 +634,16 @@
 {% block extra_js %}
 <script>
 (() => {
+    function reviewFetch(url, options={}) {
+        const milliseconds = String(url).includes('/documents.zip') ? 60000 : 15000;
+        return fetch(url, {...options, signal:AbortSignal.timeout(milliseconds)});
+    }
     const button = document.getElementById('runButton');
     if (!button) return;
     const capabilities = {{ access_review_capabilities|tojson }};
     const panel = document.getElementById('progressPanel');
+    document.getElementById('executionBody').appendChild(panel);
+    document.getElementById('executionStopSlot').appendChild(document.getElementById('stopExecution'));
     const bar = document.getElementById('progressBar');
     const percent = document.getElementById('progressPercent');
     const title = document.getElementById('progressTitle');
@@ -312,24 +659,41 @@
     const selectedAuditCount = document.getElementById('selectedAuditCount');
     const selectedAuditLabel = document.getElementById('selectedAuditLabel');
     const runButtonLabel = document.getElementById('runButtonLabel');
+    const windowsOutputOptions = document.getElementById('windowsOutputOptions');
+    const windowsOutput = document.getElementById('windowsOutput');
+    document.querySelectorAll('input[name="windowsOutputChoice"]').forEach(input => input.addEventListener('change', () => { windowsOutput.value = input.value; }));
     let lastRenderedEvent = '';
     let jobActive = false;
     const activeJobKey = 'sentinel-access-review-active-job';
     const durationLabel = document.getElementById('executionDuration');
     let timedJob = null;
+    let executionHistory = [];
     function formatDuration(seconds) {
         const value = Math.max(0, Math.floor(Number(seconds) || 0));
         return [Math.floor(value / 3600), Math.floor(value / 60) % 60, value % 60]
             .map(part => String(part).padStart(2, '0')).join(':');
     }
     function updateDuration() {
-        if (!timedJob) { durationLabel.textContent = 'Duração: —'; return; }
-        const metadata = timedJob.meta || {};
-        const start = metadata.execution_started_at;
-        if (!start) { durationLabel.textContent = timedJob.status === 'queued' ? 'Aguardando na fila' : 'Duração: —'; return; }
-        const terminal = ['completed', 'failed'].includes(timedJob.status);
-        const end = terminal ? metadata.execution_finished_at || timedJob.updated_at : Date.now() / 1000;
-        durationLabel.textContent = `Duração: ${formatDuration(end - start)}`;
+        const estimateLabel = document.getElementById('executionEstimate');
+        estimateLabel.textContent = '00:00';
+        if (!timedJob || !timedJob.meta?.execution_started_at) { durationLabel.textContent = '00:00'; return; }
+        const start = Number(timedJob.meta.execution_started_at);
+        const terminal = ['completed','failed'].includes(timedJob.status);
+        const end = terminal ? Number(timedJob.meta.execution_finished_at || timedJob.updated_at) : Date.now()/1000;
+        const elapsed = Math.max(0,end-start);
+        durationLabel.textContent = formatDuration(elapsed);
+        if (timedJob.status==='running') {
+            const meta = timedJob.meta;
+            const areas = [...(meta.audits || [])].sort().join(',');
+            const samples = executionHistory.filter(item => item.severity === 'success'
+                && item.mode === meta.mode && !item.id?.endsWith(timedJob.id)
+                && (item.reviews || []).map(review=>review.id).sort().join(',') === areas
+                && (!meta.audits?.includes('windows') || item.windows_output === meta.windows_output)
+                && Number(item.duration_seconds)>0).slice(0, 5).map(item=>Number(item.duration_seconds)).sort((a,b)=>a-b);
+            const expected = samples.length ? samples[Math.floor(samples.length/2)] : 0;
+            estimateLabel.textContent = expected>elapsed ? '~' + formatDuration(expected-elapsed)
+                : expected ? 'Recalculando…' : 'Calculando…';
+        }
     }
     setInterval(updateDuration, 1000);
     const recentLogsList = document.getElementById('recentLogsList');
@@ -347,9 +711,10 @@
         if (logsLoading || document.hidden) return;
         logsLoading = true;
         try {
-            const response = await fetch('/api/revisao-acessos/logs', {cache: 'no-store'});
+            const response = await reviewFetch('/api/revisao-acessos/logs', {cache: 'no-store'});
             const data = await response.json();
             if (!response.ok || !data.success || !Array.isArray(data.logs)) throw new Error();
+            executionHistory = data.logs;
             const signature = JSON.stringify(data.logs);
             if (signature !== logsSignature) {
                 logsSignature = signature;
@@ -358,6 +723,8 @@
                     const sourceId = new URL(item.url, window.location.origin).searchParams.get('execucao');
                     const entry = document.createElement('div');
                     entry.className = 'review-history-entry';
+                    entry.dataset.search = (item.log_label || '').toLocaleLowerCase('pt-BR');
+                    entry.dataset.occurredAt = item.occurred_at || '';
                     const row = document.createElement('div');
                     row.className = 'review-history-line';
                     const name = document.createElement('span');
@@ -368,7 +735,16 @@
                     const duration = document.createElement('small');
                     duration.className = 'text-muted';
                     duration.textContent = 'Duração: ' + formatDuration(item.duration_seconds);
-                    name.append(label, duration);
+                    const fileIcon = document.createElement('i');
+                    fileIcon.className = 'bi bi-file-earmark-text history-file-icon';
+                    fileIcon.setAttribute('aria-hidden','true');
+                    name.append(fileIcon,label);
+                    if (item.requested_by) {
+                        const author = document.createElement('small');
+                        author.className = 'text-muted d-block';
+                        author.textContent = item.attribution?.trigger === 'monthly' ? 'Execução mensal · Sentinel' : 'Solicitado por: ' + item.requested_by;
+                        name.appendChild(author);
+                    }
                     if (item.source_execution_id) {
                         const origin = document.createElement('small');
                         origin.className = 'text-muted d-block';
@@ -405,14 +781,41 @@
                     control.className = 'btn btn-sm btn-outline-secondary history-log-button';
                     control.dataset.logUrl = item.url;
                     control.textContent = 'Ver log';
+                    const logIcon = document.createElement('i');
+                    logIcon.className = 'bi bi-file-earmark-text';
+                    logIcon.setAttribute('aria-hidden','true');
+                    control.prepend(logIcon,document.createTextNode(' '));
                     actions.appendChild(control);
-                    row.append(processes, name, actions);
+                    const metricsButton = document.createElement('button');
+                    metricsButton.type = 'button';
+                    metricsButton.className = 'btn btn-sm btn-outline-secondary history-metrics-button';
+                    metricsButton.dataset.executionId = item.id;
+                    const metricsIcon = document.createElement('i');
+                    metricsIcon.className = 'bi bi-bar-chart-line';
+                    metricsIcon.setAttribute('aria-hidden','true');
+                    metricsButton.append(metricsIcon, document.createTextNode(' Métricas'));
+                    actions.prepend(metricsButton);
+                    const option = document.createElement('span');
+                    option.textContent = reviews.some(review=>review.id==='windows') ? ({evidencias:'Evidências do AD',xlsx:'Extração do XLSX',ambos:'Ambos'}[item.windows_output] || 'Não registrado') : '—';
+                    const state = document.createElement('span');
+                    const success = reviews.length > 0 && reviews.every(review=>review.state==='success');
+                    const warning = item.severity === 'warning';
+                    const stopped = ['cancelled','interrupted'].includes(item.outcome);
+                    state.className = 'history-status ' + (stopped ? item.outcome : success ? 'success' : warning ? 'warning' : 'failed');
+                    state.textContent = stopped ? (item.outcome==='cancelled' ? 'Cancelada' : 'Interrompida') : success ? '✓ Concluído' : warning ? '⚠ Concluído com alertas' : '✕ Falha';
+                    const started = document.createElement('span');
+                    const timestamp = new Date(item.started_at || item.occurred_at);
+                    started.textContent = Number.isNaN(timestamp.getTime()) ? '—' : timestamp.toLocaleString('pt-BR',{timeZone:'America/Sao_Paulo'});
+                    entry.dataset.search = [item.log_label, started.textContent, item.started_at, item.occurred_at,
+                        success ? 'Concluído sucesso' : 'Com pendências falha'].join(' ').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLocaleLowerCase('pt-BR');
+                    duration.textContent = formatDuration(item.duration_seconds);
+                    row.append(name, processes, option, state, started, duration, actions);
                     entry.appendChild(row);
                     if (reviews.some(review => review.state === 'document')) {
                         const toggle = document.createElement('button');
                         toggle.type = 'button';
                         toggle.className = 'btn btn-sm btn-outline-primary';
-                        toggle.textContent = 'Gerar documentos novamente';
+                        toggle.textContent = '⋯'; toggle.title = 'Gerar documentos novamente'; toggle.setAttribute('aria-label','Gerar documentos novamente');
                         const recovery = document.createElement('form');
                         recovery.className = 'review-recovery';
                         recovery.id = 'recovery-' + sourceId;
@@ -463,7 +866,7 @@
                             const selected = checks.filter(check => !check.disabled && check.checked).map(check => check.value);
                             recoverySelections.set(sourceId,selected);
                             submit.textContent = 'Gerar ' + selected.length + ' documento(s)';
-                            submit.disabled = !selected.length || jobActive;
+                            submit.disabled = !selected.length || jobActive || !sharedStateKnown;
                         };
                         checks.forEach(check => check.addEventListener('change',update));
                         update();
@@ -472,15 +875,16 @@
                         recovery.addEventListener('submit', async event => {
                             event.preventDefault();
                             const audits = checks.filter(check => !check.disabled && check.checked).map(check => check.value);
-                            if (!audits.length || jobActive) return;
+                            if (!audits.length || jobActive || !sharedStateKnown) return;
                             submit.disabled = true;
                             message.textContent = 'Validando as evidências da execução original...';
                             try {
-                                const response = await fetch('/api/revisao-acessos/executions', {
+                                const response = await reviewFetch('/api/revisao-acessos/executions', {
                                     method:'POST', headers:{'Content-Type':'application/json'},
                                     body:JSON.stringify({mode:'somente_montagem',audits,source_execution_id:sourceId})
                                 });
                                 const data = await response.json();
+                                if (data.code === 'REVIEW_BUSY') { await discoverActiveReview(); throw new Error(data.message); }
                                 if (!response.ok || !data.success) throw new Error(data.message || 'Não foi possível gerar os documentos.');
                                 jobActive = true;
                                 stopButton.disabled = false;
@@ -503,7 +907,7 @@
                 if (!data.logs.length) fragment.appendChild(document.createTextNode('Nenhum resultado recebido ainda.'));
                 recentLogsList.replaceChildren(fragment);
             }
-            recentLogsStatus.textContent = '';
+            filterHistory();
         } catch (_) {
             recentLogsStatus.textContent = 'Atualização pendente';
         } finally { logsLoading = false; }
@@ -513,7 +917,7 @@
     const downloadButton = document.getElementById('downloadDocuments');
     const downloadStatus = document.getElementById('downloadDocumentsStatus');
     const documentExecution = document.getElementById('documentExecution');
-    const documentExecutionDetails = document.getElementById('documentExecutionDetails');
+
     let documentExecutions = [];
     const documentAreaSelection = document.getElementById('documentAreaSelection');
     const documentAreaOptions = document.getElementById('documentAreaOptions');
@@ -546,9 +950,7 @@
         const count = documentAreaOptions.querySelectorAll('input:checked').length;
         documentAreaSelection.classList.toggle('d-none', !selected);
         downloadButton.disabled = !selected || count === 0;
-        documentExecutionDetails.textContent = selected
-            ? `${count} área(s) selecionada(s). O ZIP incluirá somente seus documentos finais aprovados.`
-            : 'Nenhuma execução com documentos finais aprovados disponível.';
+
     }
     documentAreaOptions.addEventListener('change', updateDocumentSelection);
     async function loadDocumentExecutions() {
@@ -556,7 +958,7 @@
         documentExecution.disabled = true;
         downloadButton.disabled = true;
         try {
-            const response = await fetch('/api/revisao-acessos/documents', {cache: 'no-store'});
+            const response = await reviewFetch('/api/revisao-acessos/documents', {cache: 'no-store'});
             const data = await response.json();
             if (!response.ok || !data.success) throw new Error();
             documentExecutions = data.executions || [];
@@ -573,7 +975,7 @@
             updateDocumentSelection();
         } catch (_) {
             documentExecution.replaceChildren(new Option('Não foi possível consultar as execuções', ''));
-            documentExecutionDetails.textContent = 'Use o ícone de atualização no cabeçalho para tentar novamente.';
+            downloadStatus.classList.remove('d-none'); downloadStatus.textContent = 'Use o ícone de atualização no cabeçalho para tentar novamente.';
         }
     }
     documentExecution.addEventListener('change', updateDocumentSelection);
@@ -589,7 +991,7 @@
         try {
             const query = new URLSearchParams({execution_id: executionId});
             areas.forEach(area => query.append('area', area));
-            const response = await fetch(`/api/revisao-acessos/documents.zip?${query}`, {cache: 'no-store'});
+            const response = await reviewFetch(`/api/revisao-acessos/documents.zip?${query}`, {cache: 'no-store'});
             if (!response.ok || !(response.headers.get('Content-Type') || '').includes('application/zip')) {
                 const data = await response.json().catch(() => ({}));
                 throw new Error(data.message || 'Não foi possível baixar os documentos. Confirme sua sessão e tente novamente.');
@@ -617,7 +1019,7 @@
         if (!displayedJobId) return;
         stopButton.disabled = true;
         try {
-            const response = await fetch(`/api/revisao-acessos/executions/${encodeURIComponent(displayedJobId)}/cancel`, {method: 'POST'});
+            const response = await reviewFetch(`/api/revisao-acessos/executions/${encodeURIComponent(displayedJobId)}/cancel`, {method: 'POST'});
             const data = await response.json();
             detail.textContent = data.message || 'Não foi possível interromper.';
             if (!response.ok) stopButton.disabled = false;
@@ -641,7 +1043,7 @@
         logSummary.textContent = 'Carregando log...';
         logEntries.textContent = '';
         try {
-            const response = await fetch(`/api/background-jobs/${encodeURIComponent(logJobId)}`, {cache: 'no-store'});
+            const response = await reviewFetch(`/api/background-jobs/${encodeURIComponent(logJobId)}`, {cache: 'no-store'});
             if (!response.ok) throw new Error();
             const data = await response.json();
             if (version !== logRequestVersion) return;
@@ -672,7 +1074,244 @@
         loadExecutionLog();
     }
     document.getElementById('refreshExecutionLog').addEventListener('click', loadExecutionLog);
+    const metricsElement = document.getElementById('executionMetricsModal');
+    document.body.appendChild(metricsElement);
+    const metricsModal = bootstrap.Modal.getOrCreateInstance(metricsElement);
+    let metricsCountFrame = null;
+    function stopMetricCounts() {
+        cancelAnimationFrame(metricsCountFrame);
+        metricsCountFrame = null;
+        metricsElement.querySelectorAll('[data-count-final]').forEach(node=>{node.textContent=node.dataset.countFinal;});
+    }
+    function animateMetricCounts() {
+        stopMetricCounts();
+        if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+        const nodes = [...metricsElement.querySelectorAll('[data-count-to]')];
+        if (!nodes.length) return;
+        nodes.forEach(node=>{node.textContent=metricFormat(0,node.dataset.countKind || 'number')+(node.dataset.countSuffix || '');});
+        const start = performance.now() + (metricsElement.classList.contains('metrics-opening') ? 220 : 0);
+        const tick = now => {
+            if (!metricsElement.classList.contains('show')) { stopMetricCounts(); return; }
+            const progress = Math.min(1,Math.max(0,(now-start)/400));
+            const eased = 1-Math.pow(1-progress,3);
+            nodes.forEach(node=>{
+                node.textContent = progress===1 ? node.dataset.countFinal : metricFormat(Number(node.dataset.countTo)*eased,node.dataset.countKind || 'number')+(node.dataset.countSuffix || '');
+            });
+            metricsCountFrame = progress<1 ? requestAnimationFrame(tick) : null;
+        };
+        metricsCountFrame = requestAnimationFrame(tick);
+    }
+    metricsElement.addEventListener('show.bs.modal',animateMetricCounts);
+    metricsElement.addEventListener('hide.bs.modal',stopMetricCounts);
+    window.matchMedia('(prefers-reduced-motion: reduce)').addEventListener('change',stopMetricCounts);
+    metricsElement.addEventListener('animationend',event=>{
+        if (event.animationName==='metrics-sequence-end') metricsElement.classList.remove('metrics-opening');
+    });
+    metricsElement.addEventListener('hidden.bs.modal',()=>metricsElement.classList.remove('metrics-opening'));
+    const metricsSystem = document.getElementById('metricsSystem');
+    const metricSystems = {windows:['windows'],linux:['zabbix','grafana'],admanager:['admanager'],firewalls:['fortianalyzer','fortimanager']};
+    const metricLabels = {windows:'Active Directory',zabbix:'Zabbix',grafana:'Grafana',admanager:'ADManager Plus',fortianalyzer:'FortiAnalyzer',fortimanager:'FortiManager'};
+    const metricIcons = {windows:'bi-windows',zabbix:'bi-hdd-network',grafana:'bi-graph-up',admanager:'bi-people',fortianalyzer:'bi-shield-check',fortimanager:'bi-shield-lock'};
+    let metricsExecution = null;
+    function metricNode(tag, className, text) {
+        const node = document.createElement(tag);
+        node.className = className || '';
+        if (text !== undefined) node.textContent = text;
+        return node;
+    }
+    function systemMetrics(item) {
+        return (item.reviews || []).flatMap(review => (metricSystems[review.id] || []).map(system => {
+            const source = item.metrics?.[review.id] || {};
+            const row = {system, ...(source[system] || {})};
+            // Older telemetry split FortiManager screens and its regional captures.
+            if (system==='fortimanager') {
+                const parts = [source.fortimanager,source.firewalls].filter(Boolean);
+                for (const key of ['captures_ok','captures_failed','collection_seconds','capture_attempts','errors','failed_attempts']) {
+                    row[key] = parts.length && parts.every(part=>Number.isFinite(part[key])) ? parts.reduce((sum,part)=>sum+part[key],0) : null;
+                }
+                row.attempts = parts.length && parts.every(part=>Number.isFinite(part.attempts)) ? Math.max(...parts.map(part=>part.attempts)) : null;
+                row.metrics_version = parts.length && parts.every(part=>part.metrics_version===2) ? 2 : null;
+                row.regions = source.firewalls?.regions ?? row.regions;
+                row.region_seconds = source.firewalls?.region_seconds ?? row.region_seconds;
+            }
+            row.legacyAttempts = row.metrics_version!==2;
+            row.attempts = row.attempts ?? review.attempts ?? (Number.isFinite(row.captures_ok)?1:null);
+            if (row.metrics_version!==2 && review.attempts>1) {
+                // Old counters mixed discarded screenshots with the final set; do not guess.
+                row.captures_ok=null; row.errors=null; row.capture_attempts=null;
+            } else {
+                row.errors = row.errors ?? row.captures_failed;
+            }
+            return row;
+        }));
+    }
+    function metricSummary(item, system) {
+        const rows = systemMetrics(item).filter(row => system==='all' || row.system===system);
+        const sum = (key, items=rows) => items.length && items.every(row=>Number.isFinite(row[key])) ? items.reduce((n,row)=>n+row[key],0) : null;
+        const regional = rows.filter(row=>['windows','fortimanager'].includes(row.system));
+        const regions = sum('regions',regional), regionalSeconds = sum('region_seconds',regional);
+        const ok = sum('captures_ok'), failed = sum('errors'), attempts = sum('attempts'), failedAttempts = sum('failed_attempts');
+        return {ok,failed,attempts,regions,average:regions>0 && regionalSeconds!==null ? regionalSeconds/regions : null,
+            duration:system==='all' ? item.duration_seconds ?? null : sum('collection_seconds'),
+            collection:sum('collection_seconds'), rate:attempts>0 && failedAttempts!==null ? 100*Math.max(0,attempts-failedAttempts)/attempts : null};
+    }
+    function metricFormat(value, kind='number') {
+        if (!Number.isFinite(value)) return '—';
+        return kind==='time' ? formatDuration(Math.round(value)) : kind==='rate' ? value.toLocaleString('pt-BR',{maximumFractionDigits:1})+'%' : value.toLocaleString('pt-BR',{maximumFractionDigits:0});
+    }
+    function previousSuccessfulCollection(item) {
+        const scope = row => (row.reviews || []).map(review=>review.id).sort().join(',');
+        return executionHistory.filter(row=>row.mode==='completa' && !row.source_execution_id &&
+            row.reviews?.length && row.reviews.every(review=>review.state==='success') &&
+            scope(row)===scope(item) && (!scope(item).includes('windows') || row.windows_output===item.windows_output) &&
+            new Date(row.started_at || row.occurred_at) < new Date(item.started_at || item.occurred_at))
+            .sort((a,b)=>new Date(b.started_at || b.occurred_at)-new Date(a.started_at || a.occurred_at))[0];
+    }
+    function renderMetrics() {
+        stopMetricCounts();
+        const item = metricsExecution, selected = metricsSystem.value;
+        const content = document.getElementById('metricsContent');
+        content.replaceChildren();
+        if (item.mode==='somente_montagem' || item.source_execution_id) {
+            content.append(metricNode('p','metrics-note','Esta execução somente remontou documentos; não realizou novas capturas. Duração: '+metricFormat(item.duration_seconds,'time')));
+            return;
+        }
+        const current = metricSummary(item,selected);
+        const cards = metricNode('div','metrics-cards');
+        const completed = (item.reviews || []).filter(review=>review.state==='success').length;
+        const values = [
+            [selected==='all'?'Duração total':'Tempo de coleta',metricFormat(current.duration,'time')],
+            ['Capturas finais',metricFormat(current.ok)],['Erros nas tentativas',metricFormat(current.failed)],
+            ['Tentativas de coleta',metricFormat(current.attempts)],['Sucesso das tentativas',metricFormat(current.rate,'rate')],
+            selected==='all' ? ['Revisões OK',completed+' / '+(item.reviews || []).length] : ['Regionais',metricFormat(current.regions)]
+        ];
+        const cardIcons = ['bi-clock','bi-camera','bi-exclamation-triangle','bi-camera-reels','bi-check-circle',selected==='all'?'bi-check2-all':'bi-geo-alt'];
+        values.forEach(([label,value],index)=>{
+            const card = metricNode('div','metrics-card');
+            card.style.setProperty('--card-delay',(index*.02)+'s');
+            const caption = metricNode('span');
+            const icon = metricNode('i','bi '+cardIcons[index]); icon.setAttribute('aria-hidden','true');
+            caption.append(icon,document.createTextNode(label));
+            const number = metricNode('strong','',value);
+            const target = [current.duration,current.ok,current.failed,current.attempts,current.rate,selected==='all'?null:current.regions][index];
+            if (Number.isFinite(target)) {
+                number.dataset.countTo=target; number.dataset.countFinal=value;
+                number.dataset.countKind=index===0?'time':index===4?'rate':'number';
+                number.setAttribute('aria-label',value);
+            }
+            card.append(caption,number); cards.append(card);
+        });
+        const previous = previousSuccessfulCollection(item);
+        const before = previous ? metricSummary(previous,selected) : null;
+        const pace = current.collection>0 && Number.isFinite(current.ok) ? 60*current.ok/current.collection : null;
+        const speed = Number.isFinite(pace) ? Math.min(1,Math.max(0,pace/15)) : null;
+        const overview = metricNode('div','metrics-overview'), gauge = metricNode('div','metrics-gauge');
+        gauge.append(metricNode('span','','Ritmo de captura'));
+        const svgNode = (tag, attributes) => {
+            const node = document.createElementNS('http://www.w3.org/2000/svg',tag);
+            Object.entries(attributes).forEach(([key,value])=>node.setAttribute(key,String(value)));
+            return node;
+        };
+        const svg = svgNode('svg',{viewBox:'0 0 180 115','aria-hidden':'true'});
+        const speedColors = ['#d94a60','#c48939','#339583','#138ba3','#1679d0'];
+        speedColors.forEach((color,index)=>{
+            const a = Math.PI*(1-index/5)-.025, b = Math.PI*(1-(index+1)/5)+.025;
+            const point = angle => [90+70*Math.cos(angle),90-70*Math.sin(angle)].join(' ');
+            svg.append(svgNode('path',{d:'M'+point(a)+' A70 70 0 0 1 '+point(b),fill:'none',stroke:color,'stroke-width':10,'stroke-linecap':'round'}));
+        });
+        for (const [label,x] of [['0',20],['15',160]]) {
+            const tick = svgNode('text',{x,y:111,'text-anchor':'middle','font-size':10,fill:'currentColor'}); tick.textContent=label; svg.append(tick);
+        }
+        const needle = svgNode('g',{class:'metrics-gauge-needle'});
+        needle.style.setProperty('--gauge-angle',(speed===null?-90:speed*180-90)+'deg');
+        needle.style.color = speed===null ? 'var(--sentinel-muted,#7895a3)' : speedColors[Math.min(4,Math.floor(speed*5))];
+        needle.append(svgNode('line',{x1:90,y1:90,x2:90,y2:35,stroke:'currentColor','stroke-width':3,'stroke-linecap':'round'}));
+        svg.append(needle,svgNode('circle',{cx:90,cy:90,r:5,fill:'currentColor'}));
+        gauge.append(svg,metricNode('strong','',Number.isFinite(pace)?pace.toLocaleString('pt-BR',{maximumFractionDigits:1})+' capturas/min':'—'),
+            metricNode('small','',speed===null?'Sem medição de ritmo':'Escala fixa: 0–15 capturas/min'));
+        if (Number.isFinite(pace)) {
+            const number=gauge.querySelector('strong');
+            number.dataset.countTo=pace; number.dataset.countFinal=number.textContent;
+            number.dataset.countSuffix=' capturas/min'; number.setAttribute('aria-label',number.textContent);
+        }
+        overview.append(cards,gauge);
+        const systemTitle = metricNode('h3','metrics-section-title');
+        const systemIcon = metricNode('i','bi '+(metricIcons[selected] || 'bi-bar-chart-line')+' metrics-system-icon'); systemIcon.setAttribute('aria-hidden','true');
+        systemTitle.append(systemIcon,document.createTextNode(selected==='all'?'Desempenho por sistema':metricLabels[selected]));
+        content.append(overview);
+        const wrap = metricNode('div','metrics-table-wrap'), table = metricNode('table','metrics-table');
+        const heading = document.createElement('tr');
+        ['Sistema','Coleta','Capturas finais','Erros','Tentativas','Regionais','Média / regional'].forEach(label=>{
+            const th = metricNode('th','',label); th.scope='col'; heading.append(th);
+        });
+        const head = document.createElement('thead'); head.append(heading); table.append(head);
+        const body = document.createElement('tbody');
+        systemMetrics(item).filter(row=>selected==='all' || row.system===selected).forEach(row=>{
+            const tr = document.createElement('tr'), summary = metricSummary(item,row.system);
+            [metricLabels[row.system],metricFormat(row.collection_seconds,'time'),metricFormat(row.captures_ok),metricFormat(row.errors),metricFormat(row.attempts),metricFormat(row.regions),metricFormat(summary.average,'time')].forEach(value=>tr.append(metricNode('td','',value)));
+            if (row.legacyAttempts) tr.children[4].title='Registro antigo: tentativas da revisão; sem detalhamento por sistema.';
+            const icon = metricNode('i','bi '+metricIcons[row.system]+' metrics-system-icon'); icon.setAttribute('aria-hidden','true'); tr.firstChild.prepend(icon);
+            body.append(tr);
+        });
+        table.append(body); wrap.append(table);
+        const systemsSection = metricNode('section','metrics-systems');
+        systemsSection.append(systemTitle,wrap); content.append(systemsSection);
+        const comparison = metricNode('section','metrics-comparison');
+        comparison.append(metricNode('h3','metrics-section-title','Comparativo de capturas'));
+        if (!previous) {
+            comparison.append(metricNode('p','metrics-note','Nenhuma coleta anterior de sucesso com o mesmo escopo foi encontrada no histórico disponível.'));
+        } else {
+            const compareHeading = metricNode('div','metrics-compare-heading');
+            const captureDate = entry => new Date(entry.started_at || entry.occurred_at).toLocaleDateString('pt-BR',{timeZone:'America/Sao_Paulo'});
+            compareHeading.append(metricNode('span','','Captura '+captureDate(previous)+' (Passada)'),metricNode('span','metrics-compare-label','x'),metricNode('span','','Captura '+captureDate(item)+' (Atual)'));
+            comparison.append(compareHeading);
+            [['duration',selected==='all'?'Duração total':'Tempo de coleta','time'],['ok','Capturas finais','number'],['failed','Erros nas tentativas','number'],['regions','Regionais','number'],['average','Média / regional','time']].forEach(([key,label,kind])=>{
+                const a = before[key], b = current[key], maximum = Math.max(a || 0,b || 0,1);
+                const comparable = Number.isFinite(a) && Number.isFinite(b);
+                const row = metricNode('div','metrics-compare-row');
+                const middle = metricNode('div','metrics-compare-label',label);
+                const delta = comparable ? b-a : null;
+                middle.append(metricNode('small','',delta===null ? 'Sem referência' : delta===0 ? 'Sem alteração' : (delta>0?'+':'−')+metricFormat(Math.abs(delta),kind)));
+                [a,b].forEach((value,index)=>{
+                    const track = metricNode('div','metrics-bar-track');
+                    if (comparable) {
+                        const bar = metricNode('div','metrics-bar '+(index?'after':'before'));
+                        bar.style.width = (100*value/maximum)+'%'; bar.setAttribute('aria-hidden','true'); track.append(bar);
+                    }
+                    track.append(metricNode('span','metrics-bar-value',metricFormat(value,kind)));
+                    row.append(track);
+                    if (!index) row.append(middle);
+                });
+                comparison.append(row);
+            });
+        }
+        const notes = metricNode('div','metrics-notes');
+        ['Comparação: última coleta de sucesso com o mesmo escopo. Barras usam a mesma escala em cada linha; só aparecem com os dois valores.',
+         'Capturas finais não incluem versões descartadas. Tentativas contam execuções por sistema; erros recuperados continuam registrados.',
+         '— = não registrado ou não aplicável. Coletas antigas com repetição podem não ter a contagem final separada.',
+         'Tempos incluem repetições. Média/regional não inclui consultas gerais e montagem.',
+         'Velocímetro: capturas concluídas por minuto de coleta. Escala fixa de 0 a 15; o valor real é exibido mesmo fora da escala.'].forEach(text=>notes.append(metricNode('p','metrics-note',text)));
+        content.append(comparison,notes);
+    }
+    metricsSystem.addEventListener('change',()=>{
+        metricsElement.classList.remove('metrics-opening');renderMetrics();
+        if (metricsElement.classList.contains('show')) animateMetricCounts();
+    });
     recentLogsList.addEventListener('click', event => {
+        const metricsButton = event.target.closest('.history-metrics-button');
+        if (metricsButton) {
+            metricsExecution = executionHistory.find(item=>item.id===metricsButton.dataset.executionId);
+            if (!metricsExecution) return;
+            metricsElement.classList.toggle('metrics-opening',!window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+            document.getElementById('metricsExecutionName').textContent = metricsExecution.log_label;
+            metricsSystem.replaceChildren(metricNode('option','','Geral'));
+            metricsSystem.firstChild.value='all';
+            systemMetrics(metricsExecution).forEach(row=>{
+                const option = metricNode('option','',metricLabels[row.system]); option.value=row.system; metricsSystem.append(option);
+            });
+            renderMetrics(); metricsModal.show();
+            return;
+        }
         const control = event.target.closest('.history-log-button');
         if (control) {
             const url = new URL(control.dataset.logUrl, window.location.origin);
@@ -689,44 +1328,22 @@
         updateAvailability();
     });
 
-    document.body.appendChild(helpPanel);
-    let helpHideTimer;
-    function positionStatusHelp() {
-        if (helpPanel.classList.contains('d-none')) return;
-        const rect = helpButton.getBoundingClientRect();
-        const width = helpPanel.offsetWidth;
-        const height = helpPanel.offsetHeight;
-        const left = Math.max(12, Math.min(rect.right - width, window.innerWidth - width - 12));
-        const top = rect.bottom + height + 10 <= window.innerHeight
-            ? rect.bottom + 8 : Math.max(12, rect.top - height - 8);
-        helpPanel.style.left = `${left}px`;
-        helpPanel.style.top = `${top}px`;
+    helpButton.hidden = true;
+    function positionStatusHelp() {}
+    function filterHistory() {
+        const query = document.getElementById('historySearch').value.trim().normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLocaleLowerCase('pt-BR');
+        const period = document.getElementById('historyPeriod').value;
+        const cutoff = Date.now() - Number(period) * 86400000;
+        let visible = 0;
+        document.querySelectorAll('.review-history-entry').forEach(row => {
+            const timestamp = Date.parse(row.dataset.occurredAt);
+            row.hidden = !row.dataset.search.includes(query) || (period !== 'all' && (!Number.isFinite(timestamp) || timestamp < cutoff));
+            if (!row.hidden) visible++;
+        });
+        recentLogsStatus.textContent = visible ? visible + ' execução(ões)' : 'Nenhuma execução neste filtro';
     }
-    function showStatusHelp() {
-        clearTimeout(helpHideTimer);
-        helpPanel.classList.remove('d-none');
-        positionStatusHelp();
-    }
-    function scheduleHideStatusHelp() {
-        clearTimeout(helpHideTimer);
-        helpHideTimer = setTimeout(() => {
-            if (!helpButton.matches(':hover, :focus') && !helpPanel.matches(':hover')) {
-                helpPanel.classList.add('d-none');
-            }
-        }, 180);
-    }
-    helpButton.addEventListener('mouseenter', showStatusHelp);
-    helpButton.addEventListener('focus', showStatusHelp);
-    helpButton.addEventListener('mouseleave', scheduleHideStatusHelp);
-    helpButton.addEventListener('blur', scheduleHideStatusHelp);
-    helpPanel.addEventListener('mouseenter', () => clearTimeout(helpHideTimer));
-    helpPanel.addEventListener('mouseleave', scheduleHideStatusHelp);
-    document.addEventListener('keydown', event => {
-        if (event.key === 'Escape') helpPanel.classList.add('d-none');
-    });
-    window.addEventListener('resize', positionStatusHelp);
-    window.addEventListener('scroll', positionStatusHelp, true);
-
+    document.getElementById('historySearch').addEventListener('input',filterHistory);
+    document.getElementById('historyPeriod').addEventListener('change',filterHistory);
     function selectedAudits() {
         return Array.from(document.querySelectorAll('.audit-choice:checked')).map(input => input.value);
     }
@@ -751,6 +1368,9 @@
 
     function updateAvailability() {
         const audits = selectedAudits();
+        windowsOutputOptions.classList.toggle('windows-output-inactive', !audits.includes('windows'));
+        windowsOutputOptions.inert = !audits.includes('windows');
+        windowsOutputOptions.querySelectorAll('input,select').forEach(input => { input.disabled = !audits.includes('windows'); });
         selectedAuditCount.textContent = String(audits.length);
         selectedAuditLabel.textContent = audits.length === 1 ? 'área selecionada' : 'áreas selecionadas';
         runButtonLabel.textContent = audits.length === 0 ? 'Selecione uma área' : 'Iniciar Revisão';
@@ -761,18 +1381,45 @@
         badge.classList.toggle('unavailable', !available);
         orb.classList.toggle('offline', !available);
         statusLabel.textContent = available ? 'Disponível' : 'Indisponível';
+        document.getElementById('availabilityIcon').className = 'bi ' + (available ? 'bi-check-circle-fill' : 'bi-x-circle-fill');
+        document.getElementById('availabilityIcon').style.color = available ? '#079e3c' : '#ce2944';
+        document.getElementById('availabilityTitle').textContent = !audits.length ? 'Selecione as áreas' : available ? 'Tudo certo!' : 'Existem pendências';
         statusSummary.textContent = !audits.length
             ? 'Painel disponível. Selecione uma ou mais áreas para iniciar a revisão.'
             : available ? 'As revisões selecionadas estão prontas para entrar na fila.'
             : 'A execução está bloqueada somente para a seleção atual:';
         statusIssues.textContent = '';
-        diagnostics.forEach(item => {
+        const groups = [
+            {codes:['model_missing'], singular:'O modelo (DOCX) do relatório não foi encontrado:', plural:'Os modelos (DOCX) dos relatórios não foram encontrados:'},
+            {codes:['required_config_missing','area_config_invalid','credential_manifest_missing'], singular:'A configuração de endereço e/ou credenciais não foi encontrada:', plural:'As configurações de endereços e/ou credenciais não foram encontradas:'}
+        ];
+        groups.forEach(group => {
+            const items = diagnostics.filter(item=>group.codes.includes(item.code));
+            if (!items.length) return;
+            const areas = [...new Set(items.flatMap(item=>item.area ? [item.area] : audits.filter(area=>area!=='windows')))];
+            const row = document.createElement('li');
+            row.textContent = areas.length===1 ? group.singular : group.plural;
+            const list = document.createElement('ul');
+            areas.forEach(area=>{const entry=document.createElement('li'); entry.textContent=processLabels[area]; list.appendChild(entry);});
+            row.appendChild(list); statusIssues.appendChild(row);
+        });
+        diagnostics.filter(item=>!groups.some(group=>group.codes.includes(item.code))).forEach(item => {
             const row = document.createElement('li');
             row.className = 'mb-1';
             row.textContent = `${item.message} ${item.action}`;
             statusIssues.appendChild(row);
         });
-        button.disabled = jobActive || !available || audits.length === 0;
+        button.disabled = !sharedStateKnown || jobActive || manualWindow.blocked || !available || audits.length === 0;
+        if (!sharedStateKnown) {
+            statusSummary.textContent = 'Verificando se há uma revisão em andamento. Novas solicitações ficam bloqueadas até confirmar.';
+        } else if (jobActive) {
+            statusSummary.textContent = 'Uma revisão está em andamento. Acompanhe o progresso e o solicitante ao lado.';
+        } else if (manualWindow.blocked || manualWindow.warning) {
+            statusSummary.textContent = manualWindow.message;
+        }
+        document.querySelectorAll('.review-recovery button[type="submit"]').forEach(node => {
+            node.disabled = !sharedStateKnown || jobActive || manualWindow.blocked || !node.form.querySelector('input:checked:not(:disabled)');
+        });
         positionStatusHelp();
     }
 
@@ -782,6 +1429,8 @@
 
     function renderEvents(items) {
         const entries = items || [];
+        const count = timedJob?.meta?.event_count ?? entries.length;
+        document.getElementById('executionEventCount').textContent = count ? String(count) : '—';
         const signature = JSON.stringify(entries);
         if (signature === lastRenderedEvent) return;
         lastRenderedEvent = signature;
@@ -806,18 +1455,47 @@
         panel.classList.remove('d-none');
         bar.style.width = `${safeValue}%`;
         bar.parentElement.setAttribute('aria-valuenow', String(safeValue));
+        const stopped = ['cancelled','interrupted'].includes(timedJob?.meta?.outcome);
+        failed = failed && !stopped;
         bar.classList.toggle('is-failed', failed);
-        bar.classList.toggle('is-completed', safeValue === 100 && !failed);
-        bar.classList.toggle('is-running', safeValue < 100 && !failed);
+        bar.classList.toggle('is-completed', safeValue === 100 && !failed && !stopped);
+        bar.classList.toggle('is-running', safeValue < 100 && !failed && !stopped);
+        bar.classList.toggle('is-stopped', stopped);
+        bar.classList.toggle('is-warning', timedJob?.meta?.outcome === 'warning');
         percent.textContent = `${Math.round(safeValue)}%`;
-        title.textContent = message || 'Revisões em andamento';
-        detail.textContent = description || '';
+        const started = Number(timedJob?.meta?.execution_started_at);
+        title.textContent = started ? 'RevAcc_' + new Date(started*1000).toLocaleString('sv-SE',{timeZone:'America/Sao_Paulo'}).replace(' ','_') : timedJob ? 'RevAcc_' + timedJob.id.slice(0,8) : message || 'Preparando revisão';
+        document.getElementById('executionStage').textContent = message || '—';
+        const executionBadge = document.getElementById('executionBadge');
+        const state = stopped ? timedJob.meta.outcome : failed ? 'failed' : timedJob?.meta?.outcome === 'warning' ? 'warning' : timedJob?.status || 'queued';
+        executionBadge.className = 'execution-badge ' + state;
+        executionBadge.textContent = ({running:'Em execução',queued:'Na fila',completed:'Concluído',warning:'Concluído com alertas',failed:'Falha',cancelled:'Cancelada',interrupted:'Interrompida'})[state] || 'Aguardando';
+        const stateIcon = document.getElementById('executionStateIcon');
+        if (stateIcon.dataset.state !== state) {
+            stateIcon.dataset.state = state;
+            stateIcon.innerHTML = state === 'running'
+                ? '<span class="execution-gears" aria-hidden="true"><i class="bi bi-gear execution-gear-large"></i><i class="bi bi-gear execution-gear-small"></i></span>'
+                : '<i class="bi ' + (state==='completed' ? 'bi-check-circle' : state==='warning' ? 'bi-exclamation-triangle' : state==='failed' ? 'bi-x-circle' : 'bi-hourglass') + '" aria-hidden="true"></i>';
+        }
+        const audits = timedJob?.meta?.audits || selectedAudits();
+        const output = timedJob?.meta?.windows_output || windowsOutput.value;
+        detail.textContent = 'Áreas: ' + audits.map(area=>area==='windows' ? 'Windows (' + ({ambos:'Ambos',evidencias:'Evidências do AD',xlsx:'XLSX'}[output] || output) + ')' : processLabels[area] || area).join(', ');
+        document.getElementById('executionRequester').textContent = 'Solicitante: ' + (timedJob?.meta?.requested_by || '—') + (timedJob?.meta?.trigger === 'monthly' ? ' · Agendamento mensal' : '');
+        const latestArea = [...(timedJob?.meta?.events || [])].reverse().find(item=>audits.includes(item.audit_id));
+        const areaIndex = latestArea ? audits.indexOf(latestArea.audit_id) : -1;
+        document.getElementById('executionStage').textContent = stopped
+            ? state==='cancelled' ? 'Cancelada pelo operador' : 'Executor interrompido'
+            : areaIndex>=0
+            ? `${processLabels[audits[areaIndex]] || audits[areaIndex]} (${areaIndex+1}/${audits.length})`
+            : state==='cancelled' ? 'Cancelada pelo operador' : state==='interrupted' ? 'Executor interrompido' : state==='completed' ? 'Concluído' : state==='warning' ? 'Concluído com alertas' : state==='failed' ? 'Interrompido' : 'Preparando';
+        stopButton.disabled = !timedJob || !['queued','running'].includes(timedJob.status);
     }
 
     async function poll(jobId) {
         displayedJobId = jobId;
         try {
-            const response = await fetch(`/api/background-jobs/${encodeURIComponent(jobId)}`, {cache: 'no-store'});
+            const response = await reviewFetch(`/api/background-jobs/${encodeURIComponent(jobId)}`, {cache: 'no-store'});
+            if (displayedJobId !== jobId) return;
             if (response.status === 401) {
                 window.location.assign('/login?next=/revisao-acessos');
                 return;
@@ -830,11 +1508,12 @@
                 return;
             }
             const data = await response.json();
+            if (displayedJobId !== jobId) return;
             if (!response.ok || !data.success) throw new Error(data.message || 'Não foi possível consultar a execução.');
             const job = data.job;
             timedJob = job;
             updateDuration();
-            stopButton.classList.toggle('d-none', !['queued', 'running'].includes(job.status));
+            stopButton.disabled = !['queued', 'running'].includes(job.status);
             renderProgress(job.percent, job.message, job.detail, job.status === 'failed');
             renderEvents(job.meta && job.meta.events);
             if (job.status === 'completed') {
@@ -853,14 +1532,17 @@
                 updateAvailability();
                 return;
             }
-            setTimeout(() => poll(jobId), 2000);
+            setTimeout(() => { if (displayedJobId === jobId) poll(jobId); }, 2000);
         } catch (error) {
-            renderProgress(parseFloat(bar.style.width) || 0, 'Reconectando ao Sentinel...', 'A execução continua em segundo plano.');
-            setTimeout(() => poll(jobId), 4000);
+            sharedStateKnown = false;
+            updateAvailability();
+            renderProgress(parseFloat(bar.style.width) || 0, 'Sem confirmação do executor. Tentando reconectar...', 'Novas revisões ficam bloqueadas até confirmar o estado; a ausência de resposta não comprova o encerramento.');
+            setTimeout(() => { if (displayedJobId === jobId) poll(jobId); }, 4000);
         }
     }
 
     button.addEventListener('click', async () => {
+        if (jobActive || !sharedStateKnown || manualWindow.blocked) return;
         jobActive = true;
         stopButton.disabled = false;
         button.disabled = true;
@@ -877,14 +1559,22 @@
         updateDuration();
         renderProgress(0, 'Solicitando início...', 'Validando a configuração da Revisão de Acessos.');
         try {
-            const response = await fetch('/api/revisao-acessos/executions', {
+            const response = await reviewFetch('/api/revisao-acessos/executions', {
                 method: 'POST',
                 headers: {'Content-Type': 'application/json'},
-                body: JSON.stringify({mode: currentMode(), audits})
+                body: JSON.stringify({mode: currentMode(), audits, windows_output: audits.includes('windows') ? windowsOutput.value : 'ambos'})
             });
             let data = {};
             try { data = await response.json(); } catch (_) { /* resposta sem JSON */ }
             if (!response.ok || !data.success) {
+                if (data.code === 'REVIEW_BUSY') { await discoverActiveReview(); return; }
+                if (data.code === 'REVIEW_MONTHLY_PRIORITY') {
+                    jobActive = false;
+                    manualWindow = {blocked:true,message:data.message};
+                    renderProgress(0, data.message, 'Aguarde a revisão mensal.');
+                    await discoverActiveReview();
+                    return;
+                }
                 const fallback = response.status === 429
                     ? 'A fila está cheia no momento. Aguarde uma execução terminar e tente novamente.'
                     : response.status === 503
@@ -900,13 +1590,45 @@
         } catch (error) {
             renderProgress(0, 'Não foi possível iniciar', error.message, true);
             jobActive = false;
+            sharedStateKnown = false;
             updateAvailability();
         }
     });
     const requestedJob = new URLSearchParams(window.location.search).get('execucao');
+    let sharedStateKnown = false;
+    let manualWindow = {blocked:false, message:''};
+    let discovering = false;
+    async function discoverActiveReview() {
+        if (discovering) return;
+        discovering = true;
+        try {
+            const response = await reviewFetch('/api/revisao-acessos/active', {cache:'no-store'});
+            if (response.status === 401) { window.location.assign('/login?next=/revisao-acessos'); return; }
+            const data = await response.json();
+            if (!response.ok || !data.success) throw new Error('Estado indisponível');
+            sharedStateKnown = true;
+            manualWindow = data.manual_policy || {blocked:false, message:''};
+            if (data.job) {
+                jobActive = true;
+                if (displayedJobId !== data.job.id) {
+                    localStorage.setItem(activeJobKey, data.job.id);
+                    poll(data.job.id);
+                }
+            } else if (!displayedJobId || !jobActive) {
+                jobActive = false;
+            }
+        } catch (_) {
+            sharedStateKnown = false;
+        } finally {
+            discovering = false;
+            updateAvailability();
+        }
+    }
     refreshRecentLogs();
     const activeJob = requestedJob || localStorage.getItem(activeJobKey);
     updateAvailability();
+    discoverActiveReview();
+    setInterval(discoverActiveReview, 3000);
     if (activeJob) {
         jobActive = true;
         updateAvailability();

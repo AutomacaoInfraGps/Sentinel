@@ -12,8 +12,11 @@ import time
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import urljoin
-from access_review_progress import publish_detail, publish_progress
-from windows_evidence import capture_monitor
+from access_review_progress import publish_detail, publish_progress, publish_metric
+from windows_evidence import capture_monitor, settle_page
+from document_metadata import collection_metadata
+from collection_completion import commit_collection, save_result, supervise, safe_logout, close_browser
+from paginated_users import collect_users
 
 
 CODE_ROOT = Path(__file__).resolve().parents[1]
@@ -119,15 +122,11 @@ def named(page, name: str, *, last: bool = False, timeout_seconds: float = 20):
 
 
 def settle(page) -> None:
+    settle_page(page)
     try:
-        page.wait_for_load_state("networkidle", timeout=10_000)
-    except Exception:
-        page.wait_for_load_state("domcontentloaded")
-    try:
-        page.evaluate("document.fonts && document.fonts.ready")
+        page.wait_for_function("!document.fonts || document.fonts.status === 'loaded'", timeout=500)
     except Exception:
         pass
-    time.sleep(0.7)
 
 
 def wait_until_logged_in(page, system: str, authenticated_selectors: list[str]) -> None:
@@ -145,7 +144,7 @@ def wait_until_logged_in(page, system: str, authenticated_selectors: list[str]) 
 def screenshot(page, path: Path, *, full_page: bool) -> None:
     settle(page)
     path.parent.mkdir(parents=True, exist_ok=True)
-    capture_monitor(page, path)
+    capture_monitor(page, path, system='zabbix' if path.name.startswith('p005') else 'grafana')
 
 
 def extract_table(table) -> list[dict[str, str]]:
@@ -176,8 +175,8 @@ def login_zabbix(page, url: str, username: str, password: str) -> None:
     button = visible(page.get_by_role("button", name=re.compile(r"(sign in|entrar|login)", re.I)))
     if button is None:
         button = first_visible(page, ["button[type='submit']", "input[type='submit']"], "entrar no Zabbix")
-    button.click()
-    page.wait_for_load_state("domcontentloaded")
+    button.click(no_wait_after=True)
+    page.locator("input[type='password']").wait_for(state="hidden", timeout=20_000)
     wait_until_logged_in(
         page,
         "Zabbix",
@@ -186,36 +185,8 @@ def login_zabbix(page, url: str, username: str, password: str) -> None:
 
 
 def open_zabbix_users(page) -> None:
-    # No modo recolhido, o Zabbix oculta os textos do menu. Expande a barra
-    # antes de procurar Users e mantém a URL direta como último recurso.
-    if visible(page.get_by_text("Users", exact=True)) is None:
-        toggle = None
-        for selector in (
-            ".sidebar-button-toggle",
-            "button[aria-label*='sidebar' i]",
-            "button[aria-label*='menu' i]",
-            "button[title*='expand' i]",
-            "button[title*='menu' i]",
-        ):
-            toggle = visible(page.locator(selector))
-            if toggle is not None:
-                break
-        if toggle is not None:
-            toggle.click()
-            time.sleep(0.25)
-    try:
-        named(page, "Users", timeout_seconds=3).click()
-    except Exception:
-        page.goto(urljoin(page.url, "zabbix.php?action=user.list"), wait_until="domcontentloaded")
-        first_visible(page, ["table", ".list-table"], "lista de usuários do Zabbix")
-        return
-    time.sleep(0.25)
-    try:
-        named(page, "Users", last=True, timeout_seconds=3).click()
-    except Exception:
-        submenu = first_visible(page, ["a[href*='action=user.list']"], "submenu Users do Zabbix", timeout_seconds=3)
-        submenu.click()
-    page.wait_for_url(re.compile(r"action=user\.list"), timeout=20_000)
+    # Menus homonimos/recolhidos e recursos do dashboard nao bloqueiam a lista.
+    page.goto(urljoin(page.url, "zabbix.php?action=user.list"), wait_until="domcontentloaded")
     first_visible(page, ["table", ".list-table"], "lista de usuários do Zabbix")
 
 
@@ -338,11 +309,7 @@ def logout_grafana(page) -> None:
 
 
 def archive_existing(output: Path) -> str | None:
-    existing = [
-        output / name
-        for name in ("p005_1.png", "p023_1.png", "p023_2.png", "p024_1.png")
-        if (output / name).is_file()
-    ]
+    existing = sorted(output.glob("p*.png"))
     if not existing:
         return None
     archive = ROOT / "dados" / "execucoes" / "Linux" / "prints_substituidos" / datetime.now().strftime("%Y%m%d-%H%M%S")
@@ -359,6 +326,7 @@ def main() -> None:
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--headless", action="store_true")
     parser.add_argument("--cdp-url")
+    parser.add_argument('--collection-worker',action='store_true',help=argparse.SUPPRESS)
     parser.add_argument("--validate-only", action="store_true")
     args = parser.parse_args()
     if args.headless:
@@ -381,6 +349,7 @@ def main() -> None:
     output = args.output.resolve()
     archive = archive_existing(output)
     result = {
+        "metadados_documento": collection_metadata(),
         "executado_em": datetime.now().astimezone().isoformat(timespec="seconds"),
         "zabbix_url": config["zabbix_url"],
         "grafana_url": config["grafana_url"],
@@ -423,53 +392,52 @@ def main() -> None:
         maximize_window(context, page, args.headless)
         step = "inicialização"
         try:
+            current_system = 'zabbix'
+            publish_metric(current_system, 'start')
             step = "login do Zabbix"
             publish_progress('linux_zabbix_login', 18)
             login_zabbix(page, config["zabbix_url"], secrets["ZABBIX_USUARIO"], secrets["ZABBIX_SENHA"])
             step = "menu Users do Zabbix"
             publish_progress('linux_zabbix_users', 27)
             open_zabbix_users(page)
-            zabbix_table = first_visible(page, ["table", ".list-table"], "lista de usuários do Zabbix")
-            result["usuarios_zabbix"] = extract_table(zabbix_table)
             prepare_zabbix_evidence(page)
-            target = output / "p005_1.png"
-            screenshot(page, target, full_page=False)
-            result["capturas"].append(str(target))
+            result["usuarios_zabbix"], zabbix_evidence = collect_users(
+                page, lambda: first_visible(page, ["table.list-table", "table"], "usuários do Zabbix"),
+                extract_table, screenshot, output, "p005")
+            result["capturas"].extend(str(output / name) for name in zabbix_evidence)
             step = "logout do Zabbix"
-            logout_zabbix(page)
-            result["logout_zabbix"] = True
+            result["logout_zabbix"] = safe_logout(lambda:logout_zabbix(page),result)
+            publish_metric(current_system, 'finish')
 
+            current_system = 'grafana'
+            publish_metric(current_system, 'start')
             step = "login do Grafana"
             publish_progress('linux_grafana_login', 40)
             login_grafana(page, config["grafana_url"], secrets["GRAFANA_USUARIO"], secrets["GRAFANA_SENHA"])
             step = "menu Users do Grafana"
             publish_progress('linux_grafana_users', 52)
             open_grafana_users(page)
-            grafana_table = first_visible(page, ["table", "[role='table']"], "lista de usuários do Grafana")
-            usuarios_grafana = extract_table(grafana_table)
-            page.evaluate("window.scrollTo(0, 0)")
-            target = output / "p023_1.png"
-            screenshot(page, target, full_page=False)
-            result["capturas"].append(str(target))
-            step = "continuação da página 1 do Grafana"
             publish_progress('linux_grafana_pages', 62)
-            scroll_grafana_bottom(page)
-            target = output / "p023_2.png"
-            screenshot(page, target, full_page=False)
-            result["capturas"].append(str(target))
-            step = "página 2 do Grafana"
-            publish_progress('linux_grafana_pages', 69)
-            open_grafana_second_page(page)
-            usuarios_grafana.extend(extract_table(grafana_table))
-            result["usuarios_grafana"] = usuarios_grafana
-            target = output / "p024_1.png"
-            screenshot(page, target, full_page=False)
-            result["capturas"].append(str(target))
-            step = "logout do Grafana"
-            logout_grafana(page)
-            result["logout_grafana"] = True
+            result["usuarios_grafana"], grafana_evidence = collect_users(
+                page, lambda: first_visible(page, ["table", "[role='table']"], "usuários do Grafana"),
+                extract_table, screenshot, output, "p023", align_header=True)
+            result["capturas"].extend(str(output / name) for name in grafana_evidence)
+            publish_metric(current_system, 'finish')
+            result['metadados_documento']['fim'] = datetime.now().astimezone().isoformat(timespec='seconds')
+            result['evidencias'] = {'zabbix':zabbix_evidence,'grafana':grafana_evidence}
+            directory = ROOT/'dados/execucoes/Linux'
+            directory.mkdir(parents=True,exist_ok=True)
+            (directory/'Dados-AuditoriaLinux.json').write_text(json.dumps({
+                'coletado_em':result['executado_em'],'metadados_documento':result['metadados_documento'],
+                'evidencias':result['evidencias'],'zabbix':result.get('usuarios_zabbix',[]),
+                'grafana':result.get('usuarios_grafana',[])},ensure_ascii=False,indent=2),encoding='utf-8')
+            commit_collection(result,output,directory,ROOT,'linux')
             publish_progress('collecting_done', 74)
+            step = "logout do Grafana"
+            result["logout_grafana"] = safe_logout(lambda:logout_grafana(page),result)
+            save_result(result,directory,'linux')
         except Exception as error:
+            publish_metric(current_system, 'finish' if result.get('coleta_completa') else 'failed')
             publish_detail(step, status='warning', error=error)
             errors.mkdir(parents=True, exist_ok=True)
             diagnostic = {
@@ -489,26 +457,10 @@ def main() -> None:
                 )
             raise RuntimeError(f"Falha na etapa '{step}'.") from None
         finally:
-            context.close()
-            if not external_browser:
-                browser.close()
+            close_browser(context,browser,external_browser,result)
 
-    result_path = ROOT / "dados" / "execucoes" / "Linux" / "Resultado-AuditoriaLinux.json"
-    result_path.parent.mkdir(parents=True, exist_ok=True)
-    result_path.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
-    data_path = ROOT / "dados" / "execucoes" / "Linux" / "Dados-AuditoriaLinux.json"
-    data_path.write_text(
-        json.dumps(
-            {
-                "coletado_em": result["executado_em"],
-                "zabbix": result.get("usuarios_zabbix", []),
-                "grafana": result.get("usuarios_grafana", []),
-            },
-            ensure_ascii=False,
-            indent=2,
-        ),
-        encoding="utf-8",
-    )
+    if result['finalizacao']=='PENDENTE': result['finalizacao']='CONCLUIDA'
+    save_result(result,directory,'linux')
     print(json.dumps({
         "executado_em": result["executado_em"],
         "capturas": result["capturas"],
@@ -522,7 +474,8 @@ def main() -> None:
 
 if __name__ == "__main__":
     try:
-        main()
+        if '--collection-worker' in sys.argv[1:]: main()
+        else: raise SystemExit(supervise(Path(__file__),sys.argv[1:],ROOT,'linux'))
     except Exception as error:
         print(f"FALHA: {error}", file=sys.stderr)
         raise SystemExit(1)

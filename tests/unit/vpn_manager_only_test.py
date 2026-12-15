@@ -12,6 +12,16 @@ def load_function(name, namespace):
     module = ast.parse((ROOT / 'web_config.py').read_text(encoding='utf-8-sig'))
     function = next(node for node in module.body if isinstance(node, ast.FunctionDef) and node.name == name)
     function.decorator_list = []
+    # The isolated route tests replace only the maintenance I/O boundary.
+    if ('_maintenance_for_display' not in namespace and 'gerenciador_switches' in namespace
+            and any(isinstance(node, ast.Name) and node.id == '_maintenance_for_display'
+                    for node in ast.walk(function))):
+        def maintenance(kind):
+            manager = namespace['gerenciador_switches']
+            if kind == 'hosts':
+                return manager.obter_hosts_em_manutencao_direta(cache_seconds=0)
+            return manager.obter_manutencoes_ativas(cache_seconds=60)
+        namespace['_maintenance_for_display'] = maintenance
     exec(compile(ast.Module(body=[function], type_ignores=[]), 'web_config.py', 'exec'), namespace)
     return namespace[name]
 

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from document_footer import add_generation_footer
+
 import copy
 import argparse
 import io
@@ -278,6 +280,7 @@ def render(
         output.writestr("word/_rels/document.xml.rels", serialize_xml(relationships, relationship_namespaces))
         for name, payload in media.items():
             output.writestr(name, payload)
+    add_generation_footer(temporary)
     temporary.replace(target)
     total_slots = len(included_slots) if included_slots is not None else len(known_slots)
     return {"captured_slots": len(captured_slots), "images": image_count, "total_slots": total_slots}

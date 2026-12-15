@@ -202,7 +202,8 @@ def publish_wlan_catalog(payload, source_path, logger):
     if Path(source_path).resolve() != SOURCE_PATH.resolve():
         return False
     try:
-        snapshot = prepare_wlan_snapshot(payload, _load(REGIONALS_PATH.read_bytes()), datetime.now(timezone.utc))
+        from services.regional_structure_storage import read_publication_structure
+        snapshot = prepare_wlan_snapshot(payload, read_publication_structure(REGIONALS_PATH), datetime.now(timezone.utc))
         snapshot = save_wlan_publication(snapshot, PUBLICATION_PATH)
         # Native collectors are short-lived: finish the transaction before returning.
         if shadow_enabled(CONFIG_PATH):

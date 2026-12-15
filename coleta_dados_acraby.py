@@ -4,26 +4,31 @@
 Coleta certificados do servidor Acrab e salva em JSON.
 
 Regras:
-- Lê credenciais do cadastro atual usando o cofre do Sentinel.
+- Lê a credencial dedicada exclusivamente no cofre do Sentinel.
 - Usa WinRM (Invoke-Command) via PowerShell local para executar comando remoto.
 - Salva resultado tratado em `certificate_disk_report_acrab.json`.
 """
 
 import json
 import os
+import re
 import subprocess
 import sys
+import tempfile
 import textwrap
 from pathlib import Path
 from datetime import datetime
 
+from core.secret_store import JsonSecretStore
+
 
 WORKDIR = Path(__file__).resolve().parents[0]
-SECONDARY_FILE = WORKDIR / "estrutura_regionais.json"
 OUTPUT_FILE = WORKDIR / "certificate_disk_report_acrab.json"
 LOG_DIR = WORKDIR / "logs"
 LOG_FILE = LOG_DIR / "error.log"
-TARGET_IP = "10.254.13.10"
+TARGET_HOST = "acrab.galaxia.local"
+USERNAME_REFERENCE = "sentinel/certificados/acrab/username"
+PASSWORD_REFERENCE = "sentinel/certificados/acrab/password"
 
 
 def log_error(msg: str):
@@ -36,27 +41,13 @@ def log_error(msg: str):
         pass
 
 
-def load_credentials(ip: str):
-    from gerenciar_regionais import GerenciadorRegionais
-
-    if not SECONDARY_FILE.exists():
-        raise RuntimeError("Cadastro regional atual nao encontrado")
-    data = GerenciadorRegionais(str(SECONDARY_FILE)).regionais
-    for reg in data.get("regionais", {}).values():
-        for srv in (reg or {}).get("servidores", []):
-            srv_ip = str(srv.get("ip") or srv.get("address") or "").strip()
-            if srv_ip != str(ip):
-                continue
-            usuario = srv.get("usuario") or srv.get("login") or srv.get("user")
-            senha = srv.get("senha") or srv.get("password") or srv.get("pass")
-            if not usuario or not senha:
-                raise RuntimeError("Credenciais encontradas, mas incompletas")
-            return {
-                "username": usuario,
-                "password": senha,
-                "host": srv.get("nome") or srv.get("host") or ip,
-            }
-    raise RuntimeError("Servidor alvo nao encontrado no cadastro regional atual")
+def load_credentials():
+    secrets = JsonSecretStore().get_many((USERNAME_REFERENCE, PASSWORD_REFERENCE))
+    username = secrets[USERNAME_REFERENCE].strip()
+    password = secrets[PASSWORD_REFERENCE]
+    if not username or not password.strip():
+        raise ValueError("Credencial de certificados incompleta no cofre.")
+    return {"username": username, "password": password}
 
 
 def run_remote_powershell(host: str, username: str, password: str, script_block: str):
@@ -66,7 +57,8 @@ def run_remote_powershell(host: str, username: str, password: str, script_block:
         $pw = ConvertTo-SecureString $payload.password -AsPlainText -Force
         $cred = New-Object System.Management.Automation.PSCredential($payload.username, $pw)
         try {{
-            Invoke-Command -ComputerName $payload.host -Credential $cred -Authentication Negotiate -ScriptBlock {{ {script_block} }} -ErrorAction Stop | ConvertTo-Json -Depth 4
+            $entries = @(Invoke-Command -ComputerName $payload.host -Credential $cred -Authentication Negotiate -ScriptBlock {{ {script_block} }} -ErrorAction Stop)
+            ConvertTo-Json -InputObject $entries -Depth 4
         }} finally {{
             $payload = $null
             $pw = $null
@@ -144,29 +136,31 @@ def normalize_cert_entry(entry: dict) -> dict:
 
 def main():
     try:
-        creds = load_credentials(TARGET_IP)
-    except Exception as exc:
-        log_error(f"Erro ao carregar credenciais: {exc}")
-        print(f"Erro ao carregar credenciais: {exc}")
+        creds = load_credentials()
+    except Exception:
+        message = "Credencial de certificados ausente ou inacessível no cofre do Sentinel."
+        log_error(message)
+        print(message)
         sys.exit(1)
 
     username = creds["username"]
     password = creds["password"]
-    host = creds.get("host") or TARGET_IP
-
-    # Prefer hostname for Negotiate/Kerberos if provided
-    if str(host).lower() == str(TARGET_IP):
-        invoke_host = TARGET_IP
-    else:
-        invoke_host = host
-
-    ps_script_block = r"Get-ChildItem Cert:\LocalMachine\My | Where-Object { $_.Subject -like '*galaxia*' } | Select-Object Thumbprint, Subject, Issuer, NotAfter"
+    ps_script_block = r"""
+        Get-ChildItem Cert:\LocalMachine\My -ErrorAction Stop |
+            Where-Object { $_.Subject -like '*galaxia*' } |
+            Select-Object Thumbprint, Subject, Issuer, @{
+                Name = 'NotAfter'
+                Expression = { $_.NotAfter.ToUniversalTime().ToString('o', [Globalization.CultureInfo]::InvariantCulture) }
+            }
+    """
 
     try:
-        remote_json = run_remote_powershell(invoke_host, username, password, ps_script_block)
+        remote_json = run_remote_powershell(TARGET_HOST, username, password, ps_script_block)
     except Exception as exc:
-        log_error(f"Erro ao executar remoto: {exc}")
-        print(f"Erro ao executar remoto: {exc}")
+        detail = str(exc).replace(password, "[oculto]")
+        detail = re.sub(re.escape(username), "[oculto]", detail, flags=re.IGNORECASE)
+        log_error(f"Erro ao executar remoto: {detail}")
+        print(f"Erro ao executar remoto: {detail}")
         sys.exit(2)
 
     if remote_json is None:
@@ -177,29 +171,34 @@ def main():
     # Normalize into list
     if isinstance(remote_json, dict):
         certs = [remote_json]
-    elif isinstance(remote_json, list):
+    elif isinstance(remote_json, list) and all(isinstance(item, dict) for item in remote_json):
         certs = remote_json
     else:
         log_error(f"Formato inesperado do retorno remoto: {type(remote_json)}")
         print("Formato inesperado do retorno remoto")
         sys.exit(4)
 
-    processed = []
-    for item in certs:
-        if not isinstance(item, dict):
-            continue
-        processed.append(normalize_cert_entry(item))
+    processed = [normalize_cert_entry(item) for item in certs]
 
-    # Save to output file
+    temporary_path = None
     try:
-        with open(OUTPUT_FILE, "w", encoding="utf-8") as f:
-            json.dump(processed, f, indent=2, ensure_ascii=False)
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=OUTPUT_FILE.parent,
+            prefix=f".{OUTPUT_FILE.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as report:
+            temporary_path = Path(report.name)
+            json.dump(processed, report, indent=2, ensure_ascii=False)
+        os.replace(temporary_path, OUTPUT_FILE)
     except Exception as exc:
         log_error(f"Erro ao gravar arquivo JSON: {exc}")
-        raise
-
-    if not OUTPUT_FILE.exists():
-        raise RuntimeError("Arquivo JSON não foi criado")
+        sys.exit(5)
+    finally:
+        if temporary_path is not None:
+            temporary_path.unlink(missing_ok=True)
 
     print(f"Relatório salvo em: {OUTPUT_FILE}")
 
