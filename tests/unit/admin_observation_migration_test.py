@@ -188,6 +188,8 @@ class AdminObservationMigrationTest(unittest.TestCase):
         self.assertEqual(status, 0)
         self.assertTrue(report['rollback_confirmado'])
         self.assertFalse(report['commit_executado'])
+        self.assertTrue(report['baseline_acessada'])
+        self.assertFalse(report['baseline_modificada'])
         self.assertEqual(self.source.read_bytes(), original)
         self.assertIsNone(self.db.row)
         self.stop.assert_not_called()

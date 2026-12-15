@@ -195,6 +195,8 @@ def main(argv=None):
                               postgresql_acessado=True, revisao=1, commit_executado=args.apply,
                               rollback_confirmado=not args.apply,
                               espelho_legado_preservado=True if not args.apply else None,
+                              baseline_acessada=not args.apply,
+                              baseline_modificada=False,
                               espelho_legado_alterado_pelo_script=False)
     except Exception as error:
         print(json.dumps({'modo': 'operacao_nao_confirmada', 'etapa': stage,

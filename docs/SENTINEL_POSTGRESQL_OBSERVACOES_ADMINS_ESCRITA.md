@@ -49,7 +49,7 @@ mudou entre as duas leituras; nao confirma prontidao para carga. Listas invalida
 indicadores contraditorios ou campos desconhecidos permanecem no relatorio para
 revisao. Nao ha snapshot atomico entre essas leituras e o coletor.
 
-## Proxima Etapa
+## Sequencia Da Migracao
 
 Revisar o resultado agregado do Rigel; preparar autoridade SQL transacional com
 revisao, adaptar reconciliacao/leitores/publicadores e cobrir falhas de coleta,
@@ -102,8 +102,9 @@ credencial de autenticacao deve ser adicionada a esse documento. A saida e
 somente agregada; a baseline e o cofre nao sao abertos. `--allow-empty` exige
 `--simulate` e so autoriza simular um cadastro explicitamente vazio.
 
-Nao aplicar 044 na producao ainda: faltam integrar consumidores/publicadores,
-ensaiar e ativar com backup. Publicar este codigo nao troca a fonte atual.
+Na preparacao inicial, a 044 nao devia ser aplicada na producao. As etapas
+posteriores de integracao, ensaio e corte estao descritas abaixo. Publicar
+o codigo sozinho nao troca a fonte; usar somente o corte controlado para ativar.
 
 ## Simulacao Completa Confirmada E Fronteira De Armazenamento
 
@@ -162,10 +163,9 @@ interrupcao por falha e preservacao FAZ continuam sendo as existentes; testes
 executam a rota real extraida por AST com dispositivos e banco sinteticos.
 Nenhum teste consulta equipamentos ou importa o aplicativo de producao.
 
-Nao ativar ainda. Permanecem para a etapa de corte: carga/conferencia SQL,
-ensaio isolado com rollback, bloqueio transacional de escritores legados,
-telemetria/auditoria primaria e verificacao dos tratamentos externos do mapa e
-notificacoes para nao anunciar ausencia de alertas quando o dominio falhar.
+Ao concluir essa integracao inicial, ainda faltavam carga/conferencia SQL,
+ensaio isolado com rollback, bloqueio transacional, telemetria e tratamentos
+externos do mapa/notificacoes. Essas etapas sao descritas nas secoes seguintes.
 A lista de caminhos acima nao afirma inventario completo de escritores externos.
 
 ## Carga Preparada E Ensaio Isolado
@@ -187,7 +187,7 @@ O caminho de carga real `--apply` foi preparado, mas NAO deve ser executado
 nesta etapa. Exige digest, origem canonica, web parada, confirmacao de escritores
 externos e conta de execucao. Nao cria flags nem ativa backend. Qualquer retorno
 incerto exige conferencia SQL, nunca repeticao automatica. A ativacao exclusiva
-continua bloqueada ate completar os itens pendentes da secao anterior.
+so deve ocorrer pelo script de corte retomavel descrito ao final deste documento.
 
 O operador executa somente:
 
@@ -256,7 +256,57 @@ centrais permanece restrita ao operador. Os retornos nao incluem listas de conta
 A API de estado operacional usa a mesma projecao apos o filtro de escopo e
 tambem recusa leitura SQL indisponivel antes de carregar o resumo derivado.
 
-Esta publicacao ainda nao ativa o backend. A etapa seguinte deve fechar o
-bloqueio transacional de escritores legados e preparar o corte retomavel com
-backup atual, conferencia SQL e retirada restrita do JSON. Nao criar flags
+Esta preparacao nao ativa o backend. O bloqueio transacional e o corte retomavel
+estao descritos abaixo, com backup atual, conferencia SQL e retirada restrita
+do JSON. Nao criar flags
 manualmente ou repetir a carga de ensaio na producao.
+
+## Bloqueio Transacional Dos Escritores Legados
+
+`admin_observation_write_guard` reutiliza a trava `(0x41444D01, 16)` da baseline
+e dos importadores de admins. Inicializacao e atualizacao primarias adquirem
+essa trava em READ COMMITTED. O bootstrap 016 e o publicador 017, com a mesma
+trava ja adquirida, consultam a existencia da linha primaria ANTES de tocar
+nas tabelas antigas. Uma autoridade inicializada bloqueia esses escritores,
+mesmo que as flags ainda nao existam ou um processo tenha capturado o JSON antes
+do corte. Trava ocupada ou resposta incoerente aborta sem retry automatico.
+Nao muda os grants, nao altera a baseline e nao requer uma nova migracao SQL.
+
+O retorno do ensaio passa a indicar `baseline_acessada: true`, pois a comparacao
+privada inclui leitura da 041; `baseline_modificada` continua false. O retorno
+anterior herdava o indicador false da simulacao, embora ja conferisse a baseline
+em SQL. Essa correcao do indicador nao exige repetir o ensaio aprovado.
+
+## Ativacao Retomavel
+
+`activate_admin_observation.ps1` exige PowerShell elevado na mesma conta Windows
+da tarefa web, ensaio aprovado, digest e confirmacao de escritores externos
+pausados. O digest fornecido identifica a captura do ENSAIO aprovado; a captura
+ATUAL e congelada somente depois de desabilitar/parar a web e confirmar a parada.
+O operador revisa as novas contagens e digita `CONFIRMAR CARGA` antes de carregar.
+Assim, uma coleta legitima posterior ao ensaio nao exige repeticao do ensaio.
+
+O script cria backup novo em pasta restrita, preserva a captura congelada e
+registra origem canonica, digest atual, digest do ensaio e SHA256 do arquivo.
+Aplica 044 somente se ausente, confere destino vazio antes da carga e compara
+integralmente SQL e captura antes das flags. Nao carrega baseline, nao executa
+coleta e nao muda a conta Windows da aplicacao. A copia SQL primaria e a mesma
+que a reconciliacao futura usara; listas pendentes nao sao zeradas no corte.
+
+Depois de selecionar SQL exclusivo, move apenas o cache canonico de admins para
+a pasta restrita, valida o hash e aplica ACL explicita. Nao usa exclusao recursiva
+nem restaura JSON automaticamente. Inicia a tarefa web e exige HTTP 200 e uma
+conferencia SQL final. O dump novo tem catalogo conferido, nao restauracao testada;
+o teste de restauracao aprovado foi o do ensaio anterior, com seu proprio dump.
+
+`-Retomar -BackupDirectory <pasta-do-corte>` exige o mesmo digest do ensaio e
+confere contexto, captura, SHA, origem/arquivo retirado, schema e SQL antes de
+prosseguir. Carga ja presente nao e repetida. Revisao acima de 1 ou divergencia
+com a captura interrompe para conferencia, sem sobrescrita. Flags parciais so sao
+aceitas com o conteudo exato esperado. Antes de qualquer tentativa de carga,
+uma falha solicita reinicio legado; depois de tentativa de carga, mantem
+escritores parados ate conferencia. Depois da selecao SQL, preserva as flags.
+
+Nao executar o comando novamente como uma nova ativacao depois de uma falha.
+Guardar a etapa e a pasta informadas, sem publicar arquivos brutos ou senhas.
+A conclusao do corte ainda exige verificar a tela e uma coleta real no SQL.

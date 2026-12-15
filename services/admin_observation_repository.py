@@ -131,6 +131,9 @@ class AdminObservationRepository:
                     cursor.execute("SET LOCAL lock_timeout='2s'")
                     cursor.execute("SET LOCAL statement_timeout='5s'")
                     (self._identity_validator or _identity)(cursor)
+                    if write:
+                        from services.admin_observation_write_guard import lock_observation_writes
+                        lock_observation_writes(cursor)
                     yield cursor
         except AdminObservationError:
             raise

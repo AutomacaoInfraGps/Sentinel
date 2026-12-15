@@ -255,6 +255,12 @@ def write_admin_snapshot(connection, snapshot, *, validate_source=verify_current
             require_current_baseline_writer(cursor, snapshot)
         except AdminBaselineError:
             raise SnapshotError('Publicacao legada da baseline bloqueada.') from None
+        from services.admin_observation_write_guard import require_legacy_observation_writer
+        from services.admin_observation_repository import AdminObservationError
+        try:
+            require_legacy_observation_writer(cursor)
+        except AdminObservationError:
+            raise SnapshotError('Publicacao legada das observacoes bloqueada.') from None
         cursor.execute('LOCK TABLE operacional.regionais IN ACCESS SHARE MODE')
         for table in (*TABLES, 'sincronizacoes_monitor_admins'):
             cursor.execute('LOCK TABLE operacional.' + table + ' IN ROW EXCLUSIVE MODE')

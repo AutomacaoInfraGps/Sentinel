@@ -28,6 +28,7 @@ class Model:
         self.identity = ('sentinel', 'sentinel_collector', 5433)
         self.fail_commit = False
         self.corrupt_return = False
+        self.lock_available = True
         self.stored_at = datetime(2026, 12, 15, 10, 0, tzinfo=timezone.utc)
 
     @contextmanager
@@ -60,6 +61,9 @@ class Cursor:
             return
         if sql.startswith('SELECT current_database()'):
             self.result = self.model.identity
+            return
+        if sql.startswith('SELECT pg_try_advisory_xact_lock'):
+            self.result = (self.model.lock_available,)
             return
         if sql == repository.READ_SQL:
             self.result = deepcopy(self.row)

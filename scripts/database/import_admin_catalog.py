@@ -193,6 +193,12 @@ def write_admin_catalog(connection, catalog, *, progress=None):
             require_legacy_baseline_writer(cursor)
         except AdminBaselineError:
             raise ImportErrorSafe('Publicacao legada da baseline bloqueada.') from None
+        from services.admin_observation_write_guard import require_legacy_observation_writer
+        from services.admin_observation_repository import AdminObservationError
+        try:
+            require_legacy_observation_writer(cursor)
+        except AdminObservationError:
+            raise ImportErrorSafe('Publicacao legada das observacoes bloqueada.') from None
         cursor.execute('LOCK TABLE operacional.regionais IN ACCESS SHARE MODE')
         for table in TABLES:
             cursor.execute('LOCK TABLE operacional.' + table + ' IN ROW EXCLUSIVE MODE')
