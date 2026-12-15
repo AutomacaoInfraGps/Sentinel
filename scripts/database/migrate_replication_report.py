@@ -1,4 +1,4 @@
-"""Dual-source replication simulation/check/rehearsal; production apply is not exposed."""
+"""Controlled dual-source migration; default is simulation, never backend selection."""
 
 import argparse
 from dataclasses import dataclass
@@ -59,6 +59,73 @@ def capture_live():
     if storage.source_paths() != paths or any(read(paths[key]) != value for key, value in raw.items()):
         raise repository.ReplicationReportError('conflito')
     return _raw(payload)
+
+
+def freeze_sources(directory):
+    directory = Path(directory)
+    if not directory.is_absolute() or not directory.is_dir() or storage.enabled():
+        raise repository.ReplicationReportError('conflito')
+    paths = storage.source_paths()
+    if paths['local'] == paths['publica']:
+        raise repository.ReplicationReportError('conflito')
+    raw = {}
+    for key, path in paths.items():
+        try:
+            raw[key] = path.read_bytes()
+        except FileNotFoundError:
+            raw[key] = None
+    payload = build_payload(raw['local'], raw['publica'])
+    bundle = _raw(payload)
+    snapshot = build_snapshot(bundle)
+    sources = {}
+    for key, value in raw.items():
+        sources[key] = {'path': str(paths[key]), 'sha256': hashlib.sha256(value).hexdigest() if value is not None else None}
+        if value is not None:
+            with (directory / (key + '-original.json')).open('xb') as stream:
+                stream.write(value)
+    manifest = {'version': 1, 'digest': snapshot.digest, 'sources': sources}
+    with (directory / 'bundle.json').open('xb') as stream:
+        stream.write(bundle)
+    with (directory / 'origens.json').open('xb') as stream:
+        stream.write(_raw(manifest))
+    verify_frozen_sources(directory)
+    return snapshot.summary
+
+
+def verify_frozen_sources(directory, *, allow_retired=False):
+    directory = Path(directory)
+    manifest = json.loads((directory / 'origens.json').read_bytes().decode('utf-8-sig'), object_pairs_hook=storage._unique)
+    snapshot = build_snapshot((directory / 'bundle.json').read_bytes())
+    paths = storage.source_paths()
+    if (not isinstance(manifest, dict) or set(manifest) != {'version', 'digest', 'sources'}
+            or type(manifest['version']) is not int or manifest['version'] != 1
+            or manifest['digest'] != snapshot.digest or not isinstance(manifest['sources'], dict)
+            or set(manifest['sources']) != {'local', 'publica'}
+            or paths['local'] == paths['publica']):
+        raise repository.ReplicationReportError('conflito')
+    originals = {}
+    for key, path in paths.items():
+        item = manifest['sources'][key]
+        if (not isinstance(item, dict) or set(item) != {'path', 'sha256'} or item['path'] != str(path)):
+            raise repository.ReplicationReportError('conflito')
+        digest = item['sha256']
+        retired = directory / (key + '-retirado.json')
+        if digest is None:
+            if path.exists() or retired.exists() or snapshot.payload[key] is not None:
+                raise repository.ReplicationReportError('conflito')
+            originals[key] = None
+            continue
+        if not isinstance(digest, str) or not re.fullmatch('[0-9a-f]{64}', digest):
+            raise repository.ReplicationReportError('conflito')
+        originals[key] = (directory / (key + '-original.json')).read_bytes()
+        if hashlib.sha256(originals[key]).hexdigest() != digest:
+            raise repository.ReplicationReportError('conflito')
+        current = path.read_bytes() if path.exists() else retired.read_bytes() if allow_retired else None
+        if current is None or hashlib.sha256(current).hexdigest() != digest or (path.exists() and retired.exists()):
+            raise repository.ReplicationReportError('conflito')
+    if build_payload(originals['local'], originals['publica']) != snapshot.payload:
+        raise repository.ReplicationReportError('conflito')
+    return snapshot
 
 
 def allowed_runtime():
@@ -135,19 +202,45 @@ def main(argv=None):
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument('--check-database', action='store_true')
     modes.add_argument('--rehearse-db')
+    modes.add_argument('--apply', action='store_true')
     parser.add_argument('--source', type=Path, help='Copia congelada contendo local e publica; nao e um JSON individual.')
     parser.add_argument('--verify-source', action='store_true')
     parser.add_argument('--expected-digest')
+    parser.add_argument('--frozen-directory', type=Path)
+    parser.add_argument('--writers-stopped', action='store_true')
+    parser.add_argument('--runtime-account-confirmed', action='store_true')
     args = parser.parse_args(argv)
-    stage = 'validacao_contexto'
+    stage, commit_possible = 'validacao_contexto', False
     try:
-        if (args.check_database or args.rehearse_db is not None) and not allowed_runtime():
+        if (args.apply or args.check_database or args.rehearse_db is not None) and not allowed_runtime():
             raise repository.ReplicationReportError()
         if args.verify_source and not args.check_database:
             raise repository.ReplicationReportError('dados_invalidos')
         if args.rehearse_db is not None and (not REHEARSAL_NAME.fullmatch(args.rehearse_db) or args.source is None):
             raise repository.ReplicationReportError('dados_invalidos')
-        if args.check_database and not args.verify_source:
+        if args.apply:
+            if (args.frozen_directory is None or args.source is not None or not args.writers_stopped
+                    or not args.runtime_account_confirmed or storage.enabled()):
+                raise repository.ReplicationReportError('conflito')
+            stage = 'verificacao_web_parada'
+            from scripts.database.migrate_vm_runtime import require_stopped_web
+            require_stopped_web()
+            stage = 'origens_congeladas'
+            snapshot = verify_frozen_sources(args.frozen_directory)
+            if snapshot.digest != args.expected_digest:
+                raise repository.ReplicationReportError('conflito')
+            def verify_apply():
+                if storage.enabled() or verify_frozen_sources(args.frozen_directory) != snapshot:
+                    raise repository.ReplicationReportError('conflito')
+            stage = 'inicializacao_sql'
+            commit_possible = True
+            result = repository.ReplicationReportRepository().initialize(snapshot.payload, verify_source=verify_apply)
+            if result.revision != 1 or result.payload != snapshot.payload:
+                raise repository.ReplicationReportError('conflito')
+            report = {**snapshot.summary, 'modo': 'carga_sql_confirmada', 'postgresql_acessado': True,
+                      'commit_executado': True, 'revisao': 1, 'origens_verificadas_sem_alteracao': True}
+            report.pop('cofre_acessado', None)
+        elif args.check_database and not args.verify_source:
             stage = 'conferencia_sql'
             report = {'modo': 'conferencia_sql_somente_leitura', 'postgresql_acessado': True,
                       **inspect_database(repository.ReplicationReportRepository())}
@@ -193,7 +286,8 @@ def main(argv=None):
     except Exception as error:
         print(json.dumps({'modo': 'operacao_nao_confirmada', 'etapa': stage,
                           'codigo': error.code if isinstance(error, repository.ReplicationReportError) else 'indisponivel',
-                          'commit_executado': False, 'backend_alterado': False}))
+                          'resultado_de_commit_incerto_possivel': commit_possible,
+                          'backend_alterado': False}))
         return 1
 
 

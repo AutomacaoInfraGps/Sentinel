@@ -125,6 +125,102 @@ class ReplicationReportMigrationTest(unittest.TestCase):
             self.assertEqual(self.cli(*args, self.snapshot.digest)[0], 1)
         self.assertEqual(self.repo.read().revision, 1)
 
+    def freeze(self):
+        self.local.write_text(json.dumps(sample()['local']))
+        self.public.write_text(json.dumps(sample()['publica']))
+        folder = self.root / 'cutover'
+        folder.mkdir()
+        migration.freeze_sources(folder)
+        return folder
+
+    def test_freeze_preserves_raw_sources_and_proves_both_documents_and_paths(self):
+        folder = self.freeze()
+        snapshot = migration.verify_frozen_sources(folder)
+        self.assertEqual(snapshot.payload, sample())
+        self.assertEqual((folder / 'local-original.json').read_bytes(), self.local.read_bytes())
+        with self.assertRaises(FileExistsError):
+            migration.freeze_sources(folder)
+        self.public.write_text(json.dumps({**sample()['publica'], 'status': 'changed'}))
+        with self.assertRaises(ReplicationReportError):
+            migration.verify_frozen_sources(folder)
+
+    def test_retired_sources_verify_only_when_explicit_and_never_allow_both_copies_operational(self):
+        folder = self.freeze()
+        self.local.rename(folder / 'local-retirado.json')
+        with self.assertRaises(ReplicationReportError):
+            migration.verify_frozen_sources(folder)
+        self.assertEqual(migration.verify_frozen_sources(folder, allow_retired=True).payload, sample())
+        self.local.write_bytes((folder / 'local-retirado.json').read_bytes())
+        with self.assertRaises(ReplicationReportError):
+            migration.verify_frozen_sources(folder, allow_retired=True)
+
+    def test_apply_requires_confirmations_stopped_web_and_exact_frozen_digest(self):
+        folder = self.freeze()
+        snapshot = migration.verify_frozen_sources(folder)
+        args = ('--apply', '--frozen-directory', str(folder), '--expected-digest', snapshot.digest)
+        with patch('scripts.database.migrate_vm_runtime.require_stopped_web') as stopped:
+            self.assertEqual(self.cli(*args)[0], 1)
+            stopped.assert_not_called()
+            code, report = self.cli(*args, '--writers-stopped', '--runtime-account-confirmed')
+        self.assertEqual(code, 0)
+        self.assertTrue(report['commit_executado'])
+        self.assertEqual(self.repo.read().payload, sample())
+        self.assertTrue(self.local.exists())
+        self.assertFalse(self.config.exists())
+
+    def test_apply_commit_failure_or_changed_source_is_not_success_and_never_retried(self):
+        folder = self.freeze()
+        snapshot = migration.verify_frozen_sources(folder)
+        args = ('--apply', '--frozen-directory', str(folder), '--expected-digest', snapshot.digest,
+                '--writers-stopped', '--runtime-account-confirmed')
+        with patch('scripts.database.migrate_vm_runtime.require_stopped_web'):
+            self.db.fail_commit = True
+            code, report = self.cli(*args)
+            self.assertEqual(code, 1)
+            self.assertTrue(report['resultado_de_commit_incerto_possivel'])
+            self.assertIsNone(self.db.row)
+            self.db.fail_commit = False
+            self.public.write_bytes(b'changed')
+            code, report = self.cli(*args)
+            self.assertEqual(code, 1)
+            self.assertFalse(report['resultado_de_commit_incerto_possivel'])
+            self.assertIsNone(self.db.row)
+
+    def test_missing_source_is_bound_as_absent_and_cannot_reappear_before_commit(self):
+        self.local.write_text(json.dumps(sample()['local']))
+        folder = self.root / 'one-source'
+        folder.mkdir()
+        migration.freeze_sources(folder)
+        self.assertIsNone(migration.verify_frozen_sources(folder).payload['publica'])
+        self.public.write_text(json.dumps(sample()['publica']))
+        with self.assertRaises(ReplicationReportError):
+            migration.verify_frozen_sources(folder)
+
+    def test_tampered_original_or_changed_path_is_rejected(self):
+        folder = self.freeze()
+        manifest_path = folder / 'origens.json'
+        manifest = json.loads(manifest_path.read_text())
+        manifest['sources']['local']['path'] = str(self.root / 'other.json')
+        manifest_path.write_text(json.dumps(manifest))
+        with self.assertRaises(ReplicationReportError):
+            migration.verify_frozen_sources(folder)
+
+    def test_source_change_during_initialization_rolls_back(self):
+        folder = self.freeze()
+        snapshot = migration.verify_frozen_sources(folder)
+        original = self.repo.initialize
+        def initialize(*args, **kwargs):
+            self.public.write_bytes(b'changed during transaction')
+            return original(*args, **kwargs)
+        with patch.object(self.repo, 'initialize', side_effect=initialize), \
+                patch('scripts.database.migrate_vm_runtime.require_stopped_web'):
+            code, report = self.cli('--apply', '--frozen-directory', str(folder),
+                                    '--expected-digest', snapshot.digest,
+                                    '--writers-stopped', '--runtime-account-confirmed')
+        self.assertEqual(code, 1)
+        self.assertTrue(report['resultado_de_commit_incerto_possivel'])
+        self.assertIsNone(self.db.row)
+
 
 if __name__ == '__main__':
     unittest.main()

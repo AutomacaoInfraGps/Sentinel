@@ -64,8 +64,8 @@ IP, credenciais ou documentos integrais. Nao acessa SQL, cofre ou equipamentos.
 
 ## Etapas Restantes
 
-Depois do ensaio isolado aprovado, preparar carga de producao e ativacao
-controlada. Ainda NAO selecionar SQL, criar flags ou retirar arquivos.
+Depois do ensaio isolado aprovado, usar a ativacao controlada descrita abaixo.
+Nao selecionar SQL, criar flags ou retirar arquivos manualmente.
 A selecao de fonte
 e normalizacao de apresentacao atuais nao devem ser alteradas pela persistencia.
 Preparar carga/ensaio com rollback e corte retomavel com backup.
@@ -191,7 +191,7 @@ sem abrir JSON operacional nem executar AD/repadmin. Valores livres nao sao expo
 `--source COPIA` espera um unico documento congelado com local e publica, nao
 um arquivo individual. `--check-database` nao le origens; `--verify-source` junto
 dele compara os dois documentos completos, mantendo campos, tipos e ordem.
-O CLI desta etapa NAO expoe --apply nem seleciona backend.
+O CLI nao seleciona backend. --apply e reservado ao script de corte descrito abaixo.
 
 `--rehearse-db BANCO --source COPIA --expected-digest DIGEST` aceita somente
 nome de banco isolado aprovado. Conexoes recusam autocommit e SEMPRE terminam
@@ -215,3 +215,63 @@ temporario, dump e copia. Nao para web, nao cria flags, nao altera roles globais
 nao consulta AD e nao aplica 043 em sentinel. -SomentePlano nao tem efeitos.
 Erro deve ser conferido, nao repetido automaticamente. A senha solicitada e de
 sentinel_admin existente, nao de AD ou da chave recuperavel de VMs.
+
+## Ativacao Retomavel
+
+Ensaio confirmado pelo operador em 15/12/2026: banco isolado
+`sentinel_replication_report_rehearsal_20261215_111019_681`, pasta restrita
+`replication-report-rehearsal-20261215_111019_681`, digest
+`87e761b13b47118c02d12f6396e9e987c9f20f0164fa424b841f5ceb3246de15`.
+Rollback e preservacao do espelho confirmados; producao nao ativada pelo ensaio.
+A fonte local tinha 34 linhas, total declarado 35 e quatro erros operacionais;
+a publica tinha 31 linhas e tres erros. Essas diferencas sao preservadas.
+
+`activate_replication_report.ps1` exige PowerShell elevado na mesma conta Windows
+da tarefa web, Rigel/producao, -EnsaioDirectory e -ExpectedDigest do ensaio aprovado.
+O digest do ensaio valida a copia aprovada, nao congela a producao no horario antigo.
+Antes de ATIVAR SQL, pausar os demais escritores, inclusive executar_tudo e tarefas
+independentes de repadmin/PowerShell. O script controla somente a tarefa web conhecida.
+Nao confirma automaticamente que outros processos/tarefas foram pausados.
+
+Cria pasta nova restrita `replication-report-cutover-DATA_HORA_MS`, dump novo e
+contexto de retomada. Desabilita/paralisa a web e confere a parada real. Congela
+os bytes originais dos dois JSONs, um bundle sem alteracao dos documentos e um
+manifesto privado com caminhos/digests. Mostra as contagens ATUAIS e exige
+CONFIRMAR CARGA. Nao exige repetir ensaio apenas porque os horarios correntes mudaram.
+Pode haver novos erros/diferencas, que precisam ser revisados nessa confirmacao.
+
+Manifesto confere caminhos configurados, presenca/ausencia e bytes de ambas as
+origens. Arquivo ausente nao pode aparecer antes do commit. Copias nao sao
+sobrescritas. A verificacao do bundle tambem exige igualdade integral com as
+copias originais. Isso nao e uma captura atomica entre escritores: a pausa e
+indispensavel. Alias local/publica para o mesmo arquivo bloqueia o corte.
+
+Aplica 043 em producao somente se ausente. --apply exige diretorio congelado,
+digest atual, web parada e confirmacoes de escritores/conta. Confere os originais
+antes de inicializar e no callback anterior ao commit; inicializacao unica, sem
+atualizar autoridade existente. Nao reinterpreta totais, nomes, secoes ou datas.
+Falha de commit e tratada como resultado possivelmente incerto, nunca como sucesso.
+
+Apos commit, confere SQL integralmente contra o bundle e revisao 1. So entao cria
+flags com CreateNew, confirma modo SQL, move cada JSON configurado para a pasta
+restrita e aplica ACL explicita. Retirada verifica destino absoluto dentro da
+pasta aprovada e hash de cada arquivo antes/depois do Move-Item, sem recursao.
+Nao apaga HTMLs ou outros arquivos historicos/Desktop; esses caminhos antigos
+nao sao lidos como fallback pelos consumidores primarios preparados.
+Reativa a web, aguarda HTTP 200 e consulta a autoridade SQL sem ler JSON operacional.
+Dump novo tem catalogo conferido, mas nao e automaticamente restaurado neste corte.
+
+Falha: enviar etapa/retorno sanitizado e preservar a pasta. Nao repetir a carga.
+Depois de tentativa de carga, nao reativa escritores legados automaticamente.
+Antes de carga, solicita reinicio do legado se a web foi parada e nao ha flags.
+Retomar somente com -Retomar -BackupDirectory PASTA_DO_CORTE -ExpectedDigest DIGEST_DO_ENSAIO.
+Exige contexto, manifesto, originais/retirados e SQL coerentes; carga existente
+nao e repetida. Aceita retirada parcial e flags parciais exatas; divergencia ou
+revisao maior que 1 exige conferencia, nao sobrescrita. Falha HTTP depois de
+selecionar SQL nao remove flags nem restaura JSON automaticamente.
+Retomada sem bundle/manifesto completos e bloqueada para analise.
+
+Testes sinteticos cobrem carga unica, revisao, callback com fonte alterada,
+commit falho, prova das duas origens, ausencia explicita, retomada, retirada
+parcial, flags parciais e falha HTTP. Nao comprovam o corte real nem nova coleta AD.
+Depois do corte, conferir navegador e uma coleta autorizada separadamente.
