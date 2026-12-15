@@ -82,9 +82,8 @@ Nenhuma conta real, segredo DPAPI ou permissao de equipamento e alterada.
 
 ## Proximos Passos
 
-Concluir o ensaio isolado abaixo e depois preparar ativacao com backup novo,
-retomada e retirada controlada do arquivo. Nao ativar apenas por ter publicado
-estes scripts ou aplicado DDL em banco temporario.
+Depois do ensaio isolado aprovado, usar o corte controlado descrito abaixo.
+Nao ativar apenas por ter publicado estes scripts ou aplicado DDL em banco temporario.
 Nao tratar mtime legado como horario de coleta ou inferir origem do relatorio
 antigo a partir da configuracao atual do coletor.
 
@@ -106,7 +105,7 @@ acessam chaves privadas nem credenciais de equipamentos.
   vazia, compara o espelho legado 021 antes/depois privadamente e confirma que
   a autoridade segue vazia. Nao exporta hashes dos conteudos do espelho.
 - `--apply --expected-digest DIGEST --writers-stopped --runtime-account-confirmed`:
-  reservado para corte planejado, ainda NAO executar. Exige web parada, caminho
+  reservado ao script de corte, nao executar manualmente. Exige web parada, caminho
   canonico, backend legado e origem inalterada ate o commit. Inicializacao unica;
   falha nao autoriza repetir carga. Nao modifica o espelho legado.
 
@@ -135,7 +134,43 @@ esse status no dominio `certificados_legados` por compatibilidade: continuam 17
 dominios, sem somar o antigo espelho com a autoridade nova. Telemetria vencida,
 status legado ou dados invalidos nao comprovam prontidao primaria.
 O consolidado padrao continua sem consultar SQL. Estas conferencias nao substituem
-testes de coleta ou confirmacao visual apos o futuro corte.
+testes de coleta ou confirmacao visual apos o corte.
+
+## Ativacao Controlada
+
+`activate_certificate_report.ps1 -ExpectedDigest DIGEST -EnsaioDirectory PASTA`
+exige Rigel/producao, PowerShell elevado na mesma conta Windows da tarefa web,
+ensaio aprovado e confirmacao de que os demais escritores estao pausados.
+As senhas solicitadas pelo PostgreSQL sao da conta existente `sentinel_admin`,
+nao de equipamentos nem da chave recuperavel de VMs.
+
+O script confere a copia ensaiada e a origem atual, cria pasta restrita nova
+`certificate-report-cutover-DATA_HORA_MS`, congela o documento e produz dump novo.
+Confere o catalogo do dump; isso nao equivale a restaurar esse backup novo.
+Aplica 042 em producao somente se ausente. Desabilita a tarefa, para a web,
+confere a parada real e os bytes congelados antes de consultar o destino SQL.
+Inicializa somente autoridade vazia e confere revisao 1, digest e documento inteiro.
+O espelho legado nao e alterado pelo corte.
+
+Somente apos a conferencia cria as duas flags com CreateNew, verifica o backend,
+move o JSON original para a pasta restrita e aplica ACL explicita no arquivo.
+Reativa a tarefa, aguarda HTTP 200 e confere a autoridade SQL sem ler JSON.
+Nao executa coleta, nao acessa chaves privadas e nao testa equipamentos.
+Nao cria usuarios, senhas ou chaves. Os arquivos preservados sao backups
+restritos, nao fallback operacional. Nao remove outros arquivos nem dominios.
+
+Em falha, enviar etapa e retorno sanitizado. Nao repetir a ativacao inicial.
+Depois de qualquer tentativa de carga, nao reativa escritores legados
+automaticamente. Flags parciais e JSON ja retirado podem ser retomados com
+`-Retomar -BackupDirectory PASTA_DO_CORTE -ExpectedDigest DIGEST` apos conferencia:
+contexto, copia e SQL precisam conferir; uma carga existente nao e repetida.
+Revisao diferente de 1 durante a retomada exige analise, nao sobrescrita.
+Falha de HTTP depois da selecao SQL nao restaura JSON nem remove flags.
+
+`-SomentePlano` nao consulta banco, tarefas ou arquivos operacionais.
+Depois do corte, conferir a tela; coleta real continua sendo uma acao separada,
+com autorizacao existente. HTTP 200 e autoridade validada nao comprovam coleta,
+origem dos certificados ou confianca criptografica.
 
 ## Cobertura
 
@@ -148,5 +183,8 @@ funcoes web isoladas por AST: concorrencia, commit falho, retorno vazio/ausente,
 falha remota, autorizacao existente, flags alteradas e nenhum fallback para JSON.
 Testes de migracao cobrem confirmacoes, rollback, destino isolado e preservacao
 do espelho. Testes de auditoria primaria verificam status sem identidades,
-configuracao invalida, erro SQL e contagem zero confirmada. O PowerShell e testado
-somente no parser/plano/guardas, sem executar PostgreSQL ou tarefas reais.
+configuracao invalida, erro SQL e contagem zero confirmada. O PowerShell tem testes
+de parser/plano/guardas e do fluxo de ativacao real com fronteiras substituidas
+por fakes: backup novo, carga unica, retomada, flags parciais, origem alterada,
+falhas de commit/parada/HTTP e retirada com ACL. Nao executam PostgreSQL,
+equipamentos ou tarefas reais.
