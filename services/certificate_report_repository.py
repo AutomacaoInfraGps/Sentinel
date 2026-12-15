@@ -3,6 +3,7 @@
 from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import dataclass
+from datetime import datetime
 import json
 import os
 
@@ -10,6 +11,7 @@ from scripts.database.audit_certificate_sources import ALIASES
 
 MAX_REVISION = 2**63 - 1
 READ_SQL = 'SELECT version,revisao,relatorio FROM operacional.certificate_report_runtime WHERE id=1'
+PUBLISHED_SQL = 'SELECT version,revisao,relatorio,atualizado_em FROM operacional.certificate_report_runtime WHERE id=1'
 
 
 class CertificateReportError(RuntimeError):
@@ -22,6 +24,7 @@ class CertificateReportError(RuntimeError):
 class ReportSnapshot:
     revision: int
     payload: object
+    stored_at: object = None
 
 
 def validate_report(payload):
@@ -104,6 +107,17 @@ class CertificateReportRepository:
             cursor.execute(READ_SQL)
             snapshot = _decode(cursor.fetchone())
         return snapshot
+
+    def read_published(self):
+        with self._cursor() as cursor:
+            cursor.execute(PUBLISHED_SQL)
+            row = cursor.fetchone()
+            if row is None:
+                raise CertificateReportError('nao_inicializado')
+            if len(row) != 4 or not isinstance(row[3], datetime) or row[3].utcoffset() is None:
+                raise CertificateReportError()
+            snapshot = _decode(row[:3])
+            return ReportSnapshot(snapshot.revision, snapshot.payload, row[3])
 
     def initialize(self, payload, *, verify_source=None):
         if verify_source is not None and not callable(verify_source):

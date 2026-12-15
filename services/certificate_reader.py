@@ -45,11 +45,22 @@ def allowed_runtime():
 def enabled():
     if not allowed_runtime():
         return False
+    if _primary_or_invalid():
+        return False
     try:
         value = json.loads(CONFIG_PATH.read_text(encoding='utf-8-sig'))
         return isinstance(value, dict) and value.get('enabled') is True
     except (OSError, ValueError):
         return False
+
+
+def _primary_or_invalid():
+    from services import certificate_report_storage
+    from services.certificate_report_repository import CertificateReportError
+    try:
+        return certificate_report_storage.enabled()
+    except CertificateReportError:
+        return True
 
 
 def prepare_snapshot(raw, source, rows):
@@ -62,6 +73,8 @@ def prepare_snapshot(raw, source, rows):
 def fetch_snapshot():
     if not allowed_runtime():
         raise CertificateReadError('contexto_nao_autorizado')
+    if _primary_or_invalid():
+        raise CertificateReadError('falha_na_leitura')
     try:
         raw = SOURCE_PATH.read_bytes()
         from services.operational_postgres import connect_collector

@@ -1,5 +1,6 @@
 from contextlib import contextmanager
 from copy import deepcopy
+from datetime import datetime, timezone
 import json
 from pathlib import Path
 import unittest
@@ -26,6 +27,7 @@ class Model:
         self.identity = ('sentinel', 'sentinel_collector', 5433)
         self.fail_commit = False
         self.corrupt_return = False
+        self.stored_at = datetime(2026, 12, 15, 10, 0, tzinfo=timezone.utc)
 
     @contextmanager
     def connection(self, *, read_only):
@@ -60,6 +62,9 @@ class Cursor:
             return
         if sql == repository.READ_SQL:
             self.result = deepcopy(self.row)
+            return
+        if sql == repository.PUBLISHED_SQL:
+            self.result = (*deepcopy(self.row), self.model.stored_at) if self.row is not None else None
             return
         if self.read_only:
             raise AssertionError('Write during read')
@@ -107,6 +112,15 @@ class CertificateReportRepositoryTest(unittest.TestCase):
         self.assertEqual(error.exception.code, 'nao_inicializado')
         self.repo.initialize([])
         self.assertEqual(self.repo.read().payload, [])
+
+    def test_published_read_requires_timezone_and_returns_persistence_time_not_collection(self):
+        with self.assertRaises(repository.CertificateReportError):
+            self.repo.read_published()
+        self.repo.initialize(sample())
+        self.assertEqual(self.repo.read_published().stored_at, self.db.stored_at)
+        self.db.stored_at = datetime(2026, 12, 15)
+        with self.assertRaises(repository.CertificateReportError):
+            self.repo.read_published()
 
     def test_duplicate_initialization_and_concurrent_publications_never_overwrite(self):
         self.repo.initialize(sample())

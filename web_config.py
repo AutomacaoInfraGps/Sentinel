@@ -6006,19 +6006,31 @@ def _describe_certificate_issuer(issuer):
 
 
 def _load_certificate_inventory(*, validate_sql=False):
+    from services import certificate_report_storage
+    from services.certificate_report_repository import CertificateReportError
     inventory = {
         'certificates': [],
         'state': 'missing',
         'updated_at': None,
     }
     try:
-        with CERTIFICATES_DATA_FILE.open(encoding='utf-8-sig') as report:
-            raw = json.load(report)
-            modified_at = os.fstat(report.fileno()).st_mtime
+        primary = certificate_report_storage.enabled()
+        if primary:
+            inventory['storage'] = 'postgresql'
+            published = certificate_report_storage.read(CERTIFICATES_DATA_FILE)
+            raw, modified_at = published.payload, published.stored_at.timestamp()
+        else:
+            with CERTIFICATES_DATA_FILE.open(encoding='utf-8-sig') as report:
+                raw = json.load(report)
+                modified_at = os.fstat(report.fileno()).st_mtime
         if not isinstance(raw, (dict, list)) or (
             isinstance(raw, list) and any(not isinstance(item, dict) for item in raw)
         ):
             raise ValueError('Estrutura inesperada do relatório')
+    except CertificateReportError as error:
+        inventory['state'] = 'unavailable'
+        _log_certificados('read', error.code)
+        return inventory
     except FileNotFoundError:
         return inventory
     except (OSError, ValueError) as e:
@@ -6026,7 +6038,7 @@ def _load_certificate_inventory(*, validate_sql=False):
         inventory['state'] = 'unreadable'
         return inventory
 
-    if validate_sql:
+    if validate_sql and not primary:
         try:
             from services.certificate_reader import project_payload
             raw = project_payload(raw, audit_surface='validade_certificados')

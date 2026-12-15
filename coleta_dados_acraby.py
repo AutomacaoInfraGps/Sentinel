@@ -1,25 +1,24 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Coleta certificados do servidor Acrab e salva em JSON.
+Coleta certificados do servidor Acrab e publica no backend selecionado.
 
 Regras:
 - Lê a credencial dedicada exclusivamente no cofre do Sentinel.
 - Usa WinRM (Invoke-Command) via PowerShell local para executar comando remoto.
-- Salva resultado tratado em `certificate_disk_report_acrab.json`.
+- Mantem JSON legado ou usa PostgreSQL exclusivo quando explicitamente ativado.
 """
 
 import json
-import os
 import re
 import subprocess
 import sys
-import tempfile
 import textwrap
 from pathlib import Path
 from datetime import datetime
 
 from core.secret_store import JsonSecretStore
+from services import certificate_report_storage
 
 
 WORKDIR = Path(__file__).resolve().parents[0]
@@ -136,6 +135,12 @@ def normalize_cert_entry(entry: dict) -> dict:
 
 def main():
     try:
+        publication = certificate_report_storage.begin(OUTPUT_FILE)
+    except Exception:
+        log_error('Destino de certificados indisponivel; coleta nao iniciada.')
+        print('Destino de certificados indisponivel; coleta nao iniciada.')
+        sys.exit(5)
+    try:
         creds = load_credentials()
     except Exception:
         message = "Credencial de certificados ausente ou inacessível no cofre do Sentinel."
@@ -180,27 +185,13 @@ def main():
 
     processed = [normalize_cert_entry(item) for item in certs]
 
-    temporary_path = None
     try:
-        with tempfile.NamedTemporaryFile(
-            mode="w",
-            encoding="utf-8",
-            dir=OUTPUT_FILE.parent,
-            prefix=f".{OUTPUT_FILE.name}.",
-            suffix=".tmp",
-            delete=False,
-        ) as report:
-            temporary_path = Path(report.name)
-            json.dump(processed, report, indent=2, ensure_ascii=False)
-        os.replace(temporary_path, OUTPUT_FILE)
-    except Exception as exc:
-        log_error(f"Erro ao gravar arquivo JSON: {exc}")
+        certificate_report_storage.publish(OUTPUT_FILE, processed, publication)
+    except Exception:
+        log_error('Publicacao do relatorio nao confirmada. Confira o destino antes de repetir.')
         sys.exit(5)
-    finally:
-        if temporary_path is not None:
-            temporary_path.unlink(missing_ok=True)
 
-    print(f"Relatório salvo em: {OUTPUT_FILE}")
+    print('Relatorio publicado no PostgreSQL.' if publication.primary else f'Relatório salvo em: {OUTPUT_FILE}')
 
 
 if __name__ == '__main__':

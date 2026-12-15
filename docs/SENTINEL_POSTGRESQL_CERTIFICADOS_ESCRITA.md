@@ -2,8 +2,8 @@
 
 ## Situacao
 
-Repositorio preparado e inativo. Nao aplicar 042, criar flags, retirar JSON
-ou reiniciar web nesta etapa. Coletor e telas nao foram alterados.
+Integracao opt-in preparada e inativa. Nao aplicar 042, criar flags, retirar JSON
+ou reiniciar web nesta etapa. Sem flags, coletor e telas mantem JSON legado.
 
 O coletor `coleta_dados_acraby.py` obtem credenciais no cofre, consulta WinRM,
 normaliza metadados e substitui atomicamente `certificate_disk_report_acrab.json`.
@@ -49,11 +49,40 @@ caminhos ou credenciais. Nao acessa SQL/cofre/WinRM nem grava arquivos.
 revisada. Arquivo ausente/invalido nunca equivale a ausencia de certificados.
 Chaves JSON duplicadas sao recusadas. Digest preserva ordem da lista e aliases.
 
+## Integracao Opt-In Preparada
+
+`certificate_report_storage.py` exige os dois arquivos de configuracao:
+
+- `instance/certificate-report-storage.json`: `{"backend":"postgresql"}`.
+- `instance/certificate-report-sql-only.json`: `{"version":1}`.
+
+Nao criar esses arquivos ainda. Ausencia completa mantem o modo legado;
+flags parciais, duplicadas/invalidas e perfis fora de Rigel/producao bloqueiam
+operacao, sem fallback. SQL exige caminho canonico do relatorio. Nao cria
+tabela, inicializa autoridade, busca segredos de equipamentos ou executa coleta.
+
+Coletor captura revisao antes de ler credenciais e antes do WinRM. Um token
+permite uma unica tentativa de publicacao; mudanca de backend ou caminho
+recusa a gravacao. Resultado remoto `None`, formato invalido, erro remoto ou
+credencial ausente nao publica nada. Lista vazia explicitamente retornada e
+publicada. Falha/conflito SQL nao salva JSON nem informa sucesso. Modo legado
+mantem publicacao por arquivo temporario e substituicao atomica, com limpeza.
+
+Tela e resposta de refresh usam SQL antes de consultar existencia do arquivo.
+SQL indisponivel ou autoridade ausente mostra estado indisponivel, nao ausencia
+confirmada de certificados. Nao preenche dados com JSON local. Horario exibido
+em SQL e de persistencia (`atualizado_em`), lido no mesmo snapshot do documento;
+nao e horario de coleta. A classificacao temporal existente permanece identica:
+vencimentos sem fuso/invalidos continuam desconhecidos.
+
+O leitor opcional do espelho e desabilitado quando SQL primario e selecionado
+ou sua configuracao e invalida; nem chamadas diretas de fetch abrem JSON nesse
+estado. Login e controle de operador da acao de refresh permanecem intactos.
+Nenhuma conta real, segredo DPAPI ou permissao de equipamento e alterada.
+
 ## Proximos Passos
 
-Integrar coletor e tela ao storage opt-in, capturando revisao ANTES da coleta.
-Preservar falhas e publicacao vazia confirmada, bloqueio de concorrencia,
-datas de atualizacao e classificacao temporal existente. Adaptar auditorias e
+Adaptar auditorias e
 leitor do espelho para reconhecer autoridade primaria sem ler JSON operacional.
 Depois preparar carga/ensaio/ativacao com backup e retirada controlada do arquivo.
 Nao tratar mtime legado como horario de coleta ou inferir origem do relatorio
@@ -65,3 +94,6 @@ Testes sinteticos cobrem contrato SQL, revisoes, rollback, listas vazias,
 aliases/nulos/datas, escopo de campos, privacidade e simulacao sem efeitos.
 Nao consultam equipamentos, nao aplicam 042 e nao comprovam coleta real,
 restauracao PostgreSQL ou CRUD pelo navegador.
+Testes de storage/consumidores exercitam coletor real com WinRM/cofre falsos e
+funcoes web isoladas por AST: concorrencia, commit falho, retorno vazio/ausente,
+falha remota, autorizacao existente, flags alteradas e nenhum fallback para JSON.
