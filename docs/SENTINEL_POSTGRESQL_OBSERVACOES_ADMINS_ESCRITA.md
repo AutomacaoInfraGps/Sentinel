@@ -41,8 +41,8 @@ abre baseline, acessa DPAPI, executa coleta ou altera arquivos/configuracao.
 Exibe contagens, tipos fixos e situacoes de listas/indicadores/datas; nunca
 chaves de dispositivos, nomes, contas, motivos, eventos brutos ou segredos.
 Campos desconhecidos sao contados, sem imprimir seus nomes ou descarta-los.
-Nao ha digest de carga nesta fase: campos desconhecidos e dados de eventos
-precisam de revisao antes de definir o payload persistente completo.
+O modo padrao nao calcula digest: campos desconhecidos e dados de eventos
+precisam de validacao especifica antes de definir uma carga.
 
 Codigo zero confirma que o arquivo foi lido, possui envelope reconhecido e nao
 mudou entre as duas leituras; nao confirma prontidao para carga. Listas invalidas,
@@ -56,3 +56,51 @@ revisao, adaptar reconciliacao/leitores/publicadores e cobrir falhas de coleta,
 concorrencia e commit. Somente depois fazer ensaio isolado e ativacao com backup.
 Nao parar a web, aplicar DDL ou apagar JSON nesta etapa. Nenhuma nova credencial,
 usuario PostgreSQL ou chave de recuperacao e necessaria para esta auditoria.
+
+## Auditoria Do Rigel Em 15/12/2026
+
+O retorno do operador confirmou 52 dispositivos (50 FGT, 1 FMG e 1 FAZ),
+220 entradas de contas observadas, zero novos/removidos/remocoes pendentes e
+3 eventos declarados. Nao foram encontrados dispositivos/listas invalidos,
+campos extras ou indicadores contraditorios. 49 consultas estavam declaradas
+validas, 2 invalidas e 1 sem indicador. Publicacao e 49 ultimas coletas validas
+nao possuem fuso; 3 ultimas coletas validas estao ausentes. Uma lista de contas
+permanece sem consulta valida declarada. Nao reclassificar esses dados como
+uma nova consulta bem-sucedida, exclusao de contas ou aprovacao.
+
+## Repositorio Preparado, Ainda Inativo
+
+`services/admin_observation_repository.py` prepara uma autoridade privada para
+o documento inteiro: estado dos dispositivos, contas, listas de reconciliacao,
+indicadores, datas textuais, totais declarados e eventos. Nao recalcula totais,
+nao normaliza contas, nao ordena listas e nao completa campos ausentes.
+Campos desconhecidos, credenciais estruturadas e indicadores contraditorios
+bloqueiam a validacao; nada e descartado para fazer a carga passar.
+
+A 044 cria somente `operacional.admin_observation_runtime`, com uma linha,
+revisao e horarios de persistencia separados das datas de coleta. Reutiliza
+`sentinel_owner`/`sentinel_collector`; nao concede acesso a PUBLIC, reader ou api,
+nao concede DELETE e nao altera a baseline 041 nem as tabelas do espelho 016/017.
+O repositorio confirma retorno integral e commit, verifica a origem antes do
+commit inicial e usa revisao esperada para rejeitar sobrescrita concorrente.
+Falha de commit exige conferencia, nunca repeticao automatica.
+
+A simulacao completa, ainda sem SQL, e:
+
+```powershell
+& 'C:\Automacao\.venv31410\Scripts\python.exe' -B -X utf8 `
+    'C:\Automacao\scripts\database\audit_admin_observation_source.py' --simulate
+```
+
+Esse modo valida tambem o formato de eventos produzido por `get_admin_events`
+e calcula digest canonico do documento completo. Preserva timestamps numericos
+ou textuais dos eventos sem conversao. O digest muda quando qualquer valor ou
+ordem de lista muda; nao e horario de coleta, identidade global ou historico.
+O documento inclui motivos e mensagens de eventos restritos: nao exportar o
+conteudo bruto nem tratar esse armazenamento como cofre de senhas. Nenhuma
+credencial de autenticacao deve ser adicionada a esse documento. A saida e
+somente agregada; a baseline e o cofre nao sao abertos. `--allow-empty` exige
+`--simulate` e so autoriza simular um cadastro explicitamente vazio.
+
+Nao aplicar 044 na producao ainda: faltam integrar consumidores/publicadores,
+ensaiar e ativar com backup. Publicar este codigo nao troca a fonte atual.

@@ -2,6 +2,7 @@
 
 import argparse
 from collections import Counter
+import hashlib
 import json
 from pathlib import Path
 import sys
@@ -113,15 +114,33 @@ def _read(path):
         return stream.read(MAX_BYTES + 1)
 
 
+def simulate(raw, *, allow_empty=False):
+    from services.admin_observation_repository import validate_report, AdminObservationError
+    report = audit(raw)
+    payload = validate_report(json.loads(raw.decode('utf-8-sig'), object_pairs_hook=_unique_object))
+    if not payload['dispositivos'] and not allow_empty:
+        raise AdminObservationError('dados_invalidos')
+    canonical = json.dumps(payload, ensure_ascii=True, allow_nan=False,
+                           sort_keys=True, separators=(',', ':')).encode()
+    return {**report, 'modo': 'simulacao_observacoes_admins_sem_banco',
+            'digest_carga': hashlib.sha256(canonical).hexdigest(),
+            'ordem_das_listas_preservada': True, 'contas_normalizadas_ou_fundidas': False,
+            'estado_completo_inclui_motivos_e_eventos_restritos': True}
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--source', type=Path, default=SOURCE_PATH)
+    parser.add_argument('--simulate', action='store_true')
+    parser.add_argument('--allow-empty', action='store_true')
     args = parser.parse_args(argv)
     stage = 'leitura_origem'
     try:
         raw = _read(args.source)
         stage = 'estrutura_origem'
-        report = audit(raw)
+        if args.allow_empty and not args.simulate:
+            raise ValueError()
+        report = simulate(raw, allow_empty=args.allow_empty) if args.simulate else audit(raw)
         stage = 'estabilidade_origem'
         if _read(args.source) != raw:
             raise ValueError()

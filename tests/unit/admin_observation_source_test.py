@@ -124,6 +124,36 @@ class AdminObservationSourceTest(unittest.TestCase):
             self.assertEqual(result['modo'], 'auditoria_nao_confirmada')
             self.assertNotIn('PRIVATE', output.getvalue())
 
+    def test_simulation_validates_complete_payload_and_does_not_export_values(self):
+        document = sample()
+        document['admin_eventos'] = [{'msg': 'PRIVATE_EVENT', 'timestamp': 1760000000}]
+        raw = json.dumps(document).encode()
+        result = source.simulate(raw)
+        self.assertEqual(result['modo'], 'simulacao_observacoes_admins_sem_banco')
+        self.assertRegex(result['digest_carga'], r'^[0-9a-f]{64}$')
+        self.assertNotIn('PRIVATE', json.dumps(result))
+        self.assertFalse(result['postgresql_acessado'])
+        self.assertEqual(result['digest_carga'], source.simulate(
+            json.dumps(document, indent=2, sort_keys=True).encode())['digest_carga'])
+        document['dispositivos']['PRIVATE_DEVICE']['admins'].append('PRIVATE_NEW')
+        self.assertNotEqual(result['digest_carga'], source.simulate(json.dumps(document).encode())['digest_carga'])
+
+    def test_simulation_rejects_unknown_event_fields_and_requires_explicit_empty(self):
+        from services.admin_observation_repository import AdminObservationError
+        with self.assertRaises(AdminObservationError):
+            source.simulate(json.dumps(sample()).encode())
+        with self.assertRaises(AdminObservationError):
+            source.simulate(b'{"dispositivos":{}}')
+        self.assertEqual(source.simulate(b'{"dispositivos":{}}', allow_empty=True)['dispositivos'], 0)
+
+    def test_simulation_cli_and_allow_empty_without_simulation(self):
+        document = sample()
+        document['admin_eventos'] = []
+        raw = json.dumps(document).encode()
+        for args, expected in ((['--simulate'], 0), (['--allow-empty'], 1)):
+            with patch.object(source, '_read', return_value=raw), redirect_stdout(io.StringIO()):
+                self.assertEqual(source.main(args), expected)
+
 
 if __name__ == '__main__':
     unittest.main()
