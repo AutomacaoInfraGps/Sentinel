@@ -98,6 +98,7 @@ from data_store import load_data, is_data_fresh
 from gerenciar_regionais import GerenciadorRegionais
 from services.regional_structure_storage import RegionalStructureError
 from services.switch_metadata_repository import SwitchMetadataError
+from services.admin_baseline_repository import AdminBaselineError
 from verificar_servidores_v2 import VerificadorServidoresV2
 from dashboard_hierarquico import DashboardHierarquico
 from gerenciar_switches import GerenciadorSwitches
@@ -250,6 +251,13 @@ def switch_metadata_unavailable(error):
     status = {'conflito': 409, 'dados_invalidos': 400}.get(error.code, 503)
     return jsonify({'success': False, 'code': error.code,
                     'message': 'Metadados de switches nao confirmados. Nenhuma leitura local substituiu o SQL.'}), status
+
+
+@app.errorhandler(AdminBaselineError)
+def admin_baseline_unavailable(error):
+    status = {'conflito': 409, 'dados_invalidos': 400}.get(error.code, 503)
+    return jsonify({'success': False, 'code': error.code,
+                    'message': 'Alteracao da baseline nao confirmada. Confira o estado antes de repetir.'}), status
 
 @login_manager.user_loader
 @timed_stage('user_session')
@@ -9520,6 +9528,9 @@ def _admin_leitura_sql(payload, baseline=None, *, audit_surface):
 
 
 def _load_admin_baseline() -> dict:
+    from services import admin_baseline_storage
+    if admin_baseline_storage.enabled():
+        return admin_baseline_storage.read(_get_admin_baseline_path())
     import json, os
     path = _get_admin_baseline_path()
     if not os.path.exists(path):
@@ -9532,6 +9543,10 @@ def _load_admin_baseline() -> dict:
 
 
 def _save_admin_baseline(baseline: dict):
+    from services import admin_baseline_storage
+    if (isinstance(baseline, admin_baseline_storage.BaselineDocument)
+            or admin_baseline_storage.enabled()):
+        return admin_baseline_storage.save(_get_admin_baseline_path(), baseline)
     import json
     path = _get_admin_baseline_path()
     with open(path, "w", encoding="utf-8") as f:

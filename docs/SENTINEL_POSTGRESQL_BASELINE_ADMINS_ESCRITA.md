@@ -2,9 +2,10 @@
 
 ## Situacao
 
-Preparacao inativa. O repositorio nao esta ligado as telas, ao leitor SQL ou
-ao worker de espelho. Nao aplicar a SQL 041 nem retirar o JSON nesta etapa.
-Nao ha flags de ativacao, carga automatica ou modificacao da baseline real.
+Integracao opt-in preparada nas leituras e nas tres acoes web da baseline,
+sem ativacao. Capturas e publicadores do espelho ainda precisam de adaptacao.
+Nao aplicar a SQL 041, criar flags ou retirar o JSON nesta etapa.
+Nao ha carga automatica ou modificacao da baseline real.
 
 A fonte atual e o arquivo definido em `fortianalyzer.admin_baseline_file`,
 relativo ao projeto quando nao absoluto, com padrao `admin_baseline.json`.
@@ -53,10 +54,36 @@ dispositivo sao preservadas. Chaves JSON duplicadas sao rejeitadas.
 O digest mantem a ordem das listas e nao representa validacao de identidades,
 permissoes ou estado dos equipamentos. Contagens nao sao pessoas unicas.
 
+## Integracao Opt-In Preparada
+
+`services/admin_baseline_storage.py` seleciona SQL somente com os dois arquivos:
+
+- `instance/admin-baseline-storage.json`: `{"backend":"postgresql"}`.
+- `instance/admin-baseline-sql-only.json`: `{"version":1}`.
+
+Nao criar esses arquivos ainda. Sem ambos presentes, so a ausencia completa
+mantem o comportamento legado. Flags parciais, duplicadas, invalidas ou perfil
+fora de Rigel/producao sao recusados. O documento lido carrega revisao e origem
+isoladas por chamada, sem estado compartilhado ou cache global de aprovacoes.
+Cada documento permite uma tentativa de gravacao; falha exige nova leitura.
+
+`_load_admin_baseline` le a autoridade antes de testar a existencia do JSON.
+`_save_admin_baseline` exige um documento SQL revisionado quando selecionado.
+Mudanca de backend ou de caminho configurado entre leitura e gravacao bloqueia
+a escrita, sem salvar o documento no JSON como fallback. A origem usa o mesmo
+resolvedor da simulacao, sem resolver segredos do environment.
+
+As rotas existentes continuam adicionando/removendo contas somente do
+dispositivo solicitado. A definicao explicita mantem sua ordenacao/deduplicacao
+ja existente; a carga do repositorio nao normaliza as listas por conta propria.
+Sucesso e invalidacao de cache ocorrem depois de confirmar a gravacao. Conflitos
+retornam 409, dados invalidos 400 e indisponibilidade 503, sem nomes ou mensagens
+do driver. Login e verificacao de operador existentes permanecem exigidos.
+Nenhuma lista observada e usada como preenchimento automatico da baseline.
+
 ## Integracao Pendente
 
-Antes de ativar: integrar as tres acoes de aprovacao com revisao isolada,
-preservar autorizacao e escopo, adaptar leitores/capturas do Monitor de Admins
+Antes de ativar: adaptar os demais leitores/capturas do Monitor de Admins
 e bloquear publicadores antigos que possam recuar a projecao de aprovacoes.
 Conferir o documento primario e a projecao normalizada na mesma transacao,
 sem recalcular observacoes antigas como se fossem coletas novas.
@@ -72,4 +99,7 @@ da planilha de contatos com o projeto SLA permanece fora desta mudanca.
 revisoes concorrentes, rollback, dados invalidos, privacidade e schema.
 `admin_baseline_source_audit_test.py` usa arquivos temporarios e confirma
 contagens, configuracao, erros sanitizados e ausencia de acesso SQL/cofre.
+`admin_baseline_storage_test.py` exercita rotas reais isoladas da aplicacao com
+SQL sintetico: concorrencia, falha de commit, dados invalidos, autorizacao de
+operador, flags/caminho alterados e ausencia de fallback para JSON.
 Nao comprovam aplicacao real da 041 nem CRUD SQL pelo navegador.

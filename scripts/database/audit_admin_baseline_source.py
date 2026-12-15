@@ -11,6 +11,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from services.admin_baseline_repository import AdminBaselineError, validate_baseline
+from services import admin_baseline_storage
 
 
 def _unique(pairs):
@@ -32,17 +33,7 @@ def _load(raw):
 
 
 def configured_source():
-    environment = _load((ROOT / 'environment.json').read_bytes())
-    if not isinstance(environment, dict):
-        raise AdminBaselineError('dados_invalidos')
-    settings = environment.get('fortianalyzer', {})
-    if not isinstance(settings, dict):
-        raise AdminBaselineError('dados_invalidos')
-    configured = settings.get('admin_baseline_file', 'admin_baseline.json')
-    if not isinstance(configured, str) or not configured.strip():
-        raise AdminBaselineError('dados_invalidos')
-    path = Path(configured)
-    return path if path.is_absolute() else ROOT / path
+    return admin_baseline_storage.configured_source(ROOT)
 
 
 def simulate(raw, *, allow_empty=False):
