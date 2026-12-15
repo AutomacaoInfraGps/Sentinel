@@ -25,6 +25,10 @@ class Model:
         self.identity = ('sentinel', 'sentinel_collector', 5433)
         self.fail_commit = False
         self.corrupt_return = False
+        self.projection = {'source': True, 'devices': {}, 'approved': {}, 'hash': None,
+                           'marker': 'original', 'observations': ['UNCHANGED_PRIVATE']}
+        self.fail_projection = False
+        self.corrupt_projection = False
 
     @contextmanager
     def connection(self, *, read_only):
@@ -34,12 +38,14 @@ class Model:
         if self.fail_commit:
             raise RuntimeError('PRIVATE_DRIVER_DETAIL')
         self.row = cursor.row
+        self.projection = cursor.projection
 
 
 class Cursor:
     def __init__(self, model, read_only):
         self.model, self.read_only = model, read_only
         self.row, self.result = deepcopy(model.row), None
+        self.projection = deepcopy(model.projection)
 
     def cursor(self):
         return self
@@ -54,11 +60,15 @@ class Cursor:
         self.model.sql.append(sql)
         if sql.startswith('SET '):
             return
+        if sql == 'SELECT pg_try_advisory_xact_lock(%s,%s)':
+            self.result = (True,)
+            return
         if sql.startswith('SELECT current_database()'):
             self.result = self.model.identity
             return
         if 'operacional.admin_baseline_runtime' not in sql:
-            raise AssertionError('Only the approval authority may be used')
+            self.project(sql, params)
+            return
         if sql == repository.READ_SQL:
             self.result = deepcopy(self.row)
             return
@@ -81,6 +91,45 @@ class Cursor:
 
     def fetchone(self):
         return self.result
+
+    def fetchall(self):
+        return self.result
+
+    def project(self, sql, params):
+        p = self.projection
+        if sql.startswith(('INSERT', 'UPDATE')) and (self.read_only or self.model.fail_projection):
+            raise RuntimeError('PRIVATE_PROJECTION_FAILURE')
+        if sql.startswith('SELECT id FROM operacional.fontes_monitor_admins'):
+            self.result = ('sentinel_admin_monitor',) if p['source'] else None
+        elif sql.startswith('SELECT baseline_sha256'):
+            self.result = (p['hash'],)
+        elif sql.startswith('SELECT chave_dispositivo,usuario'):
+            self.result = sorted(key for key, active in p['approved'].items() if active)
+            if self.model.corrupt_projection:
+                self.result.append(('EXTRA_PRIVATE', 'ACCOUNT'))
+        elif sql.startswith('SELECT chave_dispositivo FROM'):
+            self.result = sorted((key,) for key, row in p['devices'].items() if row['active'] and row['baseline'])
+        elif sql.startswith('UPDATE operacional.dispositivos_monitor_admins SET presente_na_baseline=false'):
+            for row in p['devices'].values():
+                if row['cache'] and row['active']:
+                    row['baseline'] = False
+        elif sql.startswith('UPDATE operacional.dispositivos_monitor_admins SET presente_na_fonte=false'):
+            for key, row in p['devices'].items():
+                if not row['cache'] and key not in params[1]:
+                    row['active'] = False
+        elif sql.startswith('INSERT INTO operacional.dispositivos_monitor_admins'):
+            row = p['devices'].setdefault(params[1], {'cache': False, 'kind': params[3], 'binding': params[4]})
+            row.update(baseline=True, active=True)
+        elif sql.startswith('UPDATE operacional.baseline_admins_aprovada'):
+            p['approved'] = dict.fromkeys(p['approved'], False)
+        elif sql.startswith('INSERT INTO operacional.baseline_admins_aprovada'):
+            p['approved'][params[1:]] = True
+        elif sql.startswith('UPDATE operacional.fontes_monitor_admins'):
+            p['hash'] = params[0]
+        elif sql.startswith('UPDATE operacional.sincronizacoes_monitor_admins'):
+            p['marker'] = params[0]
+        else:
+            raise AssertionError('Unexpected projection query: ' + sql)
 
 
 class AdminBaselineRepositoryTest(unittest.TestCase):
@@ -138,12 +187,14 @@ class AdminBaselineRepositoryTest(unittest.TestCase):
 
     def test_failed_commit_does_not_report_success_or_change_approvals(self):
         self.repo.initialize(sample())
+        projection = deepcopy(self.db.projection)
         self.db.fail_commit = True
         with self.assertRaises(repository.AdminBaselineError) as error:
             self.repo.save({}, expected_revision=1)
         self.assertEqual(error.exception.code, 'indisponivel')
         self.assertNotIn('PRIVATE', str(error.exception))
         self.assertEqual(self.db.row, (1, 1, sample()))
+        self.assertEqual(self.db.projection, projection)
 
     def test_source_change_and_corrupted_return_abort_initialization(self):
         for callback in (lambda: False, lambda: (_ for _ in ()).throw(RuntimeError('PRIVATE'))):
@@ -203,8 +254,59 @@ class AdminBaselineRepositoryTest(unittest.TestCase):
             self.repo.initialize(sample())
             self.repo.read()
         statements = [sql for sql in self.db.sql if not sql.startswith('SET ')
-                      and not sql.startswith('SELECT current_database()')]
-        self.assertTrue(all('operacional.admin_baseline_runtime' in sql for sql in statements))
+                      and not sql.startswith('SELECT current_database()')
+                      and sql != 'SELECT pg_try_advisory_xact_lock(%s,%s)']
+        self.assertFalse(any('contas_admins_observadas' in sql or 'divergencias_monitor_admins' in sql
+                             for sql in statements))
+        self.assertEqual(self.db.projection['observations'], ['UNCHANGED_PRIVATE'])
+
+    def test_projection_failure_or_verification_mismatch_rolls_back_authority_too(self):
+        self.repo.initialize(sample())
+        original = deepcopy((self.db.row, self.db.projection))
+        for flag in ('fail_projection', 'corrupt_projection'):
+            setattr(self.db, flag, True)
+            with self.assertRaises(repository.AdminBaselineError):
+                self.repo.save({'NEW_DEVICE': ['account']}, expected_revision=1)
+            self.assertEqual((self.db.row, self.db.projection), original)
+            setattr(self.db, flag, False)
+
+    def test_empty_lists_and_removed_devices_keep_history_without_observed_inference(self):
+        self.repo.initialize(sample())
+        before = deepcopy(self.db.projection)
+        saved = self.repo.save({'NEW_DEVICE': []}, expected_revision=1)
+        self.assertEqual(self.repo.read().payload, {'NEW_DEVICE': []})
+        self.assertEqual(saved.revision, 2)
+        self.assertTrue(self.db.projection['devices']['NEW_DEVICE']['baseline'])
+        self.assertFalse(self.db.projection['devices']['DEVICE_PRIVATE']['active'])
+        self.assertFalse(any(self.db.projection['approved'].values()))
+        self.assertNotEqual(self.db.projection['marker'], before['marker'])
+        self.assertEqual(self.db.projection['observations'], before['observations'])
+        self.repo.save({}, expected_revision=2)
+        self.assertEqual(self.repo.read().payload, {})
+
+    def test_existing_device_metadata_and_collection_times_are_not_replaced_by_approval(self):
+        metadata = {'cache': True, 'kind': 'fortigate', 'binding': 'unico', 'regional': 'REG_PRIVATE',
+                    'baseline': False, 'active': True, 'last_valid': 'original', 'offline': True}
+        self.db.projection['devices']['DEVICE_PRIVATE'] = deepcopy(metadata)
+        self.repo.initialize(sample())
+        expected = dict(metadata, baseline=True)
+        self.assertEqual(self.db.projection['devices']['DEVICE_PRIVATE'], expected)
+        self.repo.save({}, expected_revision=1)
+        self.assertEqual(self.db.projection['devices']['DEVICE_PRIVATE'], metadata)
+        marker_updates = [sql for sql in self.db.sql if sql.startswith('UPDATE operacional.sincronizacoes_monitor_admins')]
+        self.assertTrue(marker_updates)
+        self.assertTrue(all('lido_em' not in sql and 'sincronizado_em' not in sql for sql in marker_updates))
+
+    def test_missing_normalized_source_prevents_initialization_and_projection_divergence_blocks_read(self):
+        self.db.projection['source'] = False
+        with self.assertRaises(repository.AdminBaselineError):
+            self.repo.initialize(sample())
+        self.assertIsNone(self.db.row)
+        self.db.projection['source'] = True
+        self.repo.initialize(sample())
+        self.db.projection['hash'] = 'invalid'
+        with self.assertRaises(repository.AdminBaselineError):
+            self.repo.read()
 
     def test_schema_is_private_and_does_not_modify_legacy_baseline_or_observations(self):
         sql = (Path(__file__).resolve().parents[2] /

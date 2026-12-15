@@ -79,7 +79,8 @@ def _flag(device, name):
     return value
 
 
-def build_admin_catalog(raw_cache, raw_baseline, raw_firewalls, raw_regionals, source_timezone):
+def build_admin_catalog(raw_cache, raw_baseline, raw_firewalls, raw_regionals, source_timezone,
+                        *, allow_empty_baseline=False):
     try:
         zone = ZoneInfo(source_timezone)
     except (ValueError, ZoneInfoNotFoundError):
@@ -92,7 +93,8 @@ def build_admin_catalog(raw_cache, raw_baseline, raw_firewalls, raw_regionals, s
             any(not isinstance(entry, dict) or _text(code, 120, required=True) != code or code != code.upper()
                 for code, entry in regions.items())):
         raise ImportErrorSafe('Catalogo regional invalido ou vazio.')
-    if not isinstance(devices, dict) or not devices or not isinstance(baseline, dict) or not baseline:
+    if (not isinstance(devices, dict) or not devices or not isinstance(baseline, dict)
+            or (not baseline and not allow_empty_baseline)):
         raise ImportErrorSafe('Cache ou baseline ausente, invalido ou vazio. Carga bloqueada.')
     if not isinstance(groups, dict) or not groups:
         raise ImportErrorSafe('Cache de firewalls ausente ou invalido.')
@@ -185,6 +187,12 @@ def write_admin_catalog(connection, catalog, *, progress=None):
         cursor.execute('SELECT pg_try_advisory_xact_lock(%s,%s)', BOOTSTRAP_LOCK)
         if cursor.fetchone() != (True,):
             raise ImportErrorSafe('Outra carga de admins em andamento. Nao repetir agora.')
+        from services.admin_baseline_write_guard import require_legacy_baseline_writer
+        from services.admin_baseline_repository import AdminBaselineError
+        try:
+            require_legacy_baseline_writer(cursor)
+        except AdminBaselineError:
+            raise ImportErrorSafe('Publicacao legada da baseline bloqueada.') from None
         cursor.execute('LOCK TABLE operacional.regionais IN ACCESS SHARE MODE')
         for table in TABLES:
             cursor.execute('LOCK TABLE operacional.' + table + ' IN ROW EXCLUSIVE MODE')

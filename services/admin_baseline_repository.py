@@ -82,6 +82,9 @@ class AdminBaselineRepository:
                     cursor.execute("SET LOCAL lock_timeout='2s'")
                     cursor.execute("SET LOCAL statement_timeout='5s'")
                     (self._identity_validator or _identity)(cursor)
+                    if write:
+                        from services.admin_baseline_write_guard import lock_baseline_writes
+                        lock_baseline_writes(cursor)
                     yield cursor
         except AdminBaselineError:
             raise
@@ -93,6 +96,8 @@ class AdminBaselineRepository:
         with self._cursor() as cursor:
             cursor.execute(READ_SQL)
             snapshot = _decode(cursor.fetchone())
+            from services.admin_baseline_projection import verify_projection
+            verify_projection(cursor, snapshot.payload)
         return snapshot
 
     def initialize(self, payload, *, verify_source=None):
@@ -106,6 +111,8 @@ class AdminBaselineRepository:
             snapshot = _decode(cursor.fetchone())
             if snapshot.revision != 1 or snapshot.payload != payload:
                 raise AdminBaselineError('conflito')
+            from services.admin_baseline_projection import write_projection
+            write_projection(cursor, snapshot)
             if verify_source is not None and verify_source() is False:
                 raise AdminBaselineError('conflito')
         return snapshot
@@ -127,4 +134,6 @@ class AdminBaselineRepository:
             snapshot = _decode(row)
             if snapshot.revision != expected_revision + 1 or snapshot.payload != payload:
                 raise AdminBaselineError('conflito')
+            from services.admin_baseline_projection import write_projection
+            write_projection(cursor, snapshot)
         return snapshot

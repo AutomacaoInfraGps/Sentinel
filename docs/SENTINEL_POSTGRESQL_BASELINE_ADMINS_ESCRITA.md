@@ -125,7 +125,45 @@ Depois da integracao: planejar carga conferida, ensaio isolado e ativacao
 controlada. Nao ativar apenas porque a tabela foi criada. O compartilhamento
 da planilha de contatos com o projeto SLA permanece fora desta mudanca.
 
-## Testes
+## Carga E Ensaio Preparados
+
+`scripts/database/migrate_admin_baseline.py` mantem a simulacao anterior como
+padrao: mesmo digest e contagens, sem conexao SQL nem modificacao de origem.
+SQL exige Rigel/producao. O comando nao aplica DDL nem altera flags.
+
+- `--check-database`: leitura SQL sem abrir o JSON; autoridade ausente nao e
+  confundida com documento vazio. Autoridade presente exige projecao equivalente.
+- `--check-database --verify-source`: compara integralmente com a origem
+  configurada ou uma copia explicita em `--source`.
+- `--rehearse-db BANCO --source COPIA --expected-digest DIGEST`: aceita somente
+  banco isolado com nome validado. Cada conexao exige autocommit desativado,
+  confere banco/usuario/porta e termina com rollback e close, nunca commit.
+  Exige autoridade inicialmente vazia e compara a projecao normalizada completa
+  antes/depois, privadamente em memoria. Nenhum hash de contas e exportado.
+- `--apply --expected-digest DIGEST --writers-stopped --runtime-account-confirmed`:
+  reservado para corte planejado, com web confirmadamente parada e caminho
+  canonico. Inicializacao unica; confere novamente bytes da origem e backend
+  antes do commit. Falha nao autoriza repeticao automatica.
+
+O `--allow-empty` e explicito; arquivo ausente ou invalido nunca equivale a
+baseline vazia. Horarios de sincronizacao nao sao avancados por uma aprovacao.
+O acesso SQL usa o segredo PostgreSQL existente; saidas SQL nao afirmam que
+nenhum cofre foi acessado, mas nao acessam credenciais de equipamentos.
+
+`rehearse_admin_baseline.ps1 -ExpectedDigest DIGEST` faz a preparacao isolada:
+copia a fonte configurada para pasta restrita, confere o digest, gera dump,
+restaura com proprietarios/permissoes preservados em banco novo sem PUBLIC,
+aplica 041 SOMENTE nesse banco e executa o ensaio revertido. Mantem o banco e
+backup para conferencia. Nao para web/escritores nem altera producao/roles
+globais. Exige a mesma conta Windows da tarefa web e fonte normalizada ja
+existente. Se 041 ja existir em producao, interrompe sem repetir DDL.
+`-SomentePlano` nao exige Rigel, senha ou acesso ao PostgreSQL.
+
+Nao executar `--apply` nem ativar flags nesta etapa. Depois de publicar todos
+os arquivos pendentes e atualizar Rigel, executar somente o ensaio isolado com
+o digest da simulacao revisada. Falha exige conferencia da etapa sanitizada.
+
+## Cobertura Local
 
 `admin_baseline_repository_test.py` usa SQL sintetico para validar isolamento,
 revisoes concorrentes, rollback, dados invalidos, privacidade e schema.
@@ -138,3 +176,8 @@ Nao comprovam aplicacao real da 041 nem CRUD SQL pelo navegador.
 `admin_baseline_publishers_test.py` confere capturas revisionadas sem JSON,
 mudancas durante captura, recibos obsoletos e bloqueio dos dois publicadores
 antes de qualquer escrita. Tudo usa arquivos temporarios e SQL sintetico.
+`admin_baseline_migration_test.py` cobre contexto/digest, inicializacao unica,
+rollback de autoridade/projecao, falha de commit, origem alterada e isolamento.
+`admin_baseline_rehearsal_script_test.py` confere parser PowerShell, plano sem
+efeitos e contratos de ACL/destino isolado. Nao substituem o ensaio PostgreSQL
+real, ainda nao executado por estes testes.
