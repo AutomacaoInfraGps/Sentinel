@@ -221,11 +221,11 @@ def _verify_rows(cursor, catalog):
         ('divergencias_monitor_admins', 'chave_dispositivo,usuario,categoria', catalog.differences)):
         cursor.execute('SELECT ' + columns + ' FROM operacional.' + table +
                        ' WHERE fonte_id=%s AND presente_na_fonte ORDER BY ' + columns, (SOURCE_ID,))
-        if tuple(cursor.fetchall()) != expected:
+        if tuple(sorted(cursor.fetchall())) != expected:
             raise SnapshotError('Conferencia de admins divergente. Transacao cancelada.')
     cursor.execute('SELECT chave_dispositivo,usuario,evidencia FROM operacional.contas_admins_observadas '
                    'WHERE fonte_id=%s AND presente_na_fonte ORDER BY chave_dispositivo,usuario', (SOURCE_ID,))
-    actual = tuple(cursor.fetchall())
+    actual = tuple(sorted(cursor.fetchall()))
     if not set(catalog.observed).issubset(set(actual)):
         raise SnapshotError('Contas observadas divergentes. Transacao cancelada.')
     complete = {row[0] for row in catalog.devices if row[5] and row[7] is True and row[-1] is not None}

@@ -172,6 +172,12 @@ class AdminShadowTests(unittest.TestCase):
         self.assertNotIn((module.SOURCE_ID, 'FGT_TEST', 'ACCOUNT_PRIVATE'), approved_calls)
         conn.commit.assert_not_called()
 
+    def test_projection_verification_does_not_depend_on_database_collation(self):
+        conn, cursor = connection(self.snap)
+        responses = list(cursor.fetchall.side_effect)
+        cursor.fetchall.side_effect = [list(reversed(rows)) for rows in responses]
+        self.assertEqual(module.write_admin_snapshot(conn, self.snap, validate_source=lambda _: None), 'sincronizado')
+
     def test_only_valid_timestamped_devices_can_mark_observed_accounts_absent(self):
         values = sources()
         for state in ({'consulta_valida': False, 'consulta_indisponivel': True},
