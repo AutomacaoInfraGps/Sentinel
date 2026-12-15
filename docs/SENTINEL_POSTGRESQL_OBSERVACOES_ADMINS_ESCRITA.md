@@ -104,3 +104,37 @@ somente agregada; a baseline e o cofre nao sao abertos. `--allow-empty` exige
 
 Nao aplicar 044 na producao ainda: faltam integrar consumidores/publicadores,
 ensaiar e ativar com backup. Publicar este codigo nao troca a fonte atual.
+
+## Simulacao Completa Confirmada E Fronteira De Armazenamento
+
+O operador executou `--simulate` no Rigel apos publicar `28dac6c9` e confirmou
+o digest `c446e5839e6f3ad6252e945e31d1aa7df09209ce0cb3a1a7974c17530164791b`,
+com 52 dispositivos, 220 contas e 3 eventos. Nao houve acesso SQL, carga,
+normalizacao de contas ou alteracao da fonte. O digest e dessa captura;
+uma coleta posterior pode alterar o documento e exige nova conferencia.
+
+`services/admin_observation_storage.py` prepara a fronteira opt-in. As duas
+flags futuras, ainda NAO criadas nesta etapa, sao:
+
+- `instance/admin-observation-storage.json`: `{"backend":"postgresql"}`.
+- `instance/admin-observation-sql-only.json`: `{"version":1}`.
+
+Flags parciais, invalidas ou fora do Rigel de producao falham explicitamente,
+sem recorrer ao JSON. Sem flags, a fronteira permanece legada e nao acessa SQL.
+O caminho SQL permitido e somente o cache canonico do Monitor de Admins.
+
+`begin(path)` deve ser chamado ANTES da coleta e devolve a revisao e o estado
+anterior da mesma leitura SQL. A reconciliacao deve usar `previous` desse token,
+incluindo as remocoes pendentes. Ler outro snapshot antes ou depois pode quebrar
+a sequencia de confirmacao de remocoes. Nao basta obter a revisao depois da coleta.
+
+`publish(path, payload, token)` consome o token uma unica vez e publica com CAS.
+Coleta concorrente, mudanca de backend/caminho ou commit incerto nao provoca
+retry nem escrita JSON. A leitura SQL retorna tambem o horario de persistencia,
+que nao substitui `atualizado_em` nem `ultima_coleta_valida` declarados na fonte.
+O ramo legado usa substituicao atomica do JSON, sem mudar as regras de coleta.
+
+Esta camada ainda nao esta ligada ao web, mapa/notificacoes ou worker do
+espelho. Nao criar flags, parar a web, rodar nova simulacao no Rigel ou aplicar
+DDL por causa desta publicacao. A proxima implementacao e integrar os consumidores
+e bloquear o publicador antigo antes de permitir ativacao.
