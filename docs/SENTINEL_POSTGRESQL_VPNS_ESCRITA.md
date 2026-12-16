@@ -8,8 +8,9 @@ tambem contem outros dominios. As tabelas de VPNs e seus leitores opcionais
 existentes sao espelhos; a existencia deles nao confirma persistencia primaria.
 Nao retirar o arquivo compartilhado inteiro nem repetir as cargas antigas.
 
-Esta etapa prepara apenas a conferencia da fonte. Nao cria esquema, flags,
-agendamentos ou credenciais, e nao altera publicacao, filtros ou telas.
+O auditor confere a fonte sem banco. O repositorio e o ensaio abaixo preparam
+a autoridade SQL ainda inativa. Nao selecionam backend, criam credenciais ou
+alteram a publicacao, filtros ou telas.
 
 ## Conferencia do grupo nativo
 
@@ -59,7 +60,59 @@ de arquivo redirecionado. Nenhuma falha e tratada como conjunto vazio valido.
 Esse comando nao importa o aplicativo, abre cofre, acessa banco, executa
 coletor, contata equipamento, grava arquivo ou seleciona backend.
 
-## Proxima preparacao
+## Repositorio inativo e ensaio isolado
+
+A simulacao real no Rigel confirmou 173 registros validos, nenhum campo
+desconhecido ou identidade repetida e um registro sem rotulo regional. O digest
+daquela captura foi `b8f56fd1e80a7d0481ca1ef1903dc54f3b50cb4736c18a23c506c1a22b6f9e3c`.
+Ele identifica aquela versao, nao uma coleta futura do arquivo vivo.
+
+`vpn_observation_repository.py` guarda o grupo completo em uma linha versionada.
+A inicializacao exige destino vazio e reconferencia da origem antes do commit.
+Alteracoes usam revisao esperada, bloqueio de linha e transacao; revisao antiga,
+coleta regressiva ou status/interface contraditorios na mesma coleta falham.
+Remover tunel exige coleta mais nova no mesmo contexto declarado. Esvaziar um
+contexto exige comprovacao adicional e esta bloqueado nesta etapa. Nenhuma
+dessas verificacoes comprova a saude real dos tuneis ou vinculos regionais.
+
+O esquema 048 concede ao coletor somente SELECT, INSERT e UPDATE dos campos
+necessarios. O ensaio aplica esse esquema apenas ao novo banco isolado.
+O codigo ainda nao e usado pelos publicadores ou leitores operacionais.
+
+Execute no Rigel, na mesma conta Windows da tarefa web:
+
+```powershell
+& {
+    $ErrorActionPreference = 'Stop'
+    if ($env:COMPUTERNAME -ne 'RIGEL') { throw 'Execute no Rigel.' }
+    Set-Location 'C:\Automacao'
+    git pull --ff-only origin main
+    if ($LASTEXITCODE -ne 0) { throw 'Atualizacao falhou.' }
+    & '.\scripts\database\rehearse_vpn_observation.ps1'
+}
+```
+
+O script valida instancia, conta da tarefa e pastas; cria backup restrito,
+congela somente `groups.vpns`, mostra contagens e pede ENSAIAR para o digest
+atual. Mudancas em outros grupos nao entram na copia. Usa a senha administrativa
+existente para backup/restauracao e a credencial SQL do cofre para o ensaio.
+Nao pede credenciais de equipamentos.
+
+Restaura o backup preservando donos e permissoes em
+`sentinel_vpn_observation_rehearsal_<data_hora>`, com acesso PUBLIC revogado.
+A carga desse grupo e sempre revertida, mesmo em falha; conexao com autocommit
+e recusada. Depois exige autoridade vazia e compara o cadastro e as tabelas
+anteriores de VPNs. O resultado aprovado e `ensaio_sql_revertido`,
+`rollback_confirmado=true` e `commit_executado=false`.
+
+O banco isolado, dump e copia restrita permanecem em
+`E:\Sentinel\PostgreSQL\backups\vpn-observation-rehearsal-<data_hora>` para
+conferencia. Web e escritores continuam funcionando. O script nao escreve no
+arquivo compartilhado, nao executa coletor e nao consulta equipamentos.
+Nao existe modo de carga produtiva neste migrador. O espelho normalizado apenas
+e conferido como preservado; esta etapa nao testa gravacao atomica nele.
+
+## Integracao seguinte
 
 O resultado real vai definir a carga do grupo atual, mantendo os outros grupos
 intactos e preservando diferencas entre VPNs observadas, vinculos regionais e
