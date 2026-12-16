@@ -38,7 +38,15 @@ def build(records=None, regions=None):
 def connection(counts, lists=()):
     conn = MagicMock()
     cursor = conn.cursor.return_value.__enter__.return_value
-    cursor.fetchone.side_effect = counts
+    values = iter(counts)
+    def fetchone():
+        sql = cursor.execute.call_args.args[0]
+        if "current_setting('transaction_isolation')" in sql:
+            return ('read committed',)
+        if "to_regclass('operacional.switch_observation_runtime')" in sql:
+            return (False,)
+        return next(values)
+    cursor.fetchone.side_effect = fetchone
     cursor.fetchall.side_effect = lists
     return conn, cursor
 

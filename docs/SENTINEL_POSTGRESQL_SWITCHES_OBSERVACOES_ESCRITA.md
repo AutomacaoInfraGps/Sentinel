@@ -71,10 +71,10 @@ sao preservadas quando nao vierem do Zabbix. Colisao de nome com identidade
 diferente interrompe a transacao. Linha bloqueada/CAS impede sobrescrever uma
 revisao mais nova; falha de commit nao confirma publicacao.
 
-Ainda nao integrado ao gerenciador ou as telas, nao seleciona backend e nao
-substitui o espelho normalizado. Antes do corte faltam a integracao dos escritores,
-projecao normalizada atomica, bloqueio de publicadores antigos e leituras SQL.
-Nao aplicar 046 manualmente em producao nem usar o repositorio como atalho de carga.
+O backend e opt-in e permanece desativado ate o corte proprio. Antes do corte
+faltam a auditoria primaria/telemetria, a revisao dos caminhos de cadastro/exclusao
+local e o roteiro de ativacao retomavel. Nao aplicar 046 manualmente em producao
+nem usar o repositorio como atalho de carga.
 
 ## Ensaio Isolado Com Restauracao E Rollback
 
@@ -101,3 +101,74 @@ leitura, sem precisar do JSON. `--rehearse-db` e o unico modo de escrita e sempr
 reverte. `--apply` nao esta disponivel nesta preparacao. Nenhuma flag, web,
 credencial, coleta ou job e alterado. Falha exige conferir a etapa/retorno sem
 repetir automaticamente; nao enviar arquivos brutos ou segredos.
+
+## Ensaio Inicial Confirmado
+
+O operador confirmou 173 registros no ensaio de 16/12/2026, com rollback e
+espelho legado preservado. Digest da copia:
+`45a3d23d83606d67f2b9043771f15dad68a0bbbdc750f267d28cc5626a3cf1d6`.
+Banco isolado: `sentinel_switch_observation_rehearsal_20261216_080704_609`.
+Pasta restrita: `E:\Sentinel\PostgreSQL\backups\switch-observation-rehearsal-20261216_080704_609`.
+A autoridade permaneceu vazia ao final. Producao nao foi ativada.
+
+## Integracao Opt-in Do Coletor E Das Leituras
+
+As duas flags futuras sao `instance/switch-observation-storage.json` com
+`{"backend":"postgresql"}` e `instance/switch-observation-sql-only.json` com
+`{"version":1}`. Ausentes: legado preservado. Parciais/invalidas: falha explicita.
+Nao criar essas flags durante a preparacao nem durante o ensaio isolado.
+
+A recarga completa do gerenciador captura revisao/estado antes de consultar o
+Zabbix e publica com CAS. API vazia/indisponivel nao substitui o inventario SQL
+nem solicita fallback XLSX. A verificacao individual captura estado antes da
+consulta e publica apenas a identidade alterada. Mudancas concorrentes de outros
+switches podem coexistir; mudanca na mesma identidade desde a captura interrompe
+a publicacao. Nao reutiliza um token nem confirma uma gravacao sem token.
+O modo SQL nao escreve o cache nativo nem enfileira o publicador antigo.
+
+Edicoes manuais de modelo/local/CORE e deteccao de modelo continuam na fronteira
+SQL de metadados; nao republicam status antigo apenas para atualizar o modelo.
+Entradas `local_only` preservam explicitamente a origem na serializacao nativa.
+
+O relatorio e a projecao normalizada usam a mesma conexao/transacao. A estrutura
+regional SQL e lida ali para aplicar as regras exatas de vinculo ja existentes;
+nao abre o JSON regional ou resolve credenciais. Preserva o fuso explicito ja
+usado na normalizacao, sem converter os horarios textuais do relatorio completo.
+Atualizacao individual grava apenas os switches alterados na projecao; carga
+completa conserva os locais e atualiza presenca. Antes de confirmar, compara
+integralmente a projecao com o relatorio, incluindo observacao/manutencao/alertas.
+Uma observacao SQL mais nova preservada pelo upsert antigo nao pode resultar em
+commit de relatorio discordante: a conferencia interrompe e reverte ambos.
+
+Publicadores antigos e bootstrap compartilham a trava transacional da autoridade.
+Depois de existir a linha primaria, ambos recusam publicar, mesmo sem flags locais.
+Antes de 046 existir continuam operando. Isso e uma cerca cooperativa de codigo:
+escritores externos devem estar pausados e processos precisam executar a versao
+publicada antes do corte. Nao foram criadas roles/permissoes adicionais.
+
+A origem da pagina e do mapa passa a ser SQL no modo selecionado. A pagina nao
+usa inventario em memoria, XLSX ou estado operacional como substituto de SQL vazio
+ou indisponivel. Projecoes de mapa/notificacoes/estado operacional usam identidade
+exata, conferencia de vinculo no SQL e escopo ja aplicado pelo backend. Nao
+expandem a lista filtrada. Alias/binding nao confirmado interrompe a projecao.
+Manutencao/inatividade atual de exibicao continua sobreposta; metadados manuais
+sao aplicados depois da observacao. A consulta de projecao e reutilizada somente
+dentro da mesma requisicao e invalidada por publicacao nessa requisicao; nao ha
+uma consulta por regional. O leitor opcional antigo fica desabilitado nesse modo.
+
+Testes locais cobrem o gerenciador real com API sintetica, concorrencia por
+identidade, erro/ausencia de fonte, rollback da projecao, normalizacao exata,
+leitura primaria, isolamento por escopo e preservacao do legado sem flags.
+Para conferir a nova projecao em SQL real, o banco isolado anterior pode ser
+reutilizado com a mesma copia, sem fazer novo dump/restauracao:
+
+```powershell
+& 'C:\Automacao\.venv31410\Scripts\python.exe' -B -X utf8 `
+    'C:\Automacao\scripts\database\migrate_switch_observation.py' `
+    --source 'E:\Sentinel\PostgreSQL\backups\switch-observation-rehearsal-20261216_080704_609\observacoes-switches.json' `
+    --rehearse-db 'sentinel_switch_observation_rehearsal_20261216_080704_609' `
+    --expected-digest '45a3d23d83606d67f2b9043771f15dad68a0bbbdc750f267d28cc5626a3cf1d6'
+```
+
+Exigir rollback confirmado, autoridade vazia e espelho anterior preservado.
+Nao aplicar 046 em producao, reiniciar web ou criar flags por causa deste ensaio.

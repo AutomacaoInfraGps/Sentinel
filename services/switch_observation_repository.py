@@ -3,7 +3,7 @@
 from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 import json
 import os
 
@@ -90,9 +90,10 @@ def _default_connection(*, read_only=False):
 
 
 class SwitchObservationRepository:
-    def __init__(self, *, connection_factory=None, identity_validator=None):
+    def __init__(self, *, connection_factory=None, identity_validator=None, projection_writer=None):
         self._connection_factory = connection_factory or _default_connection
         self._identity_validator = identity_validator
+        self._projection_writer = projection_writer or _project_normalized
 
     @contextmanager
     def _cursor(self, *, write=False):
@@ -105,6 +106,9 @@ class SwitchObservationRepository:
                     cursor.execute("SET LOCAL lock_timeout='2s'")
                     cursor.execute("SET LOCAL statement_timeout='5s'")
                     (self._identity_validator or _identity)(cursor)
+                    if write:
+                        from services.switch_observation_write_guard import lock_switch_writes
+                        lock_switch_writes(cursor)
                     yield cursor
         except SwitchObservationError:
             raise
@@ -128,6 +132,23 @@ class SwitchObservationRepository:
             snapshot = _decode(row[:3])
             return ObservationSnapshot(snapshot.revision, snapshot.payload, row[3])
 
+    def read_projection(self):
+        from scripts.database.import_switch_catalog import SOURCE
+        with self._cursor() as cursor:
+            cursor.execute(READ_SQL)
+            snapshot = _decode(cursor.fetchone())
+            cursor.execute('SELECT tipo_origem,id_origem,codigo_regional FROM operacional.switches '
+                           'WHERE fonte=%s AND presente_no_snapshot', (SOURCE,))
+            bindings = {}
+            for kind, identifier, code in cursor.fetchall():
+                key = (kind, identifier)
+                if key in bindings:
+                    raise SwitchObservationError('conflito')
+                bindings[key] = code
+            if set(bindings) != {source_identity(name, item) for name, item in snapshot.payload.items()}:
+                raise SwitchObservationError('conflito')
+        return snapshot, bindings
+
     def initialize(self, payload, *, verify_source=None):
         if verify_source is not None and not callable(verify_source):
             raise SwitchObservationError('dados_invalidos')
@@ -139,6 +160,7 @@ class SwitchObservationRepository:
             snapshot = _decode(cursor.fetchone())
             if snapshot.revision != 1 or snapshot.payload != payload:
                 raise SwitchObservationError('conflito')
+            self._projection_writer(cursor, payload)
             if verify_source is not None and verify_source() is False:
                 raise SwitchObservationError('conflito')
         return snapshot
@@ -154,11 +176,54 @@ class SwitchObservationRepository:
             if current.revision != expected_revision:
                 raise SwitchObservationError('conflito')
             payload = merge_publication(current.payload, updates, full_inventory=full_inventory)
-            cursor.execute(UPDATE_SQL, (json.dumps(payload, ensure_ascii=True, allow_nan=False), expected_revision))
-            row = cursor.fetchone()
-            if row is None:
-                raise SwitchObservationError('conflito')
-            snapshot = _decode(row)
-            if snapshot.revision != expected_revision + 1 or snapshot.payload != payload:
-                raise SwitchObservationError('conflito')
+            snapshot = self._publish(cursor, payload, expected_revision,
+                                     updates=None if full_inventory else updates)
         return snapshot
+
+    def publish_partial(self, updates, *, expected_payload):
+        updates, expected_payload = validate_report(updates), validate_report(expected_payload)
+        identities = {source_identity(name, item) for name, item in updates.items()}
+        def selected(payload):
+            return {name: item for name, item in payload.items()
+                    if source_identity(name, item) in identities}
+        with self._cursor(write=True) as cursor:
+            cursor.execute(READ_SQL + ' FOR UPDATE')
+            current = _decode(cursor.fetchone())
+            if selected(current.payload) != selected(expected_payload):
+                raise SwitchObservationError('conflito')
+            payload = merge_publication(current.payload, updates, full_inventory=False)
+            snapshot = self._publish(cursor, payload, current.revision, updates=updates)
+        return snapshot
+
+    def _publish(self, cursor, payload, revision, *, updates=None):
+        _revision(revision)
+        if revision == MAX_REVISION:
+            raise SwitchObservationError('dados_invalidos')
+        cursor.execute(UPDATE_SQL, (json.dumps(payload, ensure_ascii=True, allow_nan=False), revision))
+        row = cursor.fetchone()
+        if row is None:
+            raise SwitchObservationError('conflito')
+        snapshot = _decode(row)
+        if snapshot.revision != revision + 1 or snapshot.payload != payload:
+            raise SwitchObservationError('conflito')
+        self._projection_writer(cursor, payload, updates=updates)
+        return snapshot
+
+
+def _project_normalized(cursor, payload, *, updates=None):
+    from services.regional_structure_repository import READ_SQL as REGIONAL_SQL, _decode as decode_structure
+    from services.operational_switch_postgres import prepare_switch_snapshot, write_switch_snapshot_in_transaction
+    cursor.execute(REGIONAL_SQL)
+    regions = decode_structure(cursor.fetchone()).payload
+    published = datetime.now(timezone.utc)
+    snapshot = prepare_switch_snapshot(payload, regions, published, True)
+    publication = (snapshot if updates is None else prepare_switch_snapshot(updates, regions, published, False))
+    if write_switch_snapshot_in_transaction(cursor, publication) != 'sincronizado':
+        raise SwitchObservationError('conflito')
+    from scripts.database.audit_switch_postgres import COLUMNS
+    from scripts.database.import_switch_catalog import SOURCE
+    fields = ','.join('host(ip)' if name == 'ip' else name for name in COLUMNS)
+    cursor.execute(f'SELECT {fields} FROM operacional.switches WHERE fonte=%s AND presente_no_snapshot', (SOURCE,))
+    actual = sorted((tuple(row) for row in cursor.fetchall()), key=lambda row: row[:2])
+    if actual != list(snapshot.rows):
+        raise SwitchObservationError('conflito')

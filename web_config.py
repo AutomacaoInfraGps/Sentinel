@@ -98,6 +98,7 @@ from data_store import load_data, is_data_fresh
 from gerenciar_regionais import GerenciadorRegionais
 from services.regional_structure_storage import RegionalStructureError
 from services.switch_metadata_repository import SwitchMetadataError
+from services.switch_observation_repository import SwitchObservationError
 from services.admin_baseline_repository import AdminBaselineError
 from services.admin_observation_repository import AdminObservationError
 from services.firewall_observation_repository import FirewallObservationError
@@ -253,6 +254,13 @@ def switch_metadata_unavailable(error):
     status = {'conflito': 409, 'dados_invalidos': 400}.get(error.code, 503)
     return jsonify({'success': False, 'code': error.code,
                     'message': 'Metadados de switches nao confirmados. Nenhuma leitura local substituiu o SQL.'}), status
+
+
+@app.errorhandler(SwitchObservationError)
+def switch_observation_unavailable(error):
+    status = {'conflito': 409, 'dados_invalidos': 400}.get(error.code, 503)
+    return jsonify({'success': False, 'code': error.code,
+                    'message': 'Estado SQL de switches nao confirmado. Nenhuma acao foi confirmada.'}), status
 
 
 @app.errorhandler(AdminBaselineError)
@@ -4145,6 +4153,10 @@ _MAPA_REGIONAL_ESTADOS = {
 
 
 def _mapa_ler_json_output(nome_arquivo):
+    if nome_arquivo == 'switches_status_cache.json':
+        from services import switch_observation_storage
+        if switch_observation_storage.enabled():
+            return switch_observation_storage.read(PROJECT_ROOT / 'output' / nome_arquivo).payload
     if nome_arquivo == 'dashboard_firewalls_cache.json':
         from services import firewall_observation_storage
         if firewall_observation_storage.enabled():
@@ -5443,6 +5455,7 @@ def api_mapa_dados():
     """Dados consolidados para o mapa de monitoramento."""
     from services.admin_observation_repository import AdminObservationError
     from services.firewall_observation_repository import FirewallObservationError
+    from services.switch_observation_repository import SwitchObservationError
     try:
         force_refresh = str(request.args.get("refresh") or "").strip().lower() in {"1", "true", "yes", "on"}
         cached, idade = _mapa_carregar_cache()
@@ -5475,7 +5488,7 @@ def api_mapa_dados():
         dados["cache_status"] = "fresh"
         dados["cache_idade_segundos"] = 0
         return jsonify(_mapa_filtrar_payload_leitura(dados))
-    except (AdminObservationError, FirewallObservationError):
+    except (AdminObservationError, FirewallObservationError, SwitchObservationError):
         raise
     except Exception as exc:
         current_app.logger.exception("Falha ao montar dados do mapa")
@@ -5579,6 +5592,11 @@ def api_operational_state():
     if not payload:
         return jsonify({"success": False, "message": "Estado operacional ainda nao inicializado."}), 404
     payload = filter_operational_payload(payload, _current_user_groups(), _available_regional_codes())
+    from services import switch_observation_storage
+    if switch_observation_storage.enabled():
+        group = payload.setdefault('groups', {}).setdefault('switches', {})
+        group['records'] = switch_reader.project_records(group.get('records') or [])
+        group['fonte'] = 'postgresql_exclusivo'
     from services import firewall_observation_storage
     if firewall_observation_storage.enabled():
         from services.firewall_reader import project_records
@@ -8619,6 +8637,9 @@ def _projetar_switches_para_exibicao(agrupados):
 @login_required
 def listar_switches():
     """Página de listagem de switches"""
+    from services import switch_observation_storage
+    from services.switch_observation_repository import SwitchObservationError
+    primary_switches = switch_observation_storage.enabled()
     try:
         def _status_offline(status):
             return (status or '').strip().lower() in {'offline', 'não encontrado', 'nao encontrado', 'erro'}
@@ -8647,12 +8668,12 @@ def listar_switches():
             for nome_switch, switch in switches_cache.items()
             if isinstance(switch, dict)
         ]
-        if not switches_fonte:
+        if not switches_fonte and not primary_switches:
             switches_fonte = [dict(switch) for switch in gerenciador_switches.switches]
-        if not switches_fonte:
+        if not switches_fonte and not primary_switches:
             switches_fonte = _fresh_operational_records("switches")
 
-        if not switches_fonte:
+        if not switches_fonte and not primary_switches:
             sucesso_api = gerenciador_switches._carregar_switches_api()
             if not sucesso_api:
                 gerenciador_switches._carregar_switches()
@@ -8762,7 +8783,7 @@ def listar_switches():
 
         return render_template('switches.html', regionais=regionais_dados)
 
-    except (RegionalStructureError, SwitchMetadataError):
+    except (RegionalStructureError, SwitchMetadataError, SwitchObservationError):
         raise
     except Exception as e:
         flash(f'Erro ao carregar switches: {str(e)}', 'error')

@@ -50,6 +50,11 @@ class Cursor:
         self.model.sql.append(sql)
         if sql.startswith('SET '):
             return
+        if "current_setting('transaction_isolation')" in sql:
+            self.result = ('read committed',)
+            return
+        if sql.startswith('SELECT pg_catalog.pg_advisory_xact_lock'):
+            return
         if sql.startswith('SELECT current_database()'):
             self.result = self.model.identity
             return
@@ -81,6 +86,7 @@ class Cursor:
 class SwitchObservationRepositoryTest(unittest.TestCase):
     def setUp(self):
         self.db = Model()
+        self.enterContext(patch.object(repository, '_project_normalized'))
         self.repo = repository.SwitchObservationRepository(connection_factory=self.db.connection)
 
     def test_whole_document_round_trip_preserves_text_list_order_null_and_naive_time(self):
@@ -138,6 +144,26 @@ class SwitchObservationRepositoryTest(unittest.TestCase):
             self.repo.publish(sample(), expected_revision=1, full_inventory=True)
         self.assertEqual(error.exception.code, 'conflito')
         self.assertIn('NEW', self.repo.read().payload)
+
+    def test_disjoint_partial_updates_merge_but_same_identity_changes_conflict(self):
+        initial = sample()
+        initial['SECOND'] = {'hostid': '54321', 'status': 'online'}
+        self.repo.initialize(initial)
+        self.repo.publish_partial({'SECOND': {'hostid': '54321', 'status': 'offline'}}, expected_payload=initial)
+        updated = deepcopy(initial['PRIVATE_HOST'])
+        updated['status'] = 'offline'
+        result = self.repo.publish_partial({'PRIVATE_HOST': updated}, expected_payload=initial)
+        self.assertEqual(result.revision, 3)
+        self.assertEqual(result.payload['SECOND']['status'], 'offline')
+        with self.assertRaises(repository.SwitchObservationError):
+            self.repo.publish_partial({'PRIVATE_HOST': initial['PRIVATE_HOST']}, expected_payload=initial)
+
+    def test_projection_failure_rolls_back_authority(self):
+        self.repo.initialize(sample())
+        with patch.object(self.repo, '_projection_writer', side_effect=RuntimeError('PRIVATE')):
+            with self.assertRaises(repository.SwitchObservationError):
+                self.repo.publish({'NEW': {'hostid': '999'}}, expected_revision=1, full_inventory=False)
+        self.assertEqual(self.db.row, (1, 1, sample()))
 
     def test_failed_commit_return_or_changed_source_does_not_confirm_or_commit(self):
         for callback in (lambda: False, lambda: (_ for _ in ()).throw(RuntimeError('PRIVATE_PATH'))):

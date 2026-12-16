@@ -93,6 +93,9 @@ def allowed_runtime():
 def enabled():
     if not allowed_runtime():
         return False
+    from services import switch_observation_storage
+    if switch_observation_storage.enabled():
+        return False
     try:
         value = json.loads(CONFIG_PATH.read_text(encoding='utf-8-sig'))
         return isinstance(value, dict) and value.get('enabled') is True
@@ -134,6 +137,9 @@ def prepare_snapshot(publication, rows, marker, now):
 def fetch_snapshot():
     if not allowed_runtime():
         raise SwitchReadError('contexto_nao_autorizado')
+    from services import switch_observation_storage
+    if switch_observation_storage.enabled():
+        raise SwitchReadError('falha_na_leitura')
     stage = 'leitura_publicacao'
     try:
         publication = load_switch_publication()
@@ -347,6 +353,9 @@ def project_records(records, *, cache_keys=None, audit_surface='switches', regio
     keys = list(cache_keys) if cache_keys is not None else [None] * len(records)
     if len(keys) != len(records):
         raise ValueError('Quantidade de chaves de switches divergente.')
+    from services import switch_observation_storage
+    if switch_observation_storage.enabled():
+        return _project_primary(records, keys, regional_scope=regional_scope)
     if not records:
         return []
     snapshot = _batch_snapshot()
@@ -383,6 +392,39 @@ def project_records(records, *, cache_keys=None, audit_surface='switches', regio
 
 def project(record, *, cache_key=None):
     return project_records([record], cache_keys=[cache_key])[0]
+
+
+def _project_primary(records, keys, *, regional_scope):
+    from copy import deepcopy
+    from services import switch_observation_storage as storage
+    from services.switch_observation_repository import SwitchObservationError, source_identity
+    from services.switch_metadata_storage import project as metadata
+    snapshot, bindings = storage.read_projection()
+    index = {source_identity(name, item): item for name, item in snapshot.payload.items()}
+    result = []
+    for original, cache_key in zip(records, keys):
+        name = cache_key or original.get('host') or original.get('nome')
+        try:
+            identity = source_identity(name, original)
+        except (ValueError, AttributeError):
+            raise SwitchObservationError('conflito') from None
+        item = index.get(identity)
+        if item is None:
+            raise SwitchObservationError('conflito')
+        binding_matches = (bindings.get(identity) == regional_scope if regional_scope is not None else
+                           original.get('regional') in {item.get('regional'), bindings.get(identity)})
+        if not binding_matches:
+            raise SwitchObservationError('conflito')
+        projected = deepcopy(original)
+        projected.update(deepcopy(item))
+        if regional_scope is not None:
+            projected['regional'] = original.get('regional', regional_scope)
+        if original.get('em_manutencao') is True or original.get('ativo') is False:
+            for field in ('status', 'ativo', *MAINTENANCE_FIELDS):
+                if field in original:
+                    projected[field] = deepcopy(original[field])
+        result.append(projected)
+    return metadata(result)
 
 
 def start_reader(logger=None):

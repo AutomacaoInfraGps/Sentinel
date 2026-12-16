@@ -22,6 +22,7 @@ class SwitchObservationMigrationTest(unittest.TestCase):
         self.source = Path(temporary.name) / 'synthetic.json'
         self.source.write_bytes(encode(sample()))
         self.db = Model()
+        self.enterContext(patch.object(migration.repository, '_project_normalized'))
         self.db.identity = (DB, 'sentinel_collector', 5433)
         self.connections = []
         self.enterContext(patch.object(migration, 'allowed_runtime', return_value=True))
