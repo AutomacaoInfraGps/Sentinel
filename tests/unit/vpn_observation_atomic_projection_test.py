@@ -134,6 +134,26 @@ class VPNObservationAtomicProjectionTest(unittest.TestCase):
         self.assertEqual(pending[9], 'online')
         self.assertEqual(len(self.db.rows), 2)
 
+    def test_read_validates_raw_group_normalized_rows_and_marker_in_one_readonly_snapshot(self):
+        self.initialize()
+        self.assertEqual(self.repo.read_validated().payload, self.db.payload)
+        baseline = self.db.state()
+        for mutation in ('marker', 'status', 'capture', 'missing'):
+            with self.subTest(mutation=mutation):
+                self.db.native.row, self.db.marker, self.db.rows, self.db.regions = deepcopy(baseline)
+                if mutation == 'marker':
+                    self.db.marker = (*self.db.marker[:3], '0' * 64, self.db.marker[4])
+                elif mutation == 'status':
+                    row = self.db.rows[0]
+                    self.db.rows[0] = (*row[:9], 'offline', *row[10:])
+                elif mutation == 'capture':
+                    row = self.db.rows[0]
+                    self.db.rows[0] = (*row[:14], row[14] - timedelta(seconds=1), row[15])
+                else:
+                    self.db.rows.pop()
+                with self.assertRaises(repository.VPNObservationError):
+                    self.repo.read_validated()
+
     def test_missing_regional_or_mirror_conflict_cannot_commit_raw_group(self):
         before = self.db.state()
         self.db.regions = {'regionais': {}}

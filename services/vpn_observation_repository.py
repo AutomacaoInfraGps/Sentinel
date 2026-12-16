@@ -130,6 +130,25 @@ class VPNObservationRepository:
             result = ObservationSnapshot(result.revision, result.payload, row[3])
         return result
 
+    def read_validated(self):
+        """Check the primary group and normalized evidence in one read-only snapshot."""
+        from services.vpn_observation_projection import prepare_projection
+        from scripts.database.sync_fortimanager_vpns import _state, _report, _destination, _marker
+        with self._cursor() as cursor:
+            cursor.execute(READ_SQL)
+            result = _decode(cursor.fetchone())
+            catalog = prepare_projection(cursor, result.payload)
+            state = _state(cursor)
+            report = _report(state, catalog, _destination(cursor, catalog))
+            marker = state[1]
+            expected = _marker(catalog)
+            if (not report['evidencia_atual_confere'] or not report['destino_compativel']
+                    or not report['fonte_inicial_compativel'] or marker is None
+                    or (marker[1], marker[3], marker[4]) != (expected[1], expected[3], expected[4])
+                    or any(row[-2] != marker[0] for row in state[2] if row[-1])):
+                raise VPNObservationError('conflito')
+        return result
+
     def initialize(self, payload, *, verify_source):
         payload = validate_group(payload)
         if not callable(verify_source):

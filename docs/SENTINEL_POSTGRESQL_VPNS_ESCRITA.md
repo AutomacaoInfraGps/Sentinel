@@ -109,7 +109,10 @@ O banco isolado, dump e copia restrita permanecem em
 `E:\Sentinel\PostgreSQL\backups\vpn-observation-rehearsal-<data_hora>` para
 conferencia. Web e escritores continuam funcionando. O script nao escreve no
 arquivo compartilhado, nao executa coletor e nao consulta equipamentos.
-Nao existe modo de carga produtiva neste migrador.
+A carga produtiva e exclusiva do modo explicito `--apply`, com digest exato,
+escritores pausados e conta de execucao confirmada. O modo de ensaio continua
+restrito ao banco isolado e sempre reverte sua transacao. Nenhum modo do
+migrador cria flags ou reinicia a web.
 
 ### Ensaio inicial aprovado e transacao conjunta
 
@@ -202,6 +205,74 @@ e a VPN sem vinculo regional apenas nas visoes que permitem esse acesso.
 
 Os testes isolam I/O e coletores e executam os caminhos reais de publicacao,
 leitura, filtro de mapa/fluxo/exportacao e a rota com o template real de Regionais.
-Ainda falta o procedimento retomavel de ativacao, seguido da conferencia no
-navegador do Rigel. Esta entrega nao cria flags, nao inicializa autoridade em
-producao e nao comprova a saude real dos tuneis.
+A ativacao explicita abaixo e seguida da conferencia no navegador do Rigel.
+Publicar o codigo ou executar o ensaio nao seleciona backend e nao comprova
+a saude real dos tuneis.
+
+## Ativacao retomavel no Rigel
+
+Depois de publicar esta versao, execute em PowerShell elevado na mesma conta
+Windows da tarefa web, com os outros escritores de VPNs pausados:
+
+```powershell
+& {
+    $ErrorActionPreference = 'Stop'
+    if ($env:COMPUTERNAME -ne 'RIGEL') { throw 'Execute no Rigel.' }
+    Set-Location 'C:\Automacao'
+    git pull --ff-only origin main
+    if ($LASTEXITCODE -ne 0) { throw 'Atualizacao falhou.' }
+    & '.\scripts\database\activate_vpn_observation.ps1' `
+        -EnsaioDirectory 'E:\Sentinel\PostgreSQL\backups\vpn-observation-rehearsal-20261216_151345_694' `
+        -ExpectedDigest 'b8f56fd1e80a7d0481ca1ef1903dc54f3b50cb4736c18a23c506c1a22b6f9e3c'
+}
+```
+
+O script exige conta/SID da tarefa, instancia correta, pastas sem redirecionamento
+e permissoes restritas do ensaio. Revalida o digest da copia aprovada e produz
+um dump novo em `vpn-observation-cutover-<data_hora>`. O catalogo desse dump e
+lido; sua restauracao nao e testada nesta etapa. Os ensaios anteriores validaram
+a restauracao dos respectivos dumps isolados.
+
+Depois de `ATIVAR SQL`, desabilita a tarefa web, para seus processos e confere
+a parada. Copia o arquivo compartilhado inteiro para a pasta restrita de backup
+e congela separadamente somente o grupo de VPNs. Mostra a captura atual e exige
+`CONFIRMAR CARGA`; o digest atual pode diferir do ensaio porque coletas e campos
+de publicacao continuam mudando. O contexto restrito registra o digest aprovado
+no corte e o hash da copia, sem imprimir conteudo de VPNs.
+
+Aplica o esquema 048 somente se ausente. A carga exige autoridade vazia, backend
+anterior, parada web e igualdade entre o grupo atual e a copia congelada antes
+da escrita e antes do commit. A verificacao considera somente VPNs, permitindo
+mudancas em outros grupos sem afirmar snapshot atomico entre fontes.
+
+Antes de selecionar flags, relê grupo SQL, cadastro regional, linhas normalizadas
+e marcador em uma unica transacao somente leitura. Confere revisao 1, conteudo
+integral da copia e evidencia normalizada, inclusive hash, quantidade e captura
+do marcador. Fonte ausente, conflito ou erro SQL nunca equivalem a destino vazio.
+Depois cria as duas flags sem sobrescrever arquivos existentes, confirma a
+selecao, habilita a tarefa e inicia a web. Confere HTTP 200 e novamente o SQL.
+
+O arquivo compartilhado permanece no projeto para os outros dominios. Nao ha
+Move-Item ou remocao desse arquivo. Os publicadores novos deixam de recriar o
+grupo nativo de VPNs, e suas leituras passam pelo SQL.
+
+Se uma falha ocorrer antes de tentar carga, o script solicita reinicio do backend
+anterior. Depois de uma tentativa de carga, preserva o estado e nao retorna
+automaticamente a VPNs locais. Envie etapa e retorno sanitizado; nao repita carga.
+A retomada usa `-Retomar -BackupDirectory` com a pasta exata informada no corte
+e o mesmo digest do ensaio. Verifica contexto/copia e SQL antes de decidir se uma
+autoridade vazia pode ser inicializada. Autoridade ja existente nunca e recarregada;
+flags parciais podem ser completadas apenas se forem exatamente as previstas.
+
+Depois do sucesso, conferir VPNs, Regionais, detalhe regional, mapa e fluxo neural
+no navegador. Uma atualizacao explicita de VPNs deve ser seguida de:
+
+```powershell
+Set-Location 'C:\Automacao'
+$py = Join-Path (Get-Location).Path '.venv31410\Scripts\python.exe'
+& $py -B -X utf8 scripts/database/migrate_vpn_observation.py --check-database
+```
+
+Esse comando confere a autoridade e o espelho no SQL sem ler o arquivo
+compartilhado, consultar equipamento, executar coletor ou alterar backend.
+Um aumento de revisao confirma publicacao aceita, nao a saude real dos tuneis.
