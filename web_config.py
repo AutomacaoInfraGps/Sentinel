@@ -99,6 +99,7 @@ from gerenciar_regionais import GerenciadorRegionais
 from services.regional_structure_storage import RegionalStructureError
 from services.switch_metadata_repository import SwitchMetadataError
 from services.switch_observation_repository import SwitchObservationError
+from services.vpn_observation_repository import VPNObservationError
 from services.admin_baseline_repository import AdminBaselineError
 from services.admin_observation_repository import AdminObservationError
 from services.firewall_observation_repository import FirewallObservationError
@@ -269,6 +270,13 @@ def admin_baseline_unavailable(error):
     status = {'conflito': 409, 'dados_invalidos': 400}.get(error.code, 503)
     return jsonify({'success': False, 'code': error.code,
                     'message': 'Alteracao da baseline nao confirmada. Confira o estado antes de repetir.'}), status
+
+
+@app.errorhandler(VPNObservationError)
+def vpn_observation_unavailable(error):
+    status = {'conflito': 409, 'dados_invalidos': 400}.get(error.code, 503)
+    return jsonify({'success': False, 'code': error.code,
+                    'message': 'Estado SQL de VPNs nao confirmado. Sem fallback local; confira antes de repetir.'}), status
 
 
 @app.errorhandler(AdminObservationError)
@@ -2156,6 +2164,8 @@ def _resolver_vinculo_regional_vpn(vpn, indice_regionais):
 
 
 def _agrupar_vpns_por_regional(vpns, indice_regionais=None):
+    from services import vpn_observation_storage
+    primary_vpns = vpn_observation_storage.enabled()
     indice_regionais = indice_regionais if indice_regionais is not None else _carregar_indice_regionais_vpn()
     regionais_cadastradas = {item.get("chave") for item in indice_regionais}
     vpns_por_regional = {}
@@ -2167,7 +2177,11 @@ def _agrupar_vpns_por_regional(vpns, indice_regionais=None):
         regional_vpn = _extrair_regional_vpn(tunel)
         nome_exibicao_vpn = _extrair_nome_exibicao_regional_vpn(tunel)
 
-        regional_mapeada, vinculo_origem = _resolver_vinculo_regional_vpn(vpn, indice_regionais)
+        if primary_vpns and 'regional' in vpn:
+            regional_mapeada = next((item for item in indice_regionais if item.get('chave') == vpn['regional']), None)
+            vinculo_origem = vpn.get('vinculo_regional_origem')
+        else:
+            regional_mapeada, vinculo_origem = _resolver_vinculo_regional_vpn(vpn, indice_regionais)
         if regional_mapeada:
             regional = regional_mapeada["chave"]
             nome_exibicao = regional_mapeada["nome_exibicao"]
@@ -5056,7 +5070,8 @@ def _montar_dados_mapa_monitoramento():
         regionais[codigo]["aps"].append(ap_mapa)
 
     try:
-        resultado_vpn = _obter_vpns_operacionais()
+        from services import vpn_observation_storage
+        resultado_vpn = _collect_and_publish_vpns() if vpn_observation_storage.enabled() else _obter_vpns_operacionais()
         if resultado_vpn.get("success"):
             vpns = resultado_vpn.get("vpns", []) if isinstance(resultado_vpn, dict) and resultado_vpn.get("success") else []
             vpns = [
@@ -5071,14 +5086,14 @@ def _montar_dados_mapa_monitoramento():
                         vpn_sem_regional.update({
                             "nome": vpn.get("tunel") or "VPN",
                             "regional": "SEM_REGIONAL",
-                            "status": "online" if str(vpn.get("status") or "").strip().lower() == "up" else "offline",
+                            "status": "online" if str(vpn.get("status") or "").strip().lower() in {"up", "online"} else "offline",
                             "descricao": "VPN sem vínculo automático com uma regional cadastrada",
                         })
                         unmapped["vpns"].append(vpn_sem_regional)
                     continue
                 regionais[codigo]["vpns"] = []
                 for vpn in dados_vpn.get("tunels") or []:
-                    status = "online" if str(vpn.get("status") or "").strip().lower() == "up" else "offline"
+                    status = "online" if str(vpn.get("status") or "").strip().lower() in {"up", "online"} else "offline"
                     vpn_mapa = dict(vpn)
                     vpn_mapa.update({
                         "nome": vpn.get("tunel") or "VPN",
@@ -5088,6 +5103,8 @@ def _montar_dados_mapa_monitoramento():
                         "ultima_verificacao": vpn.get("ultima_verificacao") or vpn.get("updated_at"),
                     })
                     regionais[codigo]["vpns"].append(vpn_mapa)
+    except VPNObservationError:
+        raise
     except Exception as exc:
         current_app.logger.warning("Falha ao consultar VPNs para o mapa: %s", exc)
 
@@ -5385,6 +5402,10 @@ def _mapa_filtrar_payload_leitura(payload, *, audit_surface='mapa'):
     groups = _current_user_groups()
     available_regionals = _available_regional_codes()
     filtered = filter_map_payload(payload, groups, available_regionals)
+    from services import vpn_observation_storage
+    primary_vpns = vpn_observation_storage.enabled()
+    primary_vpns_changed = (vpn_observation_storage.replace_map(filtered, available_regionals)
+                            if primary_vpns else False)
     from services import admin_observation_storage
     admins_changed = (_mapa_projetar_admins_primarios(filtered, binding_regionals=payload.get('regionais') or [])
                       if admin_observation_storage.enabled() else False)
@@ -5421,8 +5442,8 @@ def _mapa_filtrar_payload_leitura(payload, *, audit_surface='mapa'):
     for item in (filtered.get('unmapped') or {}).get('vpns') or []:
         items.append(item)
         candidates.append(dict(item))
-    projected = fortimanager_vpn_reader.project_records(candidates, audit_surface=audit_surface)
-    changed = False
+    projected = candidates if primary_vpns else fortimanager_vpn_reader.project_records(candidates, audit_surface=audit_surface)
+    changed = primary_vpns_changed
     for original, candidate, observation in zip(items, candidates, projected):
         if observation == candidate:
             continue
@@ -5513,7 +5534,7 @@ def api_mapa_dados():
         dados["cache_status"] = "fresh"
         dados["cache_idade_segundos"] = 0
         return jsonify(_mapa_filtrar_payload_leitura(dados))
-    except (AdminObservationError, FirewallObservationError, SwitchObservationError, ServerObservationError):
+    except (AdminObservationError, FirewallObservationError, SwitchObservationError, ServerObservationError, VPNObservationError):
         raise
     except Exception as exc:
         current_app.logger.exception("Falha ao montar dados do mapa")
@@ -5614,6 +5635,13 @@ def api_operational_state():
     primary_admins = (admin_observation_storage.read(PROJECT_ROOT / 'output/dashboard_admins_cache.json').payload
                       if admin_observation_storage.enabled() else None)
     payload = load_operational_state()
+    from services import vpn_observation_storage
+    if vpn_observation_storage.enabled():
+        payload.setdefault('groups', {})['vpns'] = vpn_observation_storage.read().payload
+        codes = _available_regional_codes()
+        response_map = {'regionais': payload.get('regionals') or []}
+        vpn_observation_storage.replace_map(response_map, codes)
+        payload['regionals'] = response_map['regionais']
     if not payload:
         return jsonify({"success": False, "message": "Estado operacional ainda nao inicializado."}), 404
     payload = filter_operational_payload(payload, _current_user_groups(), _available_regional_codes())
@@ -5638,6 +5666,11 @@ def api_operational_state():
 
 def _notification_orphan_vpn_names(vpns):
     indice_regionais = _carregar_indice_regionais_vpn()
+    from services import vpn_observation_storage
+    if vpn_observation_storage.enabled():
+        registered = {item.get('chave') for item in indice_regionais}
+        return {str(vpn.get('tunel') or vpn.get('nome') or '').strip()
+                for vpn in vpns or [] if vpn.get('regional') not in registered}
     orphan_names = set()
     for vpn in vpns or []:
         tunel = str(vpn.get("tunel") or vpn.get("nome") or "").strip()
@@ -5709,9 +5742,14 @@ def _fresh_operational_records(
     state=None,
     available_regionals=None,
 ):
-    state = state if state is not None else load_operational_state()
-    group_data = (state.get("groups") or {}).get(group) or {}
-    if not snapshot_is_fresh(group_data.get("updated_at")):
+    from services import vpn_observation_storage
+    primary_vpns = group == 'vpns' and vpn_observation_storage.enabled()
+    if primary_vpns:
+        group_data = vpn_observation_storage.read().payload
+    else:
+        state = state if state is not None else load_operational_state()
+        group_data = (state.get("groups") or {}).get(group) or {}
+    if not primary_vpns and not snapshot_is_fresh(group_data.get("updated_at")):
         return []
     records = [dict(item) for item in (group_data.get("records") or [])]
     if group == 'servidores':
@@ -6573,7 +6611,7 @@ def listar_regionais():
         log_stage("template")
         return response
         
-    except (RegionalStructureError, SwitchObservationError, ServerObservationError):
+    except (RegionalStructureError, SwitchObservationError, ServerObservationError, VPNObservationError):
         raise
     except Exception as e:
         flash(f'Erro ao carregar regionais: {str(e)}', 'error')
@@ -6982,7 +7020,7 @@ def detalhar_regional(codigo_regional):
         log_stage("template")
         return response
 
-    except (RegionalStructureError, SwitchObservationError, ServerObservationError):
+    except (RegionalStructureError, SwitchObservationError, ServerObservationError, VPNObservationError):
         raise
     except Exception as e:
         flash(f'Erro ao carregar regional: {str(e)}', 'error')
@@ -10401,6 +10439,9 @@ def _prepare_vpn_operational_records(vpns):
 
 
 def _fresh_vpn_operational_records():
+    from services import vpn_observation_storage
+    if vpn_observation_storage.enabled():
+        return vpn_observation_storage.primary_records()
     state = load_operational_state()
     vpn_group = (state.get("groups") or {}).get("vpns") or {}
     if not snapshot_is_fresh(vpn_group.get("updated_at")):
@@ -10421,8 +10462,13 @@ def _obter_vpns_operacionais():
 
 
 def _collect_and_publish_vpns():
-    previous_state = load_operational_state() or {}
-    previous_group = ((previous_state.get("groups") or {}).get("vpns") or {})
+    from services import vpn_observation_storage
+    publication = vpn_observation_storage.begin()
+    if publication.primary:
+        previous_group = publication.previous
+    else:
+        previous_state = load_operational_state() or {}
+        previous_group = ((previous_state.get("groups") or {}).get("vpns") or {})
     previous_orphans = {
         str(vpn.get("tunel") or vpn.get("nome") or "").strip()
         for vpn in (previous_group.get("records") or [])
@@ -10440,7 +10486,10 @@ def _collect_and_publish_vpns():
     # cadastro e refaca todos os vinculos usando a nomenclatura atual.
     gerenciador_regionais.recarregar_regionais()
     records = _prepare_vpn_operational_records(raw_vpns)
-    publish_group_records("vpns", records, source="vpn_manual")
+    if publication.primary:
+        publish_group_records("vpns", records, source="vpn_manual", publication=publication)
+    else:
+        publish_group_records("vpns", records, source="vpn_manual")
     total_unmapped = sum(
         1 for vpn in records
         if str(vpn.get("regional") or "").strip().upper() == "SEM_REGIONAL"
@@ -10475,9 +10524,11 @@ def _collect_and_publish_vpns():
 @app.route('/vpn')
 @login_required
 def vpn_ipsec():
+    from services import vpn_observation_storage
+    primary_vpns = vpn_observation_storage.enabled()
     try:
         vpns = _fresh_vpn_operational_records()
-        if vpns:
+        if vpns or primary_vpns:
             for vpn in vpns:
                 vpn["status"] = "up" if str(vpn.get("status") or "").lower() in {"up", "online"} else "down"
         else:
@@ -10498,7 +10549,7 @@ def vpn_ipsec():
             vpn.setdefault("tunel", "N/A")
             vpn.setdefault("interface", "N/A")
             vpn["status"] = "up" if str(vpn.get("status") or "").strip().lower() in {"up", "online"} else "down"
-            vpn.setdefault("ultima_verificacao", datetime.now().strftime("%H:%M"))
+            vpn.setdefault("ultima_verificacao", "N/A" if primary_vpns else datetime.now().strftime("%H:%M"))
 
         resumo_vpn = _agrupar_vpns_por_regional(vpns)
         vpns_online = sum(1 for vpn in vpns if str(vpn.get("status") or "").strip().lower() == "up")
@@ -10517,6 +10568,8 @@ def vpn_ipsec():
             vpn_regionais_sem_offline=resumo_vpn["regionais_sem_offline"],
         )
 
+    except VPNObservationError:
+        raise
     except Exception as e:
         app.logger.exception("Erro na rota /vpn")
         flash(f"Erro interno ao carregar VPN: {str(e)}", "error")
@@ -10539,6 +10592,8 @@ def api_verificar_vpn():
         result = _collect_and_publish_vpns()
         return jsonify(result), (200 if result.get("success") else 502)
 
+    except VPNObservationError:
+        raise
     except Exception as e:
         app.logger.exception("Erro ao verificar VPN")
         return jsonify({

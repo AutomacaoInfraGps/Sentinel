@@ -240,6 +240,9 @@ def project_records(records, *, audit_surface='vpns'):
     global _last_projection
     if audit_surface not in READ_SURFACES:
         raise ValueError('Superficie de leitura desconhecida.')
+    from services import vpn_observation_storage
+    if vpn_observation_storage.enabled():
+        return vpn_observation_storage.project_records(records)
     records = list(records)
     if not records:
         return []

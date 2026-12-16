@@ -24,7 +24,12 @@ _last_key = None
 
 
 def automatic_enabled():
-    return os.environ.get('COMPUTERNAME', '').upper() == 'RIGEL' and shadow_enabled(CONFIG_PATH)
+    if os.environ.get('COMPUTERNAME', '').upper() != 'RIGEL':
+        return False
+    from services import vpn_observation_storage
+    if vpn_observation_storage.enabled():
+        return False
+    return shadow_enabled(CONFIG_PATH)
 
 
 def save_status(catalog, mode, path=None):

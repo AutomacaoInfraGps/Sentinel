@@ -160,8 +160,48 @@ Producao e telas continuam no backend atual.
 
 ## Integracao seguinte
 
-O resultado real vai definir a carga do grupo atual, mantendo os outros grupos
-intactos e preservando diferencas entre VPNs observadas, vinculos regionais e
-dados derivados do mapa. A integracao precisa cobrir as fontes efetivas da
-tela de VPNs, cards, detalhe regional e mapa com o backend SQL ativo, alem de
-concorrencia e falha de coleta. Healthcheck sozinho nao comprova essas telas.
+O segundo ensaio no mesmo banco isolado foi aprovado no Rigel, com 173 registros,
+`projecao_normalizada_conferida=true`, rollback confirmado e commit falso.
+Cadastro, espelho anterior e arquivo compartilhado foram preservados.
+
+`vpn_observation_storage.py` prepara a selecao explicita do backend. Sem os
+dois arquivos abaixo, nenhum backend e ativado por esta entrega:
+
+- `instance/vpn-observation-storage.json`: `{"backend":"postgresql"}`.
+- `instance/vpn-observation-sql-only.json`: `{"version":1}`.
+
+Arquivo parcial, duplicado, malformado, conta/ambiente divergente ou caminho
+alternativo com modo SQL ativo causam erro, sem recorrer a VPNs locais.
+Nao crie esses arquivos manualmente antes do procedimento de corte.
+
+A integracao preparada contempla leitura da tela VPN, cards de Regionais,
+detalhe regional, notificacoes, API operacional, mapa, fluxo neural e exportacao.
+Um snapshot SQL por requisicao fornece o grupo atual, sem selecionar registros
+por IDs antigos do arquivo compartilhado. As associacoes declaradas na leitura
+nao sao refeitas por nomes, comentarios ou aliases. O processo atual de
+resolucao continua na coleta explicita, antes da gravacao transacional.
+
+A tela VPN em modo SQL nao executa coleta ao abrir, inclusive para grupo vazio.
+Coleta indisponivel preserva a ultima evidencia; revisao antiga, conflito SQL ou
+erro de leitura nao confirmam sucesso nem renderizam zero regionais como se
+o cadastro estivesse vazio. A resposta conserva datas de coleta declaradas;
+o acesso a uma pagina nao torna uma coleta antiga recente.
+
+O publicador manual le a revisao antes de consultar o FortiManager. Ao final,
+exige a mesma revisao, revalida o backend e consome o contexto uma unica vez.
+Uma coleta concorrente nao e sobrescrita nem repetida automaticamente.
+O mapa usa esse caminho para publicar a coleta de VPNs. O salvamento do mapa
+permanece apenas uma publicacao derivada para esse dominio.
+
+Os publicadores do arquivo compartilhado preservam os demais dominios e
+deixam de criar `groups.vpns` quando o modo SQL estiver selecionado. Nao retiram
+o arquivo inteiro; copias de apresentacao no cache do mapa nao sao fonte de
+evidencia nativa. As respostas do mapa substituem suas listas de VPNs pelo
+grupo SQL atual, mantendo o escopo de acesso, os demais tipos de equipamentos
+e a VPN sem vinculo regional apenas nas visoes que permitem esse acesso.
+
+Os testes isolam I/O e coletores e executam os caminhos reais de publicacao,
+leitura, filtro de mapa/fluxo/exportacao e a rota com o template real de Regionais.
+Ainda falta o procedimento retomavel de ativacao, seguido da conferencia no
+navegador do Rigel. Esta entrega nao cria flags, nao inicializa autoridade em
+producao e nao comprova a saude real dos tuneis.

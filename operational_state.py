@@ -79,7 +79,9 @@ def _publish_vpn_shadow(records, path):
 
 
 def publish_map_snapshot(map_data, source="mapa", path=None, collected_at=None):
+    from services import vpn_observation_storage
     state_path = Path(path or STATE_FILE)
+    primary_vpns = vpn_observation_storage.selected(state_path)
     now = collected_at or _now_iso()
     regionals = (map_data or {}).get("regionais") or []
 
@@ -89,6 +91,8 @@ def publish_map_snapshot(map_data, source="mapa", path=None, collected_at=None):
         groups = {}
 
         for group in DEVICE_GROUPS:
+            if group == 'vpns' and primary_vpns:
+                continue
             old_records = previous_groups.get(group, {}).get("records") or []
             old_by_key = {
                 (str(item.get("regional") or ""), _device_key(item)): item
@@ -134,19 +138,27 @@ def publish_map_snapshot(map_data, source="mapa", path=None, collected_at=None):
             "summary": deepcopy((map_data or {}).get("resumo") or {}),
         }
         _write_atomic(payload, state_path)
-    _publish_vpn_shadow(groups['vpns']['records'], state_path)
+    if not primary_vpns:
+        _publish_vpn_shadow(groups['vpns']['records'], state_path)
     return payload
 
 
-def publish_group_records(group, records, source="manual", path=None, collected_at=None):
+def publish_group_records(group, records, source="manual", path=None, collected_at=None, publication=None):
     if group not in DEVICE_GROUPS:
         raise ValueError(f"Grupo operacional invalido: {group}")
 
     state_path = Path(path or STATE_FILE)
+    from services import vpn_observation_storage
+    primary_vpns = vpn_observation_storage.selected(state_path)
+    if group == 'vpns' and (primary_vpns or publication is not None):
+        return vpn_observation_storage.publish_records(records, source=source,
+            publication=publication, collected_at=collected_at)
     now = collected_at or _now_iso()
     with _lock:
         state = load_operational_state(state_path)
         groups = state.setdefault("groups", {})
+        if primary_vpns:
+            groups.pop('vpns', None)
         old_records = (groups.get(group) or {}).get("records") or []
         old_by_key = {
             (str(item.get("regional") or ""), _device_key(item)): item
@@ -177,7 +189,11 @@ def publish_group_records(group, records, source="manual", path=None, collected_
 
 
 def records_for(group, regional=None, path=None):
-    records = load_operational_state(path).get("groups", {}).get(group, {}).get("records") or []
+    from services import vpn_observation_storage
+    if group == 'vpns' and vpn_observation_storage.selected(path):
+        records = vpn_observation_storage.primary_records()
+    else:
+        records = load_operational_state(path).get("groups", {}).get(group, {}).get("records") or []
     if regional is None:
         return deepcopy(records)
     regional_norm = str(regional or "").strip().upper()
