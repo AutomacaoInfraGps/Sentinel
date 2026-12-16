@@ -49,6 +49,11 @@ class Cursor:
         self.model.sql.append(sql)
         if sql.startswith('SET '):
             return
+        if sql == "SELECT pg_catalog.current_setting('transaction_isolation')":
+            self.result = ('read committed',)
+            return
+        if sql == 'SELECT pg_catalog.pg_advisory_xact_lock(1179995906,48)':
+            return
         if sql.startswith('SELECT current_database()'):
             self.result = self.model.identity
             return
@@ -84,7 +89,8 @@ def newer(**changes):
 class VPNObservationRepositoryTest(unittest.TestCase):
     def setUp(self):
         self.db = Model()
-        self.repo = repository.VPNObservationRepository(connection_factory=self.db.connection)
+        self.repo = repository.VPNObservationRepository(connection_factory=self.db.connection,
+            projection_writer=lambda *_args, **_kw: None)
 
     def initialize(self, data=None, verify=lambda: True):
         return self.repo.initialize(group() if data is None else data, verify_source=verify)

@@ -92,46 +92,55 @@ def inspect_catalog(connection, catalog):
 def write_catalog(connection, catalog, *, progress=None):
     progress = progress or DatabaseProgress()
     with connection.cursor() as cursor:
-        progress.phase = 'validacao_destino'
         cursor.execute('SET TRANSACTION ISOLATION LEVEL READ COMMITTED')
         cursor.execute("SET LOCAL lock_timeout='5s'")
         cursor.execute("SET LOCAL statement_timeout='30s'")
         _identity(cursor)
-        cursor.execute('SELECT pg_try_advisory_xact_lock(%s,%s)', LOCK)
-        if cursor.fetchone() != (True,):
-            raise ImportErrorSafe('Outra carga ou sincronizacao FortiManager em andamento.')
-        for table in ('regionais', SOURCE_TABLE):
-            cursor.execute('LOCK TABLE operacional.' + table + ' IN ACCESS SHARE MODE')
-        for table in (DATA_TABLE, MARKER_TABLE):
-            cursor.execute('LOCK TABLE operacional.' + table + ' IN ROW EXCLUSIVE MODE')
-        report = _report(_state(cursor), catalog, _destination(cursor, catalog))
-        if not report['destino_compativel'] or not report['fonte_inicial_compativel']:
-            raise ImportErrorSafe('Destino ou contexto FortiManager divergente. Banco preservado.')
-        if any(report[key] for key in BLOCKED):
-            raise ImportErrorSafe('Captura antiga, conflitante ou inicializacao pendente. Banco preservado.')
-        if _marker(catalog)[0] > datetime.now(timezone.utc):
-            raise ImportErrorSafe('Captura futura. Banco preservado.')
-        if report['conteudo_ja_sincronizado']:
-            return 'ja_sincronizado'
-        progress.phase = 'sincronizacao_vpns_fortimanager'
-        cursor.execute('UPDATE operacional.' + DATA_TABLE + ' SET presente_na_captura=false, atualizado_em=CURRENT_TIMESTAMP WHERE fonte_id=%s AND presente_na_captura', (SOURCE,))
-        assignments = ','.join(col + '=EXCLUDED.' + col for col in VPN_COLUMNS[5:])
-        sql = ('INSERT INTO operacional.' + DATA_TABLE + ' (' + ','.join(VPN_COLUMNS)
-               + ',presente_na_captura,atualizado_em) VALUES (' + ','.join(['%s'] * len(VPN_COLUMNS))
-               + ',true,CURRENT_TIMESTAMP) ON CONFLICT (dispositivo_namespace,dispositivo_nome,vdom,tunel) DO UPDATE SET '
-               + assignments + ',presente_na_captura=true,atualizado_em=CURRENT_TIMESTAMP')
-        for row in catalog.rows[DATA_TABLE]:
-            cursor.execute(sql, row)
-        cursor.execute('INSERT INTO operacional.' + MARKER_TABLE + ' (fonte_id,' + ','.join(MARKER_COLUMNS)
-                       + ') VALUES (%s,%s,%s,%s,%s,%s) ON CONFLICT (fonte_id) DO UPDATE SET '
-                       + ','.join(col + '=EXCLUDED.' + col for col in MARKER_COLUMNS)
-                       + ',sincronizado_em=CURRENT_TIMESTAMP', (SOURCE, *_marker(catalog)))
-        progress.phase = 'conferencia_final'
-        final = _report(_state(cursor), catalog, _destination(cursor, catalog))
-        if not final['conteudo_ja_sincronizado'] or not final['destino_compativel']:
-            raise ImportErrorSafe('Conferencia final divergente. Transacao cancelada.')
-    return 'sincronizado'
+        from services.vpn_observation_write_guard import require_legacy_vpn_writer
+        require_legacy_vpn_writer(cursor)
+        return write_catalog_in_transaction(cursor, catalog, progress=progress)
 
+
+def write_catalog_in_transaction(cursor, catalog, *, progress=None, primary_bootstrap=False):
+    """Use the caller's transaction/identity; never commit or reset its isolation."""
+    progress = progress or DatabaseProgress()
+    progress.phase = 'validacao_destino'
+    cursor.execute('SELECT pg_try_advisory_xact_lock(%s,%s)', LOCK)
+    if cursor.fetchone() != (True,):
+        raise ImportErrorSafe('Outra carga ou sincronizacao FortiManager em andamento.')
+    for table in ('regionais', SOURCE_TABLE):
+        cursor.execute('LOCK TABLE operacional.' + table + ' IN ACCESS SHARE MODE')
+    for table in (DATA_TABLE, MARKER_TABLE):
+        cursor.execute('LOCK TABLE operacional.' + table + ' IN ROW EXCLUSIVE MODE')
+    report = _report(_state(cursor), catalog, _destination(cursor, catalog))
+    if not report['destino_compativel'] or not report['fonte_inicial_compativel']:
+        raise ImportErrorSafe('Destino ou contexto FortiManager divergente. Banco preservado.')
+    blocked = BLOCKED if not primary_bootstrap else tuple(key for key in BLOCKED if key not in
+        {'inicializacao_exige_captura_inicial', 'base_inicial_divergente'})
+    if any(report[key] for key in blocked):
+        raise ImportErrorSafe('Captura antiga, conflitante ou inicializacao pendente. Banco preservado.')
+    if _marker(catalog)[0] > datetime.now(timezone.utc):
+        raise ImportErrorSafe('Captura futura. Banco preservado.')
+    if report['conteudo_ja_sincronizado']:
+        return 'ja_sincronizado'
+    progress.phase = 'sincronizacao_vpns_fortimanager'
+    cursor.execute('UPDATE operacional.' + DATA_TABLE + ' SET presente_na_captura=false, atualizado_em=CURRENT_TIMESTAMP WHERE fonte_id=%s AND presente_na_captura', (SOURCE,))
+    assignments = ','.join(col + '=EXCLUDED.' + col for col in VPN_COLUMNS[5:])
+    sql = ('INSERT INTO operacional.' + DATA_TABLE + ' (' + ','.join(VPN_COLUMNS)
+           + ',presente_na_captura,atualizado_em) VALUES (' + ','.join(['%s'] * len(VPN_COLUMNS))
+           + ',true,CURRENT_TIMESTAMP) ON CONFLICT (dispositivo_namespace,dispositivo_nome,vdom,tunel) DO UPDATE SET '
+           + assignments + ',presente_na_captura=true,atualizado_em=CURRENT_TIMESTAMP')
+    for row in catalog.rows[DATA_TABLE]:
+        cursor.execute(sql, row)
+    cursor.execute('INSERT INTO operacional.' + MARKER_TABLE + ' (fonte_id,' + ','.join(MARKER_COLUMNS)
+                   + ') VALUES (%s,%s,%s,%s,%s,%s) ON CONFLICT (fonte_id) DO UPDATE SET '
+                   + ','.join(col + '=EXCLUDED.' + col for col in MARKER_COLUMNS)
+                   + ',sincronizado_em=CURRENT_TIMESTAMP', (SOURCE, *_marker(catalog)))
+    progress.phase = 'conferencia_final'
+    final = _report(_state(cursor), catalog, _destination(cursor, catalog))
+    if not final['conteudo_ja_sincronizado'] or not final['destino_compativel']:
+        raise ImportErrorSafe('Conferencia final divergente. Transacao cancelada.')
+    return 'sincronizado'
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)

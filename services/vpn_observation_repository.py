@@ -86,9 +86,10 @@ def _default_connection(*, read_only=False):
 
 
 class VPNObservationRepository:
-    def __init__(self, *, connection_factory=None, identity_validator=None):
+    def __init__(self, *, connection_factory=None, identity_validator=None, projection_writer=None):
         self._connection_factory = connection_factory or _default_connection
         self._identity_validator = identity_validator
+        self._projection_writer = projection_writer or _project_normalized
 
     @contextmanager
     def _cursor(self, *, write=False):
@@ -101,6 +102,9 @@ class VPNObservationRepository:
                     cursor.execute("SET LOCAL lock_timeout='2s'")
                     cursor.execute("SET LOCAL statement_timeout='5s'")
                     (self._identity_validator or _identity)(cursor)
+                    if write:
+                        from services.vpn_observation_write_guard import lock_vpn_writes
+                        lock_vpn_writes(cursor)
                     yield cursor
         except VPNObservationError:
             raise
@@ -135,7 +139,10 @@ class VPNObservationRepository:
                            'VALUES (1,1,%s::jsonb) RETURNING version,revisao,grupo',
                            (json.dumps(payload, ensure_ascii=True, allow_nan=False),))
             result = _decode(cursor.fetchone())
-            if result.revision != 1 or result.payload != payload or verify_source() is not True:
+            if result.revision != 1 or result.payload != payload:
+                raise VPNObservationError('conflito')
+            self._projection_writer(cursor, payload, bootstrap=True)
+            if verify_source() is not True:
                 raise VPNObservationError('conflito')
         return result
 
@@ -159,4 +166,14 @@ class VPNObservationRepository:
             result = _decode(cursor.fetchone())
             if result.revision != expected_revision + 1 or result.payload != payload:
                 raise VPNObservationError('conflito')
+            self._projection_writer(cursor, payload, bootstrap=False)
         return result
+
+
+def _project_normalized(cursor, payload, *, bootstrap):
+    from services.vpn_observation_projection import prepare_projection
+    from scripts.database.sync_fortimanager_vpns import write_catalog_in_transaction
+    catalog = prepare_projection(cursor, payload, lock_regional=True)
+    result = write_catalog_in_transaction(cursor, catalog, primary_bootstrap=bootstrap)
+    if result not in ('sincronizado', 'ja_sincronizado'):
+        raise VPNObservationError('conflito')

@@ -122,7 +122,7 @@ def rehearse(repo, path, expected_digest):
             'rollback_confirmado': True, 'commit_executado': False,
             'cadastro_e_espelho_anteriores_preservados': True,
             'arquivo_compartilhado_modificado_pelo_script': False,
-            'projecao_normalizada_gravada_nesta_etapa': False}
+            'projecao_normalizada_conferida': True}
 
 
 def main(argv=None):

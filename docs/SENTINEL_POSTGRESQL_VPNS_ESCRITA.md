@@ -109,8 +109,54 @@ O banco isolado, dump e copia restrita permanecem em
 `E:\Sentinel\PostgreSQL\backups\vpn-observation-rehearsal-<data_hora>` para
 conferencia. Web e escritores continuam funcionando. O script nao escreve no
 arquivo compartilhado, nao executa coletor e nao consulta equipamentos.
-Nao existe modo de carga produtiva neste migrador. O espelho normalizado apenas
-e conferido como preservado; esta etapa nao testa gravacao atomica nele.
+Nao existe modo de carga produtiva neste migrador.
+
+### Ensaio inicial aprovado e transacao conjunta
+
+O ensaio inicial no Rigel aprovou a carga do grupo completo com rollback, sem
+gravar o espelho normalizado. Foram preservados o cadastro e as tabelas de VPNs:
+
+- Banco: `sentinel_vpn_observation_rehearsal_20261216_151345_694`.
+- Pasta: `E:\Sentinel\PostgreSQL\backups\vpn-observation-rehearsal-20261216_151345_694`.
+- Digest: `b8f56fd1e80a7d0481ca1ef1903dc54f3b50cb4736c18a23c506c1a22b6f9e3c`.
+
+Agora o repositorio prepara a projecao usando a estrutura regional SQL lida
+e bloqueada na mesma transacao. A inicializacao e as alteracoes gravam grupo,
+linhas de VPN e marcador juntos. A projecao e relida antes de retornar. Uma
+falha na projecao, na conferencia da origem ou no commit cancela tudo. O grupo
+original preserva comentarios, ordem, campos do mapa e textos de datas. A
+projecao normalizada conserva sua conversao de instantes com fuso para UTC;
+seus hashes representam envelopes em memoria do grupo e cadastro SQL, sem
+afirmar leitura dos arquivos JSON antigos.
+
+A inicializacao pode avancar um espelho existente e compativel sem exigir
+repetir a captura historica inicial. Continua bloqueando contexto diferente,
+coleta regressiva, evidencia contraditoria no mesmo instante ou destino
+regional divergente. A fonte historica e as tabelas SSH nao sao regravadas.
+Tuneis retirados de coleta nova permanecem historicos, sem serem forcados offline.
+
+Cargas iniciais e sincronizacoes legadas usam o mesmo bloqueio transacional
+antes dos bloqueios das tabelas. Depois que a autoridade existir, esses
+escritores sao recusados. A funcao que grava a projecao dentro da transacao
+nao abre conexao, altera isolamento, resolve credencial ou executa commit.
+
+Para conferir a transacao conjunta, reutilize o banco isolado e a copia ja
+aprovados. Nao e necessario repetir backup/restauracao ou digitar senhas
+administrativas. Com a versao nova publicada e atualizada no Rigel:
+
+```powershell
+Set-Location 'C:\Automacao'
+$py = Join-Path (Get-Location).Path '.venv31410\Scripts\python.exe'
+& $py -B -X utf8 scripts/database/migrate_vpn_observation.py `
+    --source 'E:\Sentinel\PostgreSQL\backups\vpn-observation-rehearsal-20261216_151345_694\observacoes-vpns.json' `
+    --rehearse-db sentinel_vpn_observation_rehearsal_20261216_151345_694 `
+    --expected-digest b8f56fd1e80a7d0481ca1ef1903dc54f3b50cb4736c18a23c506c1a22b6f9e3c
+```
+
+Exige autoridade ainda vazia e credencial SQL existente. O resultado aprovado
+acrescenta `projecao_normalizada_conferida=true`, mantendo rollback confirmado,
+commit falso e cadastro/espelho anteriores preservados depois do rollback.
+Producao e telas continuam no backend atual.
 
 ## Integracao seguinte
 

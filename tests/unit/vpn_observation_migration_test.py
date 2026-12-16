@@ -94,7 +94,7 @@ class VPNObservationMigrationTest(unittest.TestCase):
             report = migration.rehearse(repo, Path('not-opened'), digest)
         self.assertTrue(report['rollback_confirmado'])
         self.assertFalse(report['commit_executado'])
-        self.assertFalse(report['projecao_normalizada_gravada_nesta_etapa'])
+        self.assertTrue(report['projecao_normalizada_conferida'])
         self.assertNotIn('private', json.dumps(report))
         self.assertEqual(repo.read.call_count, 2)
         # A row surviving rollback or a changed mirror invalidates the rehearsal.
