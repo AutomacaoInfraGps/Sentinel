@@ -2083,20 +2083,13 @@ for regional_data in regionais_processadas.values():
     """
     blocos_html_regionais_with_status.append((regional_html_block, regional_data["has_error"]))
 
-# === 3. EXECUTA REPLICAÇÃO AD ===
-print("[EXEC] Executando verificação de replicação AD...")
+# === 3. CONSOME A COLETA UNIFICADA DE REPLICACAO AD ===
+print("[EXEC] Carregando o ultimo resultado de replicacao AD...")
 try:
-    # Executa o script PowerShell para verificação de replicação AD
-    env_replicacao = os.environ.copy()
-    env_replicacao["AUTOMACAO_SKIP_REPL_BROWSER"] = "1"
-    subprocess.run(
-        ["powershell", "-ExecutionPolicy", "Bypass", "-File", "Replicacao_Servers.ps1"],
-        check=True,
-        env=env_replicacao,
-    )
-except subprocess.CalledProcessError:
-    print("[ERRO] Erro ao executar Replicacao_Servers.ps1")
-
+    from services.replication_runtime import publish_last_summary
+    publish_last_summary()
+except Exception:
+    print("[ERRO] Nao foi possivel atualizar os artefatos de replicacao AD")
 # === 4. EXECUTA COLETA DAS APs UNIFI ===
 print("[EXEC] Coletando informações das APs UniFi...")
 try:
