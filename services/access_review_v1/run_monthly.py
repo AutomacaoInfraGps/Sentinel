@@ -38,7 +38,12 @@ def execute_inside_pad(execution_id, *, root=None, windows_output='ambos'):
     if not store.claim(job):
         raise ReviewBusyError()  # Repetição do mesmo pedido não consome outra vez.
     try:
-        return execute(identifier, root)
+        result = execute(identifier, root)
+        current = store.get(identifier) or {}
+        if result in (0, 2) and current.get('meta', {}).get('outcome') in ('success', 'warning'):
+            from .sharepoint_publication import queue_if_enabled
+            queue_if_enabled(identifier, root)
+        return result
     finally:
         maintain(root)
 

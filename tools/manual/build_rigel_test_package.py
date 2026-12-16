@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[2]
 MODULES = ('__init__', 'activity', 'server_selection', 'ad_v2', 'ad_vault', 'attribution', 'configure_credentials', 'diagnose_session',
            'documents', 'errors', 'metrics', 'notifications', 'persistence', 'process_guard',
            'recovery', 'rigel_test', 'runner', 'service_account', 'settings', 'outcomes', 'session_gate', 'windows_sessions',
-           'automate', 'configure_automate', 'run_automate', 'run_monthly', 'integrated_test', 'session_test', 'session_notice', 'security_test', 'front_test', 'watchdog', 'schedule', 'storage', 'maintenance')
+           'automate', 'configure_automate', 'run_automate', 'run_monthly', 'sharepoint_publication', 'integrated_test', 'session_test', 'session_notice', 'security_test', 'front_test', 'watchdog', 'schedule', 'storage', 'maintenance')
 AD_FILES = ('Coleta-Regionais.ps1', 'Coleta-ServidoresLocais.ps1', 'Coletar-PilotoAD.ps1',
             'Consultar-UsuariosAD.ps1', 'Descoberta-Dominio.ps1', 'Exportacao-AD.ps1',
             'Gerar-RevisaoAD.py', 'Tabelas-Evidencia.ps1', 'Tela-Evidencia.ps1')

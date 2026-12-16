@@ -70,6 +70,12 @@ As mensais permanecem no histórico sem expiração automática. As manuais são
 
 O download permite escolher as áreas disponíveis e reúne somente os documentos. Configurações, cofres, modelos e logs técnicos ficam fora do ZIP.
 
+### Publicação mensal no SharePoint
+
+As mensais podem preparar uma fila de publicação para o conector SharePoint do Power Automate Desktop. Os documentos locais permanecem preservados. A fila contém somente DOCX/XLSX registrados, com integridade conferida por SHA-256; manuais e revisões canceladas ou sem documentos não são publicadas.
+
+O destino segue ano, mês e sistema. Os nomes remotos acrescentam o ID da execução para preservar revisões distintas. Uma cópia baixada pelo conector é conferida antes de registrar cada confirmação. Falhas deixam o envio pendente no log, sem repetir a coleta nem alterar seu resultado. Consulte a [configuração de publicação](SHAREPOINT.md).
+
 ## Configuração
 
 O módulo utiliza o Python e as dependências do `requirements.txt` do Sentinel. Para preparar a instância, execute na raiz do projeto:
@@ -87,6 +93,7 @@ A preparação cria os diretórios e copia exemplos ausentes. Preencha em `insta
 | `config/admanager.json` | URL e navegador do ADManager Plus |
 | `config/firewalls.json` | Sistemas de gerenciamento e ADOMs |
 | `config/notifications.json` | Notificações |
+| `config/sharepoint.json` | Habilitação da fila, endereço do site e pasta-base na biblioteca; sem credenciais |
 | `credentials/credentials.json` | Referências de acesso, sem senhas |
 | `modelos/` | Modelos DOCX de Linux, ADManager e Firewalls; o AD gera seu próprio documento |
 
