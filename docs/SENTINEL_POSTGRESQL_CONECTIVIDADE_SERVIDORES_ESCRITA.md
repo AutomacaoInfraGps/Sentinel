@@ -59,3 +59,32 @@ Nao foi criado ou ativado um backend nesta etapa. O comando nao importa o
 aplicativo/coletor, abre cofre, executa ping ou hardware, acessa SQL, modifica
 fontes ou reinicia a web. Dados de testes sao sinteticos e ficam em pastas
 temporarias do desenvolvimento; nao executar testes unitarios no Rigel.
+
+## Conferencia dos alvos atuais no SQL
+
+A simulacao recebida do Rigel em 16/12/2026 confirmou 77 arquivos validos:
+72 tentativas online e 5 offline. Isso ainda nao identifica quantos arquivos
+correspondem ao cadastro atual. Nao presumir que a diferenca para uma contagem
+anterior do cadastro represente arquivo obsoleto.
+
+```powershell
+& 'C:\Automacao\.venv31410\Scripts\python.exe' -B -X utf8 `
+    'C:\Automacao\scripts\database\audit_server_observation_bindings.py' --check-database
+```
+
+O comando exige a autoridade regional SQL habilitada. Usa a conexao existente
+do coletor e sua credencial protegida, sem resolver credenciais dos servidores.
+Nao abre o cadastro JSON aposentado. Rejeita identidade duplicada ou IP
+compartilhado por alvos ativos, em vez de escolher um servidor arbitrariamente.
+Relaciona o nome nativo SHA256 do IP canonico aos alvos regional/ID/IP atuais;
+isso nao comprova identidade fisica do equipamento nem a origem historica do IP.
+
+Mostra apenas contagens: alvos com/sem observacao, arquivos fora dos alvos,
+tentativas confirmadas/inconclusivas e estados confirmados. Arquivos de IPs
+fora dos alvos ativos permanecem intactos. Uma conferencia confirmada com alvos
+ausentes nao significa que existam observacoes para todos os servidores.
+
+Confere novamente revisao/alvos SQL e lista/bytes dos arquivos. Mudanca ou erro
+impede confirmar o resultado e o digest. Isso nao cria snapshot atomico entre
+arquivos e SQL, nem confere nesta etapa a projecao normalizada das tabelas
+029/030. Nao executa coleta, ping, escrita, troca de backend ou reinicio web.
