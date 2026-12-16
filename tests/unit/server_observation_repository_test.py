@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from services import server_observation_repository as repository
+from services import server_observation_projection as projection
 
 TARGET = ('REG_TEST', 'PRIVATE_A', '192.0.2.10')
 SECOND = ('REG_TEST', 'PRIVATE_B', '192.0.2.20')
@@ -38,6 +39,10 @@ class Model:
         self.identity = ('sentinel', 'sentinel_collector', 5433)
         self.fail_commit = False
         self.corrupt_return = False
+        self.projection = [(*row, True) for row in projection.rows_for([TARGET, SECOND], payload(), NOW)]
+        self.marker = None
+        self.fail_projection = False
+        self.corrupt_projection = False
 
     @contextmanager
     def connection(self, *, read_only):
@@ -47,12 +52,17 @@ class Model:
         if self.fail_commit:
             raise RuntimeError('PRIVATE_COMMIT_DETAIL')
         self.row = deepcopy(cursor.row)
+        self.projection = deepcopy(cursor.projection)
+        self.marker = deepcopy(cursor.marker)
 
 
 class Cursor:
     def __init__(self, model, read_only):
         self.model, self.read_only = model, read_only
         self.row, self.result = deepcopy(model.row), None
+        self.projection = deepcopy(model.projection)
+        self.marker = deepcopy(model.marker)
+        self.many = []
 
     def cursor(self):
         return self
@@ -71,10 +81,36 @@ class Cursor:
             self.result = self.model.identity
         elif sql.startswith('SELECT pg_catalog.current_setting'):
             self.result = ('read committed',)
+        elif sql.startswith('SELECT pg_catalog.pg_try_advisory_xact_lock'):
+            self.result = (True,)
         elif sql == repository.CATALOG_SQL:
             self.result = deepcopy(self.model.catalog)
         elif sql in (repository.READ_SQL, repository.READ_SQL + ' FOR UPDATE'):
             self.result = deepcopy(self.row)
+        elif sql == projection.REGIONS_SQL:
+            self.many = [(code,) for code in self.model.catalog[2]['regionais']]
+        elif sql == projection.SERVERS_SQL:
+            self.many = [(code, server['id'], server['ip'], server.get('ativo'), True)
+                         for code, region in self.model.catalog[2]['regionais'].items()
+                         for server in region['servidores']]
+        elif sql == projection.ROWS_SQL:
+            self.many = deepcopy(self.projection)
+            if self.model.corrupt_projection and self.marker is not None:
+                self.many = []
+        elif sql.startswith('SELECT id,versao FROM operacional.fontes_conectividade_servidores'):
+            self.result = (projection.SOURCE, 1)
+        elif sql.startswith('UPDATE operacional.conectividade_servidores SET presente_na_captura=false'):
+            self.projection = [(*row[:-1], False) if row[:3] == params else row for row in self.projection]
+        elif sql.startswith('INSERT INTO operacional.conectividade_servidores'):
+            if self.model.fail_projection:
+                raise RuntimeError('PRIVATE_SQL_DETAIL')
+            if any(row[:3] != params[:3] and row[3] == params[3] and row[-1] for row in self.projection):
+                raise AssertionError('Duplicate current IP')
+            self.projection = [row for row in self.projection if row[:3] != params[:3]] + [(*params, True)]
+        elif sql.startswith('INSERT INTO operacional.sincronizacoes_conectividade_servidores'):
+            if self.model.fail_projection:
+                raise RuntimeError('PRIVATE_SQL_DETAIL')
+            self.marker = deepcopy(params)
         else:
             if self.read_only:
                 raise AssertionError('Write in read-only transaction')
@@ -93,6 +129,9 @@ class Cursor:
 
     def fetchone(self):
         return self.result
+
+    def fetchall(self):
+        return self.many
 
 
 class ServerObservationRepositoryTest(unittest.TestCase):

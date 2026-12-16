@@ -14,6 +14,8 @@ from core.secret_store import _InterprocessFileLock
 from services.server_connectivity_signal import request_sync
 from services import server_connectivity_reader
 from services import server_connectivity_read_audit
+from services import server_observation_storage as observation_storage
+from services.server_observation_repository import ServerObservationError
 from services.request_timing import timed_stage
 
 
@@ -57,6 +59,8 @@ def _read(path):
 
 
 def _write(path, data):
+    if (len(path.stem) == 64 and path.suffix == '.json' and observation_storage.enabled()):
+        raise ServerObservationError('conflito')
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, temporary = tempfile.mkstemp(prefix='.ping-', suffix='.tmp', dir=path.parent)
     try:
@@ -71,6 +75,8 @@ def _write(path, data):
 
 
 def read_observation(ip):
+    if observation_storage.enabled():
+        return observation_storage.read_address(ip)
     try:
         return _read(_path(ip))
     except ValueError:
@@ -83,7 +89,9 @@ def _collect(ip, max_age=REUSE_SECONDS, requested_at=None, notify=True):
     path = _path(ip)
     # Recheck after locking: concurrent callers share even an unsuccessful attempt.
     with _InterprocessFileLock(path.with_suffix('.lock'), timeout=30):
-        previous = _read(path)
+        primary = observation_storage.enabled()
+        publication = observation_storage.begin(ip) if primary else None
+        previous = publication.previous if primary else _read(path)
         if previous:
             age = (datetime.now(timezone.utc) - datetime.fromisoformat(previous['tentativa_em'])).total_seconds()
             if age < max_age or (requested_at and datetime.fromisoformat(previous['tentativa_em']) >= requested_at):
@@ -107,9 +115,14 @@ def _collect(ip, max_age=REUSE_SECONDS, requested_at=None, notify=True):
             for field in ('status', 'tempo_resposta', 'erro', 'ultima_verificacao'):
                 if field in previous:
                     observation[field] = previous[field]
-        _write(path, observation)
-        if notify:
-            request_sync()
+        if observation_storage.enabled() != primary:
+            raise ServerObservationError('conflito')
+        if primary:
+            observation = observation_storage.publish(publication, observation)
+        else:
+            _write(path, observation)
+            if notify:
+                request_sync()
         return observation
 
 
@@ -118,7 +131,9 @@ def submit(ip, *, max_age=REUSE_SECONDS, notify=True):
 
 
 def collect(ip):
-    return submit(ip).result()
+    result = submit(ip).result()
+    observation_storage.invalidate()
+    return result
 
 
 def poll_catalog(catalog_path):
@@ -180,7 +195,8 @@ def poll_catalog(catalog_path):
             duracao_segundos=round(monotonic() - started, 2),
         )
         _write(status_path, status)
-        request_sync()
+        if not observation_storage.enabled():
+            request_sync()
         return status
 
 
@@ -222,15 +238,35 @@ def _prefer_newer_observation(local, database):
 def project(server, *, regional=None, audit_surface=None):
     """Overlay observations, preserving identity, maintenance and legacy fallback."""
     item = dict(server)
-    local = read_observation(item.get('ip'))
-    database = server_connectivity_reader.lookup(item, regional)
-    observation = _prefer_newer_observation(local, database)
+    primary = observation_storage.enabled()
+    if primary:
+        database = observation_storage.lookup(item, regional)
+        observation = database
+        # Catalog status is not a substitute for absent primary evidence.
+        for field in ('tentativa_conectividade_em', 'tentativa_em', 'conectividade_desatualizada'):
+            item.pop(field, None)
+        for field in FIELDS:
+            if field != 'status':
+                item.pop(field, None)
+    else:
+        local = read_observation(item.get('ip'))
+        database = server_connectivity_reader.lookup(item, regional)
+        observation = _prefer_newer_observation(local, database)
     if not observation:
+        if primary:
+            protected = item.get('ativo') is False or item.get('em_manutencao') is True or str(item.get('status')).lower() in {
+                'maintenance', 'inativo', 'inactive', 'disabled'}
+            if not protected:
+                item['status'] = 'unknown'
+            item.update(coleta_status_confirmada=False, conectividade_desatualizada=True,
+                        erro='Sem observacao SQL de conectividade para este vinculo')
+            server_connectivity_read_audit.record('postgresql', surface=audit_surface, status_preserved=protected)
+            return item
         server_connectivity_read_audit.record('cadastro', surface=audit_surface)
         return item
     previous = item.get('ultima_verificacao')
     observed = observation.get('ultima_verificacao')
-    if previous and observed:
+    if not primary and previous and observed:
         try:
             before = datetime.fromisoformat(str(previous))
             after = datetime.fromisoformat(observed)
@@ -245,6 +281,8 @@ def project(server, *, regional=None, audit_surface=None):
     protected = item.get('ativo') is False or item.get('em_manutencao') is True or str(item.get('status')).lower() in {
         'maintenance', 'inativo', 'inactive', 'disabled',
     }
+    if primary and 'status' not in observation and not protected:
+        item['status'] = 'unknown'
     for field in FIELDS:
         if field in observation and not (protected and field == 'status'):
             item[field] = observation[field]
@@ -272,3 +310,9 @@ def verificar_online(ip, evidencia=None):
             'tempo_resposta', 'ultima_verificacao',
         )})
     return observation.get('coleta_status_confirmada') is True and observation.get('status') == 'online'
+
+
+def project_many(servers, *, regional=None, audit_surface=None):
+    with observation_storage.batch():
+        return [project(server, regional=regional or server.get('regional'), audit_surface=audit_surface)
+                for server in servers]

@@ -31,6 +31,9 @@ def request_sync():
     """Persist only a random notification; cache publication must happen first."""
     temporary = None
     try:
+        from services.server_observation_storage import enabled as primary_enabled
+        if primary_enabled():
+            return False
         if os.environ.get('COMPUTERNAME', '').upper() != 'RIGEL':
             return False
         config = json.loads(CONFIG_PATH.read_text(encoding='utf-8-sig'))

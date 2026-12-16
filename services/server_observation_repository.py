@@ -41,6 +41,11 @@ def _name(address):
 def validate_observations(payload):
     try:
         report = simulate(payload, now=datetime.now(timezone.utc), allow_empty=True)
+        for observation in payload.values():
+            if ((observation.get('status') is None) != (observation.get('ultima_verificacao') is None)
+                    or (observation.get('status') is None and observation.get('tempo_resposta') is not None)
+                    or (observation['coleta_status_confirmada'] is True and observation.get('erro_coleta_codigo') is not None)):
+                raise ValueError()
         if report['arquivos_observacao'] > 10000 or len(json.dumps(payload, ensure_ascii=True).encode()) > 32_000_000:
             raise ValueError()
     except (ValueError, TypeError, OverflowError, RecursionError, UnicodeError):
@@ -71,7 +76,7 @@ def _catalog(cursor, revision):
     if row is None or len(row) != 3 or type(row[0]) is not int or row[0] != 1 or row[1] != revision:
         raise ServerObservationError('conflito')
     try:
-        return _targets(row[2])
+        return _targets(row[2], allow_empty=True)
     except (ValueError, TypeError):
         raise ServerObservationError('conflito') from None
 
@@ -114,8 +119,8 @@ class ServerObservationRepository:
                     (self._identity_validator or _identity)(cursor)
                     if write:
                         # Serialize against changes to regional/ID/IP before locking observations.
-                        from services.regional_structure_write_guard import lock_regional_writes
-                        lock_regional_writes(cursor)
+                        from services.server_observation_write_guard import lock_observation_writes
+                        lock_observation_writes(cursor)
                     yield cursor
         except ServerObservationError:
             raise
@@ -128,6 +133,18 @@ class ServerObservationRepository:
             cursor.execute(READ_SQL)
             snapshot = _decode(cursor.fetchone())
         return snapshot
+
+    def read_bound(self):
+        with self._cursor() as cursor:
+            cursor.execute(CATALOG_SQL)
+            row = cursor.fetchone()
+            if row is None or type(row[0]) is not int or row[0] != 1:
+                raise ServerObservationError('conflito')
+            _revision(row[1])
+            targets = _targets(row[2], allow_empty=True)
+            cursor.execute(READ_SQL)
+            snapshot = _decode(cursor.fetchone())
+        return snapshot, row[1], targets
 
     def initialize(self, payload, *, expected_catalog_revision, verify_source):
         _revision(expected_catalog_revision)
@@ -142,7 +159,11 @@ class ServerObservationRepository:
                            'VALUES (1,1,%s::jsonb) RETURNING version,revisao,observacoes',
                            (json.dumps(payload, ensure_ascii=True, allow_nan=False),))
             snapshot = _decode(cursor.fetchone())
-            if snapshot.revision != 1 or snapshot.payload != payload or verify_source() is not True:
+            if snapshot.revision != 1 or snapshot.payload != payload:
+                raise ServerObservationError('conflito')
+            from services.server_observation_projection import write_projection
+            write_projection(cursor, targets, payload)
+            if verify_source() is not True:
                 raise ServerObservationError('conflito')
         return snapshot
 
@@ -159,7 +180,8 @@ class ServerObservationRepository:
         if expected_previous is not None:
             expected_previous = validate_observations({name: expected_previous})[name]
         with self._cursor(write=True) as cursor:
-            if target not in _catalog(cursor, expected_catalog_revision):
+            targets = _catalog(cursor, expected_catalog_revision)
+            if target not in targets:
                 raise ServerObservationError('conflito')
             cursor.execute(READ_SQL + ' FOR UPDATE')
             previous = _decode(cursor.fetchone())
@@ -182,4 +204,6 @@ class ServerObservationRepository:
             result = _decode(cursor.fetchone())
             if result.revision != previous.revision + 1 or result.payload != payload:
                 raise ServerObservationError('conflito')
+            from services.server_observation_projection import write_projection
+            write_projection(cursor, targets, payload)
         return result

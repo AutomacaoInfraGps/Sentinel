@@ -111,6 +111,12 @@ COMMIT;
     Set-Acl -LiteralPath $folder -AclObject $acl
     $dump = Join-Path $folder 'sentinel.dump'
     $frozen = Join-Path $folder 'observacoes-servidores.json'
+    $stage = 'backup'
+    Invoke-Pg 'pg_dump.exe' @('-h', '127.0.0.1', '-p', '5433', '-U', 'sentinel_admin',
+        '-W', '-Fc', '--file', $dump, 'sentinel')
+    if ((Get-Item -LiteralPath $dump).Length -le 0) { throw 'Backup vazio.' }
+    & (Join-Path $bin 'pg_restore.exe') --list $dump | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'Catalogo do backup ilegivel.' }
     $stage = 'origem_congelada'
     $output = & $python -B -X utf8 $migration --freeze-to $frozen
     if ($LASTEXITCODE -ne 0) { throw 'Simulacao nao confirmada.' }
@@ -120,17 +126,11 @@ COMMIT;
     $output | Write-Output
     if (-not $ExpectedDigest) {
         if ((Read-Host 'Confira as contagens acima. Digite ENSAIAR para testar apenas no banco isolado') -cne 'ENSAIAR') {
-            throw 'Ensaio cancelado antes do backup e da criacao do banco isolado.'
+            throw 'Ensaio cancelado antes da criacao do banco isolado.'
         }
         $ExpectedDigest = [string]$simulation.digest_carga
     }
 
-    $stage = 'backup'
-    Invoke-Pg 'pg_dump.exe' @('-h', '127.0.0.1', '-p', '5433', '-U', 'sentinel_admin',
-        '-W', '-Fc', '--file', $dump, 'sentinel')
-    if ((Get-Item -LiteralPath $dump).Length -le 0) { throw 'Backup vazio.' }
-    & (Join-Path $bin 'pg_restore.exe') --list $dump | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw 'Catalogo do backup ilegivel.' }
     $stage = 'criacao_banco_isolado'
     Invoke-Pg 'createdb.exe' @('-h', '127.0.0.1', '-p', '5433', '-U', 'sentinel_admin',
         '-W', '--template=template0', '--owner=sentinel_admin', $database)

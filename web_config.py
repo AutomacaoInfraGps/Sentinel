@@ -118,6 +118,7 @@ from maintenance_status import (
 )
 from operational_state import load_operational_state, publish_group_records, publish_map_snapshot
 from services import server_connectivity
+from services.server_observation_repository import ServerObservationError
 from services import fortimanager_vpn_reader
 from services import switch_reader
 from notification_center import (
@@ -282,6 +283,14 @@ def firewall_observation_unavailable(error):
     status = {'conflito': 409, 'dados_invalidos': 400}.get(error.code, 503)
     return jsonify({'success': False, 'code': error.code,
                     'message': 'Observacoes de firewalls nao confirmadas. Sem fallback local; confira antes de repetir.'}), status
+
+
+@app.errorhandler(ServerObservationError)
+def server_observation_unavailable(error):
+    status = {'conflito': 409, 'dados_invalidos': 400}.get(error.code, 503)
+    return jsonify({'success': False, 'code': error.code,
+                    'message': 'Conectividade SQL nao confirmada. Confira o estado antes de repetir.'}), status
+
 
 @login_manager.user_loader
 @timed_stage('user_session')
@@ -5504,7 +5513,7 @@ def api_mapa_dados():
         dados["cache_status"] = "fresh"
         dados["cache_idade_segundos"] = 0
         return jsonify(_mapa_filtrar_payload_leitura(dados))
-    except (AdminObservationError, FirewallObservationError, SwitchObservationError):
+    except (AdminObservationError, FirewallObservationError, SwitchObservationError, ServerObservationError):
         raise
     except Exception as exc:
         current_app.logger.exception("Falha ao montar dados do mapa")
@@ -5706,7 +5715,7 @@ def _fresh_operational_records(
         return []
     records = [dict(item) for item in (group_data.get("records") or [])]
     if group == 'servidores':
-        records = [server_connectivity.project(item, regional=regional or item.get('regional')) for item in records]
+        records = server_connectivity.project_many(records, regional=regional)
     if has_request_context() and current_user.is_authenticated:
         records = filter_records(
             records,
@@ -5759,8 +5768,8 @@ def _reconcile_notification_servers(operational_servers):
             item = project_record(item, regional=regional_code, audit_surface='notificacoes')
         except Exception:
             pass
-        reconciled.append(server_connectivity.project(item, regional=regional_code, audit_surface='notificacoes'))
-    return reconciled
+        reconciled.append(item)
+    return server_connectivity.project_many(reconciled, audit_surface='notificacoes')
 
 
 @timed_stage('notification_switches')
@@ -13353,7 +13362,7 @@ def api_testar_servidor_regional(codigo_regional, id_servidor):
             "message": "Verificacao de conectividade concluida"
         })
 
-    except RegionalStructureError:
+    except (RegionalStructureError, ServerObservationError):
         raise
     except Exception as e:
         return jsonify({"success": False, "message": str(e)}), 500
@@ -14385,9 +14394,14 @@ def api_testar_todos_servidores(codigo_regional):
         warning_count = 0  # mantido por compatibilidade
 
         pendentes = [
-            server_connectivity.submit(servidor.get('ip')) if servidor.get('ip') else None
+            server_connectivity.submit(servidor.get('ip'))
+            if servidor.get('ip') and servidor.get('ativo') is not False else None
             for servidor in servidores
         ]
+        for pendente in pendentes:
+            if pendente is not None:
+                pendente.result()
+        server_connectivity.observation_storage.invalidate()
         for servidor, pendente in zip(servidores, pendentes):
             servidor_id = servidor.get("id")
             ip = servidor.get("ip")
@@ -14404,6 +14418,13 @@ def api_testar_todos_servidores(codigo_regional):
                 "timestamp": servidor.get('ultima_verificacao')
             }
 
+            if servidor.get('ativo') is False:
+                resultado.update(status='inativo', coleta_status_confirmada=False,
+                                 erro='Servidor inativo; verificacao nao executada')
+                warning_count += 1
+                resultados.append(resultado)
+                continue
+
             if not ip:
                 resultado["erro"] = "Servidor sem IP"
                 resultado['status'] = servidor.get('status') or 'unknown'
@@ -14413,7 +14434,6 @@ def api_testar_todos_servidores(codigo_regional):
                 resultados.append(resultado)
                 continue
 
-            pendente.result()
             observado = server_connectivity.project(servidor, regional=codigo_regional)
             for campo in server_connectivity.FIELDS:
                 if campo in observado:
@@ -14441,7 +14461,7 @@ def api_testar_todos_servidores(codigo_regional):
             }
         })
 
-    except RegionalStructureError:
+    except (RegionalStructureError, ServerObservationError):
         raise
     except Exception as e:
         return jsonify({"success": False, "message": f"Erro interno: {str(e)}"}), 500

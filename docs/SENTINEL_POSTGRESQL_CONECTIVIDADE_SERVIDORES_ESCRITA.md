@@ -94,12 +94,13 @@ A conferencia real do Rigel confirmou 77 alvos ativos na revisao regional 9,
 74 tentativas estavam online e 3 offline, todas confirmadas. O cadastro atual
 tem 77 servidores; a contagem antiga de 76 nao representa arquivo sobrando.
 
-## Repositorio preparado, ainda sem consumidores ativados
+## Repositorio e consumidores preparados, ainda sem ativacao
 
 `services/server_observation_repository.py` preserva o conjunto nativo completo,
 incluindo tentativa, evidencia, estado anterior e texto de erro restrito. A
 migracao 047 cria uma autoridade privada, sem alterar tabelas 029/030, roles
-globais ou permissoes das telas. Nenhum consumidor foi trocado nesta etapa.
+globais ou permissoes das telas. A integracao e opt-in; publicar este codigo
+nao seleciona um backend e nao cria arquivos de configuracao.
 
 Inicializacao exige todos os arquivos dos alvos ativos, sem falta ou sobra,
 revisao regional exata e verificacao final da origem retornando `True`.
@@ -115,9 +116,36 @@ exatamente o ultimo estado confirmado, sem inventar offline ou uma medicao.
 Primeira tentativa inconclusiva pode permanecer sem estado confirmado.
 
 Os arquivos continuam sendo observacoes de endereco, sem prova da identidade
-fisica de quem respondeu. A integracao futura ainda precisa manter coerentes
-escritor, leitor, projecao SQL existente e controles do monitor. Este pacote
-nao autoriza selecionar o novo backend nem interromper escritores.
+fisica de quem respondeu. As observacoes completas e sua projecao 029/030 sao
+gravadas na mesma transacao. Falha de escrita ou conferencia da projecao
+reverte ambas. A fonte inicial 029 permanece imutavel, e registros retirados
+do cadastro mantem o historico; IP novo sem confirmacao nao recebe o resultado
+do endereco anterior. Observacoes sem alvo atual permanecem no agregado privado.
+
+Os escritores legados manual, inicial e automatico usam a mesma trava. Depois
+que a autoridade 047 tem uma linha, publicacoes legadas sao recusadas pelo
+estado SQL, mesmo sem as flags locais. A integracao nao muda roles globais.
+
+`services/server_observation_storage.py` exige o par completo
+`instance/server-observation-storage.json` (`backend: postgresql`) e
+`instance/server-observation-sql-only.json` (`version: 1`), Rigel e modo de
+producao. Par parcial, invalido ou indisponivel falha sem fallback JSON.
+Esses arquivos nao sao instalados pelo ensaio.
+
+No modo SQL, o coletor captura o vinculo e a observacao anterior antes do ping;
+so retorna uma nova observacao depois da confirmacao transacional. Leitores
+consultam autoridade e cadastro no mesmo snapshot SQL, sem abrir JSON nativo
+nem usar o leitor opcional antigo. A mesma requisicao ou lote explicito de
+projecao reutiliza um snapshot; outro lote consulta novamente. Nao existe
+cache global que sobreviva a erro SQL e substitua uma leitura recusada.
+
+Estado ausente e exibido como desconhecido, sem herdar status/medicao do
+cadastro. Manutencao e inatividade continuam protegidas. Atualizacao em lote
+aguarda todas as tentativas antes de projetar resultados e pula inativos.
+Erro SQL ou conflito nao retorna sucesso e nao cria arquivo nativo de fallback.
+O sinal de espelhamento e o leitor opcional antigo ficam desabilitados no modo
+primario. Locks e `_monitor_status.json` continuam sendo controles locais,
+separados das observacoes; eles nao provam confirmacao de equipamento.
 
 ## Ensaio isolado com rollback obrigatorio
 
@@ -126,12 +154,14 @@ nao autoriza selecionar o novo backend nem interromper escritores.
 ```
 
 O script confere Rigel e a conta Windows da tarefa web, cria uma pasta restrita,
-congela os arquivos nativos e exibe contagens atuais. Digitar `ENSAIAR` aprova
+faz um backup de `sentinel`, congela os arquivos nativos e exibe contagens atuais.
+A copia nativa e feita depois do dump para evitar trazer evidencia anterior
+ao espelho restaurado. Digitar `ENSAIAR` aprova
 esse conjunto; nao fixar o digest antigo de uma coleta que continua atualizando.
 A copia tem formato agregado apenas para transporte e preserva todos os campos
 e nomes nativos. Os arquivos operacionais nao sao modificados.
 
-Depois faz um backup de `sentinel`, cria banco novo restrito de nome
+Depois cria banco novo restrito de nome
 `sentinel_server_observation_rehearsal_...`, restaura o dump com permissoes e
 aplica 047 somente nesse banco. Usa a credencial SQL existente do coletor,
 sem pedir chave nova ou acessar credenciais dos servidores.
@@ -139,8 +169,17 @@ sem pedir chave nova ou acessar credenciais dos servidores.
 Testa a inicializacao pelo repositorio real na copia restaurada, com rollback e
 fechamento obrigatorios de cada conexao, inclusive em falha. Confere autoridade
 vazia depois e fingerprint privado do cadastro regional, servidores e tabelas
-de conectividade antes/depois. Fingerprints e conteudo restrito nao sao impressos.
-Ainda nao testa consumidores nem publicacao normalizada na mesma transacao.
+de conectividade e marcador 030 antes/depois. Fingerprints e conteudo restrito
+nao sao impressos. A inicializacao agora tambem escreve e confere a projecao
+normalizada na mesma transacao, antes do rollback. Nao executa consumidores
+reais nem pinga equipamentos no ensaio.
+
+O primeiro ensaio real aprovado foi
+`sentinel_server_observation_rehearsal_20261216_095207_160`, com copia restrita
+em `E:\Sentinel\PostgreSQL\backups\server-observation-rehearsal-20261216_095207_160`.
+Confirmou 77 observacoes (74 online, 3 offline), revisao regional 9, rollback
+e preservacao do cadastro/espelho. Aquela execucao precedeu a integracao
+transacional da projecao; nao comprova esta gravacao conjunta nem ativacao.
 
 O banco isolado, dump e copia restrita sao mantidos. Nenhum banco e removido,
 backend e selecionado ou servico/equipamento e acionado pelo ensaio. A web e os

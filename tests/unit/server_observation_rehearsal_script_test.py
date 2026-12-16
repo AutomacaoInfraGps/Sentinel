@@ -63,6 +63,8 @@ class ServerObservationRehearsalContractTest(unittest.TestCase):
                         script.index("Invoke-Pg 'createdb.exe'"))
         self.assertLess(script.index('REVOKE ALL ON DATABASE'), script.index("Invoke-Pg 'pg_restore.exe'"))
         self.assertIn("OR to_regclass('operacional.server_observation_runtime') IS NOT NULL", script)
+        self.assertLess(script.index("Invoke-Pg 'pg_dump.exe'"),
+                        script.index('$migration --freeze-to $frozen'))
 
 
 if __name__ == '__main__':

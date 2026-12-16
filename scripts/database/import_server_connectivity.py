@@ -89,6 +89,8 @@ def write_catalog(connection, catalog, *, progress=None):
         cursor.execute("SET LOCAL lock_timeout='5s'")
         cursor.execute("SET LOCAL statement_timeout='30s'")
         _identity(cursor)
+        from services.server_observation_write_guard import require_legacy_writer
+        require_legacy_writer(cursor)
         cursor.execute('SELECT pg_try_advisory_xact_lock(%s,%s)', LOCK)
         if cursor.fetchone() != (True,):
             raise ImportErrorSafe('Outra carga de conectividade em andamento.')

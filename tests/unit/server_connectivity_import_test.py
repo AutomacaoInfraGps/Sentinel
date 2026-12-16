@@ -50,6 +50,14 @@ class Cursor:
             self.answer = []
         elif sql.startswith('SELECT current_database()'):
             self.answer = [('sentinel', 'sentinel_collector', 5433)]
+        elif sql.startswith('SELECT pg_catalog.current_setting'):
+            self.answer = [('read committed',)]
+        elif sql.startswith('SELECT pg_catalog.pg_advisory_xact_lock'):
+            self.answer = [(None,)]
+        elif sql.startswith('SELECT pg_catalog.pg_try_advisory_xact_lock'):
+            self.answer = [(self.locked,)]
+        elif sql.startswith('SELECT pg_catalog.to_regclass'):
+            self.answer = [(False,)]
         elif sql.startswith('SELECT pg_try_advisory_xact_lock'):
             self.answer = [(self.locked,)]
         elif sql.startswith('SELECT codigo FROM operacional.regionais'):

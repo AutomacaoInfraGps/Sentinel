@@ -103,7 +103,8 @@ def fingerprint(repo):
     state = []
     with repo._cursor() as cursor:
         for table in ('estrutura_regional_runtime', 'servidores',
-                      'fontes_conectividade_servidores', 'conectividade_servidores'):
+                      'fontes_conectividade_servidores', 'conectividade_servidores',
+                      'sincronizacoes_conectividade_servidores'):
             cursor.execute('SELECT * FROM operacional.' + table)
             state.append(sorted(json.dumps(row, ensure_ascii=True, default=str) for row in cursor.fetchall()))
     return hashlib.sha256(json.dumps(state, ensure_ascii=True).encode()).digest()
@@ -145,6 +146,7 @@ def rehearse(repo, path, expected_digest):
                   revisao_cadastro_sql=revision, rollback_confirmado=True, commit_executado=False,
                   cadastro_regional_acessado=True, vinculos_com_cadastro_ou_sql_validados=True,
                   arquivos_fora_dos_alvos_atuais_identificados=True,
+                  projecao_normalizada_conferida=True,
                   cadastro_e_espelho_anteriores_preservados=True, backend_alterado=False)
     return report
 

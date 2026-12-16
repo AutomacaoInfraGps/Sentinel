@@ -9,6 +9,7 @@ from unittest.mock import Mock, patch
 
 from flask import Flask, g, has_request_context, request
 import services
+from services import server_connectivity
 from services.request_timing import configure_request_timing, notification_timing, timed_stage
 
 
@@ -69,7 +70,7 @@ class NotificationNavigationPerformanceTest(unittest.TestCase):
             {'gerenciador_regionais': manager, 'datetime': datetime, 'timezone': timezone,
              '_display_regional_catalog': lambda: manager.recarregar_regionais()['regionais']},
         )
-        with patch.object(services, 'server_connectivity', SimpleNamespace(project=projection), create=True):
+        with patch.object(server_connectivity, 'project', projection):
             result = namespace['_reconcile_notification_servers'](servers)
         manager.recarregar_regionais.assert_called_once_with()
         self.assertEqual(len(result), 76)
