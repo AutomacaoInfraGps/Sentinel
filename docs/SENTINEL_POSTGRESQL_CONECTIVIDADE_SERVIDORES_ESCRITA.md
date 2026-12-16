@@ -248,3 +248,24 @@ do antigo leitor opcional como prova de prontidao primaria. A opcao
 `audit_readers.py --check-server-observation` inclui a conferencia SQL explicita;
 nenhum desses comandos executa coletor, consulta equipamento ou acessa
 credenciais de servidores.
+
+## Resultado operacional do corte
+
+O corte real foi concluido em
+`E:\Sentinel\PostgreSQL\backups\server-observation-cutover-20261216_142833_975`.
+Foram confirmadas 77 observacoes, revisao regional 12, commit, projecao e
+retirada dos 77 arquivos nativos. O backend passou a PostgreSQL exclusivo e
+a web retornou HTTP 200. A captura do corte declarou 71 online e 6 offline;
+isso nao e uma afirmacao permanente da saude dos servidores.
+
+Uma conferencia posterior confirmou cadastro SQL com 52 regionais e 77
+servidores, sem leitura do cadastro JSON. A autoridade de conectividade estava
+na revisao 617, com os 77 alvos observados e projecao consistente, confirmando
+gravacoes posteriores ao corte. Revisoes individuais nao sao coletas completas.
+
+Foi encontrado um conflito na selecao de switches dos cards regionais: a tela
+misturava um inventario operacional separado com a autoridade SQL de switches.
+Os 173 switches/vinculos SQL estavam consistentes. A leitura dos cards foi
+corrigida para selecionar diretamente a autoridade e os vinculos SQL, sem
+alterar dados ou flags. O operador confirmou que a pagina voltou a aparecer
+apos a atualizacao. Nao repetir a carga de conectividade para tratar outras telas.
