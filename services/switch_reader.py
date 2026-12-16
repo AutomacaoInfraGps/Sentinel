@@ -462,6 +462,24 @@ def _project_primary(records, keys, *, regional_scope):
     return metadata(result)
 
 
+def primary_regional_groups(codes):
+    """Build regional inventory from one authoritative snapshot and its SQL bindings."""
+    from copy import deepcopy
+    from services import switch_observation_storage as storage
+    from services.switch_observation_repository import source_identity
+    snapshot, bindings = storage.read_projection()
+    groups = {code: [] for code in codes}
+    for name, item in snapshot.payload.items():
+        code = bindings[source_identity(name, item)]
+        if code not in groups:
+            continue
+        record = deepcopy(item)
+        record['host'] = name
+        record['regional'] = code
+        groups[code].append(record)
+    return groups
+
+
 def start_reader(logger=None):
     global _worker
     if not allowed_runtime():

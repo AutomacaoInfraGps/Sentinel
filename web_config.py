@@ -6573,7 +6573,7 @@ def listar_regionais():
         log_stage("template")
         return response
         
-    except RegionalStructureError:
+    except (RegionalStructureError, SwitchObservationError, ServerObservationError):
         raise
     except Exception as e:
         flash(f'Erro ao carregar regionais: {str(e)}', 'error')
@@ -6664,6 +6664,11 @@ def _agrupar_switches_operacionais_atuais(
     regionais_configuradas=None,
     available_regionals=None,
 ):
+    from services import switch_observation_storage
+    if switch_observation_storage.enabled():
+        if regionais_configuradas is None:
+            regionais_configuradas = _display_regional_catalog()
+        return switch_reader.primary_regional_groups(regionais_configuradas)
     switches_operacionais = _fresh_operational_records(
         "switches",
         state=operational_state,
@@ -6977,7 +6982,7 @@ def detalhar_regional(codigo_regional):
         log_stage("template")
         return response
 
-    except RegionalStructureError:
+    except (RegionalStructureError, SwitchObservationError, ServerObservationError):
         raise
     except Exception as e:
         flash(f'Erro ao carregar regional: {str(e)}', 'error')

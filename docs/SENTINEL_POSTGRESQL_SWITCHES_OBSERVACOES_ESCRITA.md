@@ -256,3 +256,21 @@ O retorno final confirmou novas gravacoes; a prontidao nao comprova saude real
 de todos os equipamentos nem CRUD local pelo navegador. Cadastro/exclusao local
 foram cobertos por testes sinteticos, sem afirmar que o operador os executou.
 Nao repetir carga/046, remover flags ou restaurar JSON para seguir a outro dominio.
+
+## Inventario primario nos cards regionais
+
+Com a autoridade SQL ativa, os cards e o detalhe regional selecionam switches
+diretamente do agregado e dos vinculos SQL lidos no mesmo snapshot. A selecao
+nao usa IDs de um snapshot operacional separado nem tenta adivinhar o vinculo
+por aliases. Isso evita conflito ao projetar inventario antigo contra a
+autoridade atual. Nomes de exibicao e metadados manuais continuam sendo
+aplicados depois da selecao; registros sem vinculo ou fora dos codigos pedidos
+nao sao adicionados a tela.
+
+Falhas tipadas de switches ou conectividade nao sao convertidas em uma pagina
+de regionais vazia: seguem o tratamento HTTP de indisponibilidade/conflito.
+Um teste do caminho completo usa a rota e o template reais, com 52 regionais,
+77 servidores e 173 switches SQL, e um inventario operacional antigo recusado.
+A correcao e somente de leitura; nao exige carga, reparo de dados ou troca de
+backend. Na conferencia real do incidente, os 173 registros e vinculos estavam
+consistentes na revisao 351, e o cadastro SQL preservava as 52 regionais.
