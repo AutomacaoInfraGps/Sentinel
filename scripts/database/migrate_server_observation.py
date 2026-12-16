@@ -151,18 +151,100 @@ def rehearse(repo, path, expected_digest):
     return report
 
 
+def inspect_database(repo, *, expected=None):
+    try:
+        repo.read()
+    except repository.ServerObservationError as error:
+        if error.code != 'nao_inicializado' or expected is not None:
+            raise
+        return {'autoridade_inicializada': False, 'destino_vazio': True,
+                'cadastro_json_lido': False}
+    snapshot, revision, targets = repo.read_bound(verify_projection=True)
+    if expected is not None and snapshot.payload != expected:
+        raise repository.ServerObservationError('conflito')
+    report = source.simulate(snapshot.payload, now=datetime.now(timezone.utc), allow_empty=True)
+    report.pop('cofre_acessado', None)
+    report.update(modo='conferencia_sql_somente_leitura', postgresql_acessado=True,
+                  autoridade_inicializada=True, relatorio_sql_validado=True,
+                  projecao_normalizada_conferida=True, revisao=snapshot.revision,
+                  revisao_cadastro_sql=revision, alvos_ativos=len(targets),
+                  cadastro_json_lido=False, credencial_sql_existente_utilizada=True,
+                  cadastro_regional_acessado=True, vinculos_com_cadastro_ou_sql_validados=True,
+                  credenciais_servidores_acessadas=False,
+                  alvos_sem_observacao=sum(repository._name(address) not in snapshot.payload for _, _, address in targets),
+                  conteudo_integral_confere_com_origem=True if expected is not None else None)
+    return report
+
+
+def verify_native(payload, retired=None):
+    native = {path.name: path for path in source._files(source.SOURCE_PATH)}
+    withdrawn = {path.name: path for path in source._files(retired)} if retired is not None and retired.exists() else {}
+    if set(native) & set(withdrawn) or set(native) | set(withdrawn) != set(payload):
+        raise repository.ServerObservationError('conflito')
+    for name, path in {**native, **withdrawn}.items():
+        if source.load(source._read(path)) != payload[name]:
+            raise repository.ServerObservationError('conflito')
+    return {'origem_nativa_confere': True, 'arquivos_nativos_presentes': len(native),
+            'arquivos_retirados_confirmados': len(withdrawn), 'arquivos_modificados': False}
+
+
+def apply(repo, path, expected_digest):
+    from services.server_observation_storage import enabled
+    from scripts.database.migrate_vm_runtime import require_stopped_web
+    payload = read_bundle(path)
+    summary = source.simulate(payload, now=datetime.now(timezone.utc))
+    if summary['digest_carga'] != expected_digest or enabled():
+        raise repository.ServerObservationError('conflito')
+    require_stopped_web()
+    verify_native(payload)
+    require_empty(repo)
+    with repo._cursor() as cursor:
+        cursor.execute(repository.CATALOG_SQL)
+        row = cursor.fetchone()
+        if row is None or len(row) != 3 or row[0] != 1:
+            raise repository.ServerObservationError('conflito')
+        revision = row[1]
+    def verify():
+        require_stopped_web()
+        if enabled() or read_bundle(path) != payload:
+            raise repository.ServerObservationError('conflito')
+        verify_native(payload)
+        return True
+    result = repo.initialize(payload, expected_catalog_revision=revision, verify_source=verify)
+    if result.revision != 1 or result.payload != payload:
+        raise repository.ServerObservationError('conflito')
+    summary.pop('cofre_acessado', None)
+    summary.update(modo='carga_sql_confirmada', postgresql_acessado=True,
+                   revisao=result.revision, revisao_cadastro_sql=revision,
+                   commit_executado=True, projecao_normalizada_conferida=True,
+                   credencial_sql_existente_utilizada=True)
+    return summary
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    modes = parser.add_mutually_exclusive_group(required=True)
+    modes = parser.add_mutually_exclusive_group()
     modes.add_argument('--freeze-to', type=Path)
     modes.add_argument('--rehearse-db')
+    modes.add_argument('--check-database', action='store_true')
+    modes.add_argument('--apply', action='store_true')
+    modes.add_argument('--verify-native', action='store_true')
     parser.add_argument('--source', type=Path)
     parser.add_argument('--expected-digest')
+    parser.add_argument('--verify-source', action='store_true')
+    parser.add_argument('--retired-directory', type=Path)
+    parser.add_argument('--writers-stopped', action='store_true')
+    parser.add_argument('--runtime-account-confirmed', action='store_true')
     args = parser.parse_args(argv)
-    stage = 'validacao_contexto'
+    stage, commit_possible = 'validacao_contexto', False
     try:
-        if (os.environ.get('COMPUTERNAME', '').upper() != 'RIGEL'
+        sql_or_freeze = args.freeze_to is not None or args.rehearse_db is not None or args.check_database or args.apply or args.verify_native
+        if sql_or_freeze and (os.environ.get('COMPUTERNAME', '').upper() != 'RIGEL'
                 or os.environ.get('SENTINEL_RUNTIME_MODE', 'production').strip().lower() != 'production'):
+            raise ValueError()
+        if args.verify_source and not args.check_database:
+            raise ValueError()
+        if args.retired_directory is not None and not args.verify_native:
             raise ValueError()
         if args.freeze_to is not None:
             if args.source is not None or args.expected_digest is not None:
@@ -171,16 +253,47 @@ def main(argv=None):
             report = freeze(source.SOURCE_PATH, args.freeze_to)
             report.update(modo='copia_congelada_observacoes_servidores', arquivos_modificados=True,
                           arquivos_origem_modificados=False)
-        else:
+        elif args.check_database:
+            stage = 'conferencia_sql'
+            expected = read_bundle(args.source) if args.verify_source and args.source is not None else None
+            if args.verify_source and expected is None:
+                raise ValueError()
+            report = inspect_database(repository.ServerObservationRepository(), expected=expected)
+        elif args.verify_native:
+            stage = 'conferencia_arquivos_nativos'
+            if args.source is None:
+                raise ValueError()
+            report = verify_native(read_bundle(args.source), args.retired_directory)
+        elif args.rehearse_db is not None or args.apply:
             if (args.source is None or not isinstance(args.expected_digest, str)
                     or not re.fullmatch('[0-9a-f]{64}', args.expected_digest)):
                 raise ValueError()
-            repo = rehearsal_repository(args.rehearse_db)
-            stage = 'ensaio_sql_isolado'
-            report = rehearse(repo, args.source, args.expected_digest)
+            if args.apply:
+                if not args.writers_stopped or not args.runtime_account_confirmed:
+                    raise ValueError()
+                # A reviewed frozen bundle must stay in a cutover folder, not a temp/current directory.
+                parent = args.source.resolve().parent
+                if (parent.parent != Path('E:/Sentinel/PostgreSQL/backups') or
+                        not re.fullmatch('server-observation-cutover-[0-9]{8}_[0-9]{6}_[0-9]{3}', parent.name)
+                        or args.source.name != 'observacoes-servidores-antes-corte.json'):
+                    raise ValueError()
+                stage = 'inicializacao_sql'
+                commit_possible = True
+                report = apply(repository.ServerObservationRepository(), args.source, args.expected_digest)
+            else:
+                repo = rehearsal_repository(args.rehearse_db)
+                stage = 'ensaio_sql_isolado'
+                report = rehearse(repo, args.source, args.expected_digest)
+        else:
+            stage = 'simulacao_copia'
+            if args.source is None:
+                raise ValueError()
+            report = source.simulate(read_bundle(args.source), now=datetime.now(timezone.utc), allow_empty=True)
     except Exception:
         print(json.dumps({'modo': 'operacao_nao_confirmada', 'etapa': stage,
-                          'backend_alterado': False, 'commit_executado': False,
+                          'backend_alterado': False,
+                          'resultado_de_commit_incerto_possivel': commit_possible,
+                          'commit_executado': None if commit_possible else False,
                           'dados_sensiveis_exportados': False}))
         return 1
     print(json.dumps(report, ensure_ascii=True, indent=2))

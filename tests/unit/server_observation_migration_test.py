@@ -125,9 +125,11 @@ class ServerObservationMigrationTest(unittest.TestCase):
                 migration.rehearse(repo, path, digest)
         self.assertIsNone(model.row)
 
-    def test_cli_refuses_production_apply_and_sanitizes_failures_without_claiming_success(self):
-        with patch('sys.stderr', io.StringIO()), self.assertRaises(SystemExit):
-            migration.main(['--apply'])
+    def test_cli_requires_explicit_apply_context_and_sanitizes_failures_without_claiming_success(self):
+        with patch.dict('os.environ', {'COMPUTERNAME': 'RIGEL'}), redirect_stdout(io.StringIO()), \
+                patch.object(migration.repository, 'ServerObservationRepository') as repo:
+            self.assertEqual(migration.main(['--apply']), 1)
+            repo.assert_not_called()
         out = io.StringIO()
         with patch.dict('os.environ', {'COMPUTERNAME': 'OTHER'}), redirect_stdout(out):
             self.assertEqual(migration.main(['--rehearse-db', DATABASE]), 1)

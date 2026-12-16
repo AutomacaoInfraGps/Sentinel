@@ -134,7 +134,7 @@ class ServerObservationRepository:
             snapshot = _decode(cursor.fetchone())
         return snapshot
 
-    def read_bound(self):
+    def read_bound(self, *, verify_projection=False):
         with self._cursor() as cursor:
             cursor.execute(CATALOG_SQL)
             row = cursor.fetchone()
@@ -144,6 +144,10 @@ class ServerObservationRepository:
             targets = _targets(row[2], allow_empty=True)
             cursor.execute(READ_SQL)
             snapshot = _decode(cursor.fetchone())
+            if verify_projection:
+                from services.server_observation_projection import inspect_projection
+                if inspect_projection(cursor, targets, snapshot.payload)[0] is not True:
+                    raise ServerObservationError('conflito')
         return snapshot, row[1], targets
 
     def initialize(self, payload, *, expected_catalog_revision, verify_source):

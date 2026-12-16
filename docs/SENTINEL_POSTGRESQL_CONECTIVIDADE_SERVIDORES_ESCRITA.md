@@ -185,3 +185,66 @@ O banco isolado, dump e copia restrita sao mantidos. Nenhum banco e removido,
 backend e selecionado ou servico/equipamento e acionado pelo ensaio. A web e os
 escritores de producao continuam funcionando. `-SomentePlano` exibe o plano sem
 acessar dados. Testes unitarios usam dados sinteticos somente no desenvolvimento.
+
+## Ensaio conjunto aprovado e ativacao retomavel
+
+Em 16/12/2026, o Rigel confirmou a inicializacao conjunta da autoridade e da
+projecao normalizada em `sentinel_server_observation_rehearsal_20261216_141005_854`.
+Foram 77 observacoes (73 online e 4 offline), revisao regional 12, com
+`projecao_normalizada_conferida: true`, rollback confirmado e cadastro/espelho
+anteriores preservados. O digest aprovado foi
+`de740b57fd695767ca8461105191ba3caeadc27e5879915112821e34139423b1`.
+Este ensaio nao ativou producao nem comprova saude completa dos servidores.
+
+`scripts/database/activate_server_observation.ps1` exige Rigel, elevacao e a
+mesma conta Windows da tarefa `AutomacaoWebStartup`. Confere pasta restrita,
+copia do ensaio e digest aprovado, contexto PostgreSQL e fonte inicial 029/030.
+Depois cria backup novo, desabilita a tarefa, para a web e verifica a parada.
+Outros escritores devem estar pausados conforme a confirmacao do operador.
+
+O script congela a captura atual e pede `CONFIRMAR CARGA`; o digest pode ter
+mudado porque o monitor continua coletando ate a parada. Aplica 047 somente
+se ausente e inicializa somente autoridade vazia, com os arquivos nativos
+equivalentes a copia, cadastro SQL versionado e transacao da projecao.
+Confere depois observacoes e projecao, antes de instalar o par de flags.
+
+Os arquivos de observacao de nome hexadecimal sao movidos individualmente para
+`observacoes-servidores-retiradas` dentro da pasta privada do corte. O script
+confere a uniao dos arquivos ainda presentes e dos ja retirados contra a copia
+congelada, recusando duplicidade, falta ou conteudo divergente. Aplica ACL
+explicita aos retirados antes do reinicio. Mantem locks, `_monitor_status.json`
+e outros arquivos de controle no diretorio original. Nao remove diretorios,
+dados historicos, bancos, roles ou arquivos nao pertencentes a observacoes.
+
+So depois habilita a tarefa, inicia a web, aguarda HTTP 200 e confere a autoridade
+e projecao SQL novamente. HTTP 200 nao comprova uso das telas ou coleta real;
+essas conferencias continuam sendo feitas depois do corte. O dump novo fica
+preservado com catalogo legivel, sem afirmar restauracao testada desse novo dump.
+
+Em falha apos tentativa de carga, nao existe retorno automatico ao JSON.
+`-Retomar -BackupDirectory <pasta-do-corte>` exige o mesmo digest do ensaio e
+confere contexto/copia e SQL antes de decidir se falta carga. Uma carga existente
+nao e repetida. Flags parciais e retirada parcial podem ser concluidas apos a
+conferencia; revisao diferente de 1 ou conteudo divergente impedem retomada
+automatica. A copia congelada e o contexto restrito permanecem como evidencia.
+
+O migrador agora oferece `--check-database` sem ler JSON nativo. Com
+`--verify-source --source <copia>`, tambem compara o conteudo integral; esse modo
+nao deve ser usado para exigir igualdade com a copia inicial depois de novas
+coletas. `--apply` exige confirmacoes explicitas, parada web e copia no destino
+restrito do corte; nao seleciona backend. O verificador `--verify-native` e
+somente leitura e permite conferir retirada parcial, sem mover arquivos.
+
+Conferencia operacional depois da ativacao:
+
+```powershell
+& 'C:\Automacao\.venv31410\Scripts\python.exe' -B -X utf8 `
+    'C:\Automacao\scripts\database\audit_server_observation.py' --check-database
+```
+
+Sem a opcao SQL, essa auditoria confere apenas configuracao. A auditoria
+consolidada reconhece a leitura direta por requisicao/lote e nao usa o status
+do antigo leitor opcional como prova de prontidao primaria. A opcao
+`audit_readers.py --check-server-observation` inclui a conferencia SQL explicita;
+nenhum desses comandos executa coletor, consulta equipamento ou acessa
+credenciais de servidores.
