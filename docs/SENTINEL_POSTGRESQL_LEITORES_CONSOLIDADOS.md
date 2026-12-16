@@ -122,3 +122,13 @@ metadados; e esse resultado que define o codigo de saida quando a opcao e usada.
 Uma revisao SQL nao identifica automaticamente campo ou autor da edicao.
 Nao ha leitura do JSON de metadados, escrita, coleta ou consulta a equipamentos.
 Nao afirmar migracao integral do Sentinel ou CRUD pelo navegador com essa saida.
+
+## Observacoes Primarias De Firewalls
+
+Com as duas flags do backend primario, `firewalls` reconhece o status SQL
+publicado pelo worker existente, mesmo com o leitor opcional do espelho
+desabilitado. A auditoria padrao le somente configuracao e telemetria agregada.
+`audit_firewall_reader.py --check-database` confere explicitamente a autoridade
+sem abrir JSON ou consultar equipamentos. Revisao/contagens desconhecidas nao
+sao convertidas em zero. Status antigo ou de espelho nao confirma prontidao
+primaria. O total permanece 17 dominios e nao prova migracao integral.

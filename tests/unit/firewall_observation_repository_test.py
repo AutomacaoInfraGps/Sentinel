@@ -32,6 +32,8 @@ class Duplicate(RuntimeError):
 class Model:
     def __init__(self):
         self.row = None
+        self.projection = None
+        self.fail_projection = False
         self.sql = []
         self.calls = []
         self.identity = ('sentinel', 'sentinel_collector', 5433)
@@ -48,12 +50,19 @@ class Model:
         if self.fail_commit:
             raise RuntimeError('PRIVATE_DRIVER_DETAIL')
         self.row = deepcopy(cursor.row)
+        self.projection = deepcopy(cursor.projection)
+
+    def project(self, cursor, payload):
+        cursor.projection = deepcopy(payload)
+        if self.fail_projection:
+            raise RuntimeError('PRIVATE_PROJECTION_FAILURE')
 
 
 class Cursor:
     def __init__(self, model, read_only):
         self.model, self.read_only = model, read_only
         self.row, self.result = deepcopy(model.row), None
+        self.projection = deepcopy(model.projection)
 
     def cursor(self):
         return self
@@ -67,6 +76,11 @@ class Cursor:
     def execute(self, sql, params=None):
         self.model.sql.append(sql)
         if sql.startswith('SET '):
+            return
+        if sql.startswith("SELECT pg_catalog.current_setting('transaction_isolation')"):
+            self.result = ('read committed',)
+            return
+        if sql.startswith('SELECT pg_catalog.pg_advisory_xact_lock'):
             return
         if sql.startswith('SELECT current_database()'):
             self.result = self.model.identity
@@ -102,7 +116,18 @@ class Cursor:
 class FirewallObservationRepositoryTest(unittest.TestCase):
     def setUp(self):
         self.db = Model()
+        self.enterContext(patch.object(repository, '_project_normalized', side_effect=self.db.project))
         self.repo = repository.FirewallObservationRepository(connection_factory=self.db.connection)
+
+    def test_projection_and_report_commit_and_roll_back_together(self):
+        self.repo.initialize(sample())
+        self.assertEqual(self.db.projection, self.db.row[2])
+        original = deepcopy(self.db.row)
+        self.db.fail_projection = True
+        with self.assertRaises(repository.FirewallObservationError):
+            self.repo.save({'firewalls_por_regional': {}}, expected_revision=1)
+        self.assertEqual(self.db.row, original)
+        self.assertEqual(self.db.projection, original[2])
 
     def test_full_round_trip_preserves_previous_license_values_firmware_maintenance_and_dates(self):
         payload = sample()

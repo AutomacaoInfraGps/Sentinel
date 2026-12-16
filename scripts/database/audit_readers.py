@@ -83,6 +83,13 @@ def inspect_reader(domain, module_name, now=None):
     active = None
     try:
         reader = import_module('services.' + module_name)
+        if domain == 'firewalls':
+            from services import firewall_observation_storage
+            if firewall_observation_storage.enabled():
+                active = True
+                status = json.loads(reader.STATUS_PATH.read_text(encoding='utf-8-sig'))
+                return summarize_firewall_primary_status(status, now=now or datetime.now(timezone.utc),
+                                                         max_age=reader.SNAPSHOT_TTL_SECONDS)
         if domain == 'monitor_admins':
             from services import admin_observation_storage
             if admin_observation_storage.enabled():
@@ -132,6 +139,17 @@ def inspect_reader(domain, module_name, now=None):
         return {'habilitado': active if type(active) is bool else None,
                 'telemetria_disponivel': False, 'prontidao_confirmada': False,
                 'situacao': 'telemetria_ausente_ou_invalida'}
+
+
+def summarize_firewall_primary_status(status, *, now, max_age):
+    prepared = status.get('modo') == 'persistencia_sql_preparada'
+    licenses = status.get('licencas_confirmadas')
+    if prepared and (type(licenses) is not int or licenses < 0):
+        raise ValueError()
+    result = summarize_certificate_primary_status(status, now=now, max_age=max_age)
+    result.pop('contagens_sao_registros_nao_certificados_unicos')
+    return {**result, 'licencas_confirmadas': licenses if prepared else None,
+            'saude_real_dos_equipamentos_nao_validada': True}
 
 
 def summarize_certificate_primary_status(status, *, now, max_age):

@@ -21,6 +21,7 @@ class FirewallObservationMigrationTest(unittest.TestCase):
         self.source = Path(self.temp.name) / 'report.json'
         self.source.write_text(json.dumps(sample()), encoding='utf-8')
         self.db = Model()
+        self.enterContext(patch('services.firewall_observation_repository._project_normalized', side_effect=self.db.project))
         self.db.legacy = {'archive': 'unchanged'}
         self.repo = FirewallObservationRepository(connection_factory=self.db.connection)
         self.factory = self.enterContext(patch.object(migration.repository, 'FirewallObservationRepository', return_value=self.repo))

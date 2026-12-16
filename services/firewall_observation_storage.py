@@ -62,6 +62,11 @@ def read(path=SOURCE_PATH):
     return FirewallObservationRepository().read_published()
 
 
+def primary_counts(payload):
+    records = [item for items in payload['firewalls_por_regional'].values() for item in items]
+    return {'firewalls': len(records), 'licencas': sum(len(item.get('licencas') or []) for item in records)}
+
+
 @dataclass(repr=False)
 class Publication:
     source: Path

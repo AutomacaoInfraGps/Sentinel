@@ -109,10 +109,8 @@ explicita ou o agendamento existente. Campos de manutencao/validade continuam
 sob as regras existentes. Prevencao regional nao recorre ao equipamento quando
 o SQL primario confirmou ausencia. O leitor opcional do espelho e desabilitado.
 
-Ainda NAO ativar: antes do corte faltam o bloqueio transacional dos escritores
-do espelho, auditoria primaria e projecoes dos resumos derivados de mapa,
-notificacoes e consultas de licencas. Nenhum provisionamento de credencial ou
-mudanca de papel e necessario nesta preparacao.
+O corte usa o script retomavel descrito abaixo, depois do ensaio aprovado.
+Nenhum provisionamento de credencial ou mudanca de papel e necessario.
 
 ## Carga E Ensaio Isolado
 
@@ -134,3 +132,64 @@ tabelas `regionais`, `firewalls`, `licencas_firewall` e `sincronizacoes` antes e
 depois, sem exportar seus dados. Banco/copia sao mantidos para conferencia.
 Producao recebe somente preflight e backup; a web e os escritores nao sao parados.
 Nao repetir automaticamente se houver falha nem enviar JSON bruto ou senhas.
+
+## Projecao Atomica E Leitura Primaria
+
+A inicializacao e cada publicacao CAS gravam o documento completo, inventario
+normalizado, licencas e marcador na mesma transacao. Reutilizam a conversao de
+datas ja configurada no espelho normalizado; datas textuais do documento bruto
+permanecem intactas. Uma projecao antiga, falha de licenca, contagem divergente
+ou falha de commit impede confirmar o novo relatorio. IDs de firewalls existentes
+e vinculos por serial permanecem preservados pelo upsert existente.
+
+Escritores legados e autoridade usam a mesma trava transacional antes das travas
+de tabelas, em READ COMMITTED. Apos existir a linha primaria, sincronizacao e
+importador antigos recusam gravar, mesmo sem flags locais. O importador vazio
+continua recusando dados preexistentes. Nao ha alteracao de roles ou triggers.
+
+Mapa, fluxo neural, notificacoes e estado operacional reconsultam a autoridade
+para atualizar os registros ja limitados pelo escopo do usuario, usando regional
+e serial exatos. Nao inferem vinculos por nome/IP. Registros sem correspondencia
+nao sao reaproveitados como observacao atual. Manutencao/inatividade de exibicao
+permanece sobreposta. O mapa consulta uma vez por lote regional; nao uma vez por
+regional. A inclusao de novos registros nos resumos ainda depende da montagem
+normal desses resumos. Falha SQL primaria propaga indisponibilidade.
+
+O worker existente publica apenas contagens/revisao/horario de persistencia.
+`audit_firewall_reader.py` e o dominio `firewalls` da auditoria consolidada
+reconhecem esse status primario. Por padrao nao consultam SQL; a opcao
+`--check-database` confere a autoridade sem JSON. Indisponibilidade produz
+contagens desconhecidas, nunca zero confirmado. Prontidao nao comprova saude
+real, coleta bem-sucedida ou conferencia pelo navegador.
+
+## Ativacao Retomavel No Rigel
+
+O ensaio aprovado pelo operador em 15/12/2026 manteve a autoridade isolada vazia
+apos rollback: `sentinel_firewall_observation_rehearsal_20261215_164303_798`.
+A copia restrita fica em
+`E:\Sentinel\PostgreSQL\backups\firewall-observation-rehearsal-20261215_164303_798`.
+Digest aprovado: `e78aea0e747063c3fc2215103d2877d1d4b4003bcd4fcb0d226c5267238887ac`.
+
+Depois de publicar este bloco, executar no Rigel elevado, na conta da tarefa web,
+com outros escritores pausados:
+
+```powershell
+& '.\scripts\database\activate_firewall_observation.ps1' `
+    -ExpectedDigest 'e78aea0e747063c3fc2215103d2877d1d4b4003bcd4fcb0d226c5267238887ac' `
+    -EnsaioDirectory 'E:\Sentinel\PostgreSQL\backups\firewall-observation-rehearsal-20261215_164303_798'
+```
+
+O script confere o ensaio, cria backup novo restrito, desabilita a tarefa e para
+a web antes de congelar a captura atual. Uma coleta legitima pode mudar o digest:
+`CONFIRMAR CARGA` aprova explicitamente as contagens da captura congelada. Aplica
+045 somente se ausente, consulta destino antes de carregar e compara documento
+integral/revisao 1 antes das flags SQL. Retira apenas o JSON canonico para a pasta
+restrita, preservando hash e ACL, reinicia e exige HTTP 200/conferencia SQL.
+
+Em falha, preservar retorno/pasta e nao repetir carga. `-Retomar` com
+`-BackupDirectory` informado pelo script valida contexto, captura e SQL antes de
+qualquer carga. Linha existente nao e recarregada; revisao posterior a 1 impede
+retomada automatica. Nao restaura JSON automaticamente depois de tentar commit.
+O dump novo tem catalogo conferido; sua restauracao nao e afirmada pelo corte.
+Depois do sucesso, conferir tela e uma atualizacao real, preservando dados
+anteriores quando o inventario remoto estiver indisponivel ou vier vazio.

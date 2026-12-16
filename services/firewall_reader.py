@@ -151,15 +151,18 @@ def read_audit_snapshot():
         }
 
 
-def _publish_status(mode, count, diagnostic=None):
+def _publish_status(mode, count, diagnostic=None, *, primary=None):
     STATUS_PATH.parent.mkdir(parents=True, exist_ok=True)
     descriptor, temporary = tempfile.mkstemp(dir=STATUS_PATH.parent, prefix='.firewall-read-', suffix='.tmp')
     try:
         with os.fdopen(descriptor, 'w', encoding='utf-8') as stream:
             json.dump({
                 'modo': mode, 'firewalls': count, 'consultado_em_utc': _now().isoformat(),
-                'leitura_postgresql_habilitada': enabled(), 'leituras_observadas': read_audit_snapshot(),
+                'leitura_postgresql_habilitada': True if primary is not None else enabled(),
+                'leituras_observadas': read_audit_snapshot() if primary is None else {
+                    'desde_inicio_processo_em_utc': _started_at, 'por_superficie': {}},
                 'diagnostico': diagnostic if diagnostic in FAILURE_CODES else None,
+                **(primary or {}),
             }, stream, ensure_ascii=True, allow_nan=False)
         os.replace(temporary, STATUS_PATH)
     finally:
@@ -169,6 +172,13 @@ def _publish_status(mode, count, diagnostic=None):
 
 def refresh(logger=None):
     global _snapshot, _loaded_at
+    from services import firewall_observation_storage as storage
+    from services.firewall_observation_repository import FirewallObservationError
+    try:
+        if storage.enabled():
+            return _refresh_primary(logger)
+    except FirewallObservationError:
+        return _refresh_primary(logger, invalid_config=True) if allowed_runtime() else False
     if not enabled():
         _clear()
         if allowed_runtime() and STATUS_PATH.exists():
@@ -196,6 +206,32 @@ def refresh(logger=None):
         except Exception:
             pass
         return False
+
+
+def _refresh_primary(logger=None, *, invalid_config=False):
+    from services import firewall_observation_storage as storage
+    _clear()
+    data = {'backend': 'postgresql_exclusivo', 'fallback_local_permitido': False,
+            'registros_confirmados': None, 'licencas_confirmadas': None,
+            'revisao': None, 'relatorio_persistido_em': None}
+    diagnostic = None
+    try:
+        if invalid_config or not allowed_runtime():
+            raise ValueError()
+        snapshot = storage.read(storage.SOURCE_PATH)
+        counts = storage.primary_counts(snapshot.payload)
+        data.update(registros_confirmados=counts['firewalls'], licencas_confirmadas=counts['licencas'],
+                    revisao=snapshot.revision, relatorio_persistido_em=snapshot.stored_at.isoformat())
+    except Exception:
+        diagnostic = 'falha_na_leitura'
+    if allowed_runtime():
+        try:
+            _publish_status('persistencia_sql_preparada' if diagnostic is None else 'indisponivel',
+                            data['registros_confirmados'], diagnostic, primary=data)
+        except Exception:
+            if logger:
+                logger.warning('Telemetria primaria de firewalls indisponivel.')
+    return diagnostic is None
 
 
 def _batch_snapshot():
@@ -228,7 +264,7 @@ def lookup(record, *, regional=None):
 
 def _operational_status(item):
     availability = item['status_disponibilidade']
-    if availability in {'offline', 'inativo', 'unknown'}:
+    if availability in {'offline', 'inativo', 'unknown', 'maintenance'}:
         return availability
     warning = any((license['notificacao_critica'] or license['notificacao_expirada'])
                   and str(license['status'] or '').lower() != 'offline' for license in item['licencas'])
@@ -273,7 +309,7 @@ def project_records(records, *, regional=None, operational=False, audit_surface=
         raise ValueError('Origem de exibicao invalida.')
     from services import firewall_observation_storage
     if firewall_observation_storage.enabled():
-        return deepcopy(list(records))
+        return _project_primary_records(records, regional=regional, operational=operational)
     records = list(records)
     if not records:
         return []
@@ -297,6 +333,48 @@ def project_records(records, *, regional=None, operational=False, audit_surface=
                 surface['fontes'][source] += count
             surface['ultima_projecao_em_utc'] = stamp
     return result
+
+
+def _project_primary_records(records, *, regional, operational, source=None):
+    from services import firewall_observation_storage as storage
+    if source is None:
+        source = storage.read(storage.SOURCE_PATH).payload['firewalls_por_regional']
+    result = []
+    for record in records:
+        code = regional or record.get('regional') or record.get('codigo_regional')
+        serial = record.get('serial')
+        match = next((item for item in source.get(code, [])
+                      if isinstance(serial, str) and item['serial'].casefold() == serial.casefold()), None)
+        # A scoped record may have disappeared or moved. Never infer a new binding.
+        if match is None:
+            continue
+        projected = deepcopy(record)
+        projected.update(deepcopy(match))
+        projected['regional'] = code
+        if operational:
+            observation = dict(match)
+            observation['status_disponibilidade'] = match.get('status_disponibilidade', 'unknown')
+            observation['licencas'] = [dict(item,
+                notificacao_critica=item.get('notificacao_critica', False),
+                notificacao_expirada=item.get('notificacao_expirada', False),
+                status=item.get('status')) for item in match.get('licencas') or []]
+            projected['status'] = _operational_status(observation)
+        # Current display maintenance/inactivity remains an independent overlay.
+        if (record.get('em_manutencao') is True or record.get('ativo') is False
+                or record.get('status') in {'maintenance', 'inativo', 'inactive', 'disabled'}):
+            for key in ('em_manutencao', 'ativo', 'status', 'status_disponibilidade',
+                        'maintenance_source', 'maintenance_scope'):
+                if key in record:
+                    projected[key] = deepcopy(record[key])
+        result.append(projected)
+    return result
+
+
+def project_primary_groups(grouped, *, operational=False):
+    from services import firewall_observation_storage as storage
+    source = storage.read(storage.SOURCE_PATH).payload['firewalls_por_regional']
+    return {code: _project_primary_records(records, regional=code, operational=operational, source=source)
+            for code, records in grouped.items()}
 
 
 def start_reader(logger=None):

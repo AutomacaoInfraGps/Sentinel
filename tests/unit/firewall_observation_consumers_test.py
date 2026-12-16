@@ -33,6 +33,7 @@ class FirewallObservationConsumersTest(unittest.TestCase):
         self.config.write_text('{"backend":"postgresql"}')
         self.required.write_text('{"version":1}')
         self.db = Model()
+        self.enterContext(patch('services.firewall_observation_repository._project_normalized', side_effect=self.db.project))
         self.repo = FirewallObservationRepository(connection_factory=self.db.connection)
         payload = sample()
         payload['firewalls_por_regional']['REG_TEST'][0]['licencas'][0].update(
@@ -109,6 +110,15 @@ class FirewallObservationConsumersTest(unittest.TestCase):
         self.assertTrue(result['usando_cache'])
         self.assertEqual(self.repo.read().revision, 1)
         self.assertEqual(self.repo.read().payload, self.original)
+
+    def test_refresh_with_empty_inventory_keeps_last_report_visible_and_unchanged(self):
+        self.client.list_devices.return_value = {'result': [{'data': []}]}
+        with self.app.test_request_context('/firewalls?refresh=1'), patch('sys.stdout', new_callable=io.StringIO):
+            page = self.ns['listar_firewalls']()
+        self.assertEqual(page['total_firewalls'], 1)
+        self.assertTrue(page['usando_cache'])
+        self.assertEqual(self.repo.read().payload, self.original)
+        self.assertEqual(self.repo.read().revision, 1)
 
     def test_concurrent_collection_cannot_overwrite_newer_report(self):
         def newer(*args):

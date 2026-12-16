@@ -181,9 +181,10 @@ def _default_connection(*, read_only=False):
 
 
 class FirewallObservationRepository:
-    def __init__(self, *, connection_factory=None, identity_validator=None):
+    def __init__(self, *, connection_factory=None, identity_validator=None, projection_writer=None):
         self._connection_factory = connection_factory or _default_connection
         self._identity_validator = identity_validator
+        self._projection_writer = projection_writer or _project_normalized
 
     @contextmanager
     def _cursor(self, *, write=False):
@@ -196,6 +197,9 @@ class FirewallObservationRepository:
                     cursor.execute("SET LOCAL lock_timeout='2s'")
                     cursor.execute("SET LOCAL statement_timeout='5s'")
                     (self._identity_validator or _identity)(cursor)
+                    if write:
+                        from services.firewall_observation_write_guard import lock_firewall_writes
+                        lock_firewall_writes(cursor)
                     yield cursor
         except FirewallObservationError:
             raise
@@ -231,6 +235,7 @@ class FirewallObservationRepository:
             snapshot = _decode(cursor.fetchone())
             if snapshot.revision != 1 or snapshot.payload != payload:
                 raise FirewallObservationError('conflito')
+            self._projection_writer(cursor, payload)
             if verify_source is not None and verify_source() is False:
                 raise FirewallObservationError('conflito')
         return snapshot
@@ -252,4 +257,12 @@ class FirewallObservationRepository:
             snapshot = _decode(row)
             if snapshot.revision != expected_revision + 1 or snapshot.payload != payload:
                 raise FirewallObservationError('conflito')
+            self._projection_writer(cursor, payload)
         return snapshot
+
+
+def _project_normalized(cursor, payload):
+    from services.operational_postgres import prepare_snapshot, _write_snapshot_cursor
+    result = _write_snapshot_cursor(cursor, prepare_snapshot(payload))
+    if result not in {'sincronizado', 'sem_alteracoes'}:
+        raise FirewallObservationError('conflito')

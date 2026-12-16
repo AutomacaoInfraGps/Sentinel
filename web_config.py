@@ -5226,6 +5226,20 @@ def _mapa_projetar_links_leitura(payload, *, audit_surface):
 
 def _mapa_projetar_firewalls_leitura(payload, *, audit_surface):
     from services.firewall_reader import project_records
+    from services.firewall_observation_repository import FirewallObservationError
+    from services import firewall_observation_storage
+    if firewall_observation_storage.enabled():
+        from services.firewall_reader import project_primary_groups
+        eligible = {item['codigo']: item.get('firewalls') or []
+                    for item in payload.get('regionais') or []
+                    if isinstance(item.get('codigo'), str) and item['codigo'].strip() == item['codigo']
+                    and item['codigo'] and item.get('em_manutencao') is not True
+                    and item.get('ativo') is not False and item.get('status') not in {'maintenance', 'inativo'}}
+        projected = project_primary_groups(eligible, operational=True)
+        for item in payload.get('regionais') or []:
+            if item.get('codigo') in projected:
+                item['firewalls'] = projected[item['codigo']]
+        return
 
     for regional in payload.get('regionais') or []:
         code = regional.get('codigo')
@@ -5241,6 +5255,8 @@ def _mapa_projetar_firewalls_leitura(payload, *, audit_surface):
             regional['firewalls'] = project_records(
                 items, regional=code, operational=True, audit_surface=audit_surface,
             )
+        except FirewallObservationError:
+            raise
         except Exception:
             continue
 
@@ -5426,6 +5442,7 @@ def _mapa_filtrar_payload_leitura(payload, *, audit_surface='mapa'):
 def api_mapa_dados():
     """Dados consolidados para o mapa de monitoramento."""
     from services.admin_observation_repository import AdminObservationError
+    from services.firewall_observation_repository import FirewallObservationError
     try:
         force_refresh = str(request.args.get("refresh") or "").strip().lower() in {"1", "true", "yes", "on"}
         cached, idade = _mapa_carregar_cache()
@@ -5458,7 +5475,7 @@ def api_mapa_dados():
         dados["cache_status"] = "fresh"
         dados["cache_idade_segundos"] = 0
         return jsonify(_mapa_filtrar_payload_leitura(dados))
-    except AdminObservationError:
+    except (AdminObservationError, FirewallObservationError):
         raise
     except Exception as exc:
         current_app.logger.exception("Falha ao montar dados do mapa")
@@ -5562,6 +5579,12 @@ def api_operational_state():
     if not payload:
         return jsonify({"success": False, "message": "Estado operacional ainda nao inicializado."}), 404
     payload = filter_operational_payload(payload, _current_user_groups(), _available_regional_codes())
+    from services import firewall_observation_storage
+    if firewall_observation_storage.enabled():
+        from services.firewall_reader import project_records
+        firewalls = payload.setdefault('groups', {}).setdefault('firewalls', {})
+        firewalls['records'] = project_records(firewalls.get('records') or [], operational=True)
+        firewalls['fonte'] = 'postgresql_exclusivo'
     if primary_admins is not None:
         admins = payload.setdefault('groups', {}).setdefault('admins', {})
         admins['records'] = _notification_project_primary_admins(admins.get('records') or [], primary_admins)
@@ -5823,12 +5846,15 @@ def _notification_payload():
         except Exception:
             pass
     if "firewalls" not in stale_groups and records_by_group.get("firewalls"):
+        from services.firewall_observation_repository import FirewallObservationError
         try:
             from services.firewall_reader import project_records as project_firewalls
 
             records_by_group["firewalls"] = project_firewalls(
                 records_by_group["firewalls"], operational=True, audit_surface='notificacoes',
             )
+        except FirewallObservationError:
+            raise
         except Exception:
             pass
     if "aps" not in stale_groups and records_by_group.get("aps"):
@@ -9190,12 +9216,19 @@ def _invalidar_cache_dashboard(nome):
 
 def _projetar_firewalls_pagina(grouped, *, operational=False):
     result = deepcopy(grouped)
+    from services.firewall_observation_repository import FirewallObservationError
+    from services import firewall_observation_storage
+    if firewall_observation_storage.enabled():
+        from services.firewall_reader import project_primary_groups
+        return project_primary_groups(result, operational=operational)
     try:
         from services.firewall_reader import project_records
 
         for code, records in result.items():
             if records:
                 result[code] = project_records(records, regional=code, operational=operational)
+    except FirewallObservationError:
+        raise
     except Exception:
         return deepcopy(grouped)
     return result

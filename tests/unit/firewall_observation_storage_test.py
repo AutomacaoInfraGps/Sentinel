@@ -20,6 +20,7 @@ class FirewallObservationStorageTest(unittest.TestCase):
             self.enterContext(patch.object(storage, name, path))
         self.enterContext(patch.dict('os.environ', {'COMPUTERNAME': 'RIGEL', 'SENTINEL_RUNTIME_MODE': 'production'}))
         self.db = Model()
+        self.enterContext(patch('services.firewall_observation_repository._project_normalized', side_effect=self.db.project))
         self.repo = FirewallObservationRepository(connection_factory=self.db.connection)
         self.repo.initialize(sample())
         self.factory = self.enterContext(patch.object(storage, 'FirewallObservationRepository', return_value=self.repo))
