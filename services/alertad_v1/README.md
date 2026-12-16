@@ -24,6 +24,16 @@ ForwardedEvents local
 
 Eventos aceitos: `4728`, `4729`, `4732`, `4733`, `4756` e `4757`.
 
+Com `--account-scope`, o mesmo worker processa `4624`, `4625`, `4740`, `4767`,
+`4768`, `4771` e `4776` das contas habilitadas no inventário efetivo. Persiste
+autenticações, calcula avisos preventivos/críticos, registra tentativas durante
+bloqueios e consulta o AD após 65 minutos, com até duas consultas extras a cada
+cinco minutos, sem presumir desbloqueio pelo tempo decorrido. As notificações usam a
+fila existente, com retentativas por destinatário e canal.
+Veja [MONITORAMENTO_CONTAS.md](MONITORAMENTO_CONTAS.md) para as regras completas
+e [AUTENTICACOES_WEF.md](AUTENTICACOES_WEF.md) para infraestrutura. O pacote migra
+o banco ao esquema 7; atualize o consumidor do Sentinel junto com o worker.
+
 Grupos aceitos: Domain Admins, Administrators, Backup Operators, Enterprise
 Admins, Schema Admins e nomes iniciados por `GGS_Suporte`, sem distinção entre
 maiúsculas e minúsculas.
@@ -173,6 +183,10 @@ e executar o comando pessoalmente. Esse modo nunca é usado pelo worker normal.
 
 ## Documentos
 
+- [AUTENTICACOES_WEF.md](AUTENTICACOES_WEF.md): nova assinatura e sincronização
+  automática do escopo de contas;
+- [MONITORAMENTO_CONTAS.md](MONITORAMENTO_CONTAS.md): pacote consolidado do worker,
+  regras de contagem, consultas e homologação;
 - [ESCOPO_V1.md](ESCOPO_V1.md): fonte de verdade;
 - [OPERACAO_RIGEL.md](OPERACAO_RIGEL.md): instalação e operação;
 - [HOMOLOGACAO_V1.md](HOMOLOGACAO_V1.md): roteiro de aceite externo;

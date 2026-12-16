@@ -572,6 +572,63 @@ class WindowsEventLogSourceTests(unittest.TestCase):
         self.assertTrue(all(session is None for session in api.sessions))
         self.assertTrue(all(handle.closed for handle in api.handles))
 
+    def test_pywin32_small_native_batches_resume_without_skipping_events(self):
+        class BusyApi(FakePyWin32Api):
+            def __init__(self):
+                super().__init__()
+                self.xml=[event_xml(i) for i in range(1,101)]
+                self.sizes=[]
+
+            @staticmethod
+            def EvtSeek(result,position,flags,bookmark_handle,timeout):
+                # EvtSeek posiciona o PROXIMO resultado retornado por EvtNext.
+                result.position=int(bookmark_handle.position)+position-1
+
+            def EvtNext(self,result,count,timeout,flags):
+                self.sizes.append(count)
+                if count>31:
+                    raise OSError(1734,'synthetic native batch overflow')
+                return super().EvtNext(result,count,timeout,flags)
+
+        api=BusyApi()
+        checkpoint=None
+        seen=[]
+        source=WindowsEventLogSource(backend=PyWin32EventLogBackend(api=api),overlap_size=40)
+        for _ in range(10):
+            batch=source.read_new_events(checkpoint,limit=500)
+            seen.extend(parse_windows_event(item.xml).event_record_id for item in batch.events)
+            if batch.events:
+                checkpoint=batch.events[-1].checkpoint
+            if not batch.has_more:
+                break
+        self.assertEqual(list(range(1,101)),seen)
+        api.xml.extend(event_xml(i) for i in range(101,111))
+        replay=[]
+        for _ in range(10):
+            batch=source.read_new_events(checkpoint,limit=500)
+            replay.extend(parse_windows_event(item.xml).event_record_id for item in batch.events)
+            if batch.events:
+                checkpoint=batch.events[-1].checkpoint
+            if not batch.has_more:
+                break
+        self.assertEqual(list(range(61,111)),replay)
+        self.assertLessEqual(max(api.sizes),31)
+        self.assertTrue(all(handle.closed for handle in api.handles))
+
+    def test_pywin32_full_native_batch_keeps_reading_even_below_worker_limit(self):
+        api=FakePyWin32Api()
+        api.xml=[event_xml(i) for i in range(1,32)]
+        page=PyWin32EventLogBackend(api=api).read_events('ForwardedEvents','*',after_bookmark=None,overlap=0,limit=500)
+        self.assertEqual(31,len(page.records))
+        self.assertTrue(page.has_more)
+
+    def test_pywin32_small_logical_limit_retains_lookahead(self):
+        api=FakePyWin32Api()
+        page=PyWin32EventLogBackend(api=api).read_events('ForwardedEvents','*',after_bookmark=None,overlap=0,limit=1)
+        self.assertEqual(1,len(page.records))
+        self.assertTrue(page.has_more)
+        self.assertTrue(all(handle.closed for handle in api.handles))
+
     @staticmethod
     def _persist_batch(
         store: EventStore,

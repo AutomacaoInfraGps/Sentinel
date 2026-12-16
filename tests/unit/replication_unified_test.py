@@ -2,6 +2,7 @@ from copy import deepcopy
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -27,6 +28,9 @@ class ReplicationUnifiedTest(unittest.TestCase):
         temporary = TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
+        context = patch.object(runtime, 'begin_publication', return_value=SimpleNamespace(primary=False))
+        context.start()
+        self.addCleanup(context.stop)
 
     def report(self):
         directory = self.root / 'instance/replication-ad'
@@ -106,7 +110,7 @@ class ReplicationUnifiedTest(unittest.TestCase):
         real_publish = runtime.publish_compatibility
         with patch.object(runtime, 'ROOT', self.root), patch.object(runtime, 'allowed_runtime', return_value=True), \
                 patch.object(collector, 'invoke_worker', side_effect=worker_result), \
-                patch.object(runtime, 'publish_compatibility', side_effect=lambda report: real_publish(report,
+                patch.object(runtime, 'publish_compatibility', side_effect=lambda report, **kwargs: real_publish(report,
                     [self.root / 'data/replicacao.json'], [self.root / 'output/replsummary.html'])) as publish:
             result = runtime.run_cycle()
         self.assertEqual(result['state'], 'partial')

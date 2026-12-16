@@ -19,6 +19,12 @@ def _ensure_list(value):
 # Caminho raiz do projeto
 PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
 
+
+def _vm_access_input(username, password, **context):
+    """Pipe access data to the child process, never interpolate it into code/argv."""
+    return json.dumps({'username': username, 'password': password, **context}, ensure_ascii=True)
+
+
 def verificar_vm_online(ip, evidencia=None):
     """Verifica se uma VM esta online usando ping."""
     if evidencia is not None:
@@ -83,8 +89,10 @@ def obter_servicos_vm(ip, username, password):
         # Cria um arquivo temporário para o script PowerShell
         with tempfile.NamedTemporaryFile(suffix='.ps1', delete=False, mode='w') as ps_file:
             ps_script = f'''
-            $secpasswd = ConvertTo-SecureString "{password}" -AsPlainText -Force
-            $cred = New-Object System.Management.Automation.PSCredential ("{username}", $secpasswd)
+            $access = [Console]::In.ReadToEnd() | ConvertFrom-Json
+            $secpasswd = ConvertTo-SecureString $access.password -AsPlainText -Force
+            $cred = New-Object System.Management.Automation.PSCredential ($access.username, $secpasswd)
+            $access = $null
             
             try {{
                 $services = Invoke-Command -ComputerName {ip} -Credential $cred -ScriptBlock {{
@@ -122,6 +130,7 @@ def obter_servicos_vm(ip, username, password):
         # Executa o script PowerShell
         result = subprocess.run(
             ["powershell", "-ExecutionPolicy", "Bypass", "-File", ps_script_path],
+            input=_vm_access_input(username, password),
             capture_output=True,
             text=True,
             timeout=30
@@ -186,8 +195,10 @@ def obter_logs_vm(ip, username, password):
         # Cria um arquivo temporário para o script PowerShell
         with tempfile.NamedTemporaryFile(suffix='.ps1', delete=False, mode='w') as ps_file:
             ps_script = f'''
-            $secpasswd = ConvertTo-SecureString "{password}" -AsPlainText -Force
-            $cred = New-Object System.Management.Automation.PSCredential ("{username}", $secpasswd)
+            $access = [Console]::In.ReadToEnd() | ConvertFrom-Json
+            $secpasswd = ConvertTo-SecureString $access.password -AsPlainText -Force
+            $cred = New-Object System.Management.Automation.PSCredential ($access.username, $secpasswd)
+            $access = $null
             
             try {{
                 $events = Invoke-Command -ComputerName {ip} -Credential $cred -ScriptBlock {{
@@ -210,6 +221,7 @@ def obter_logs_vm(ip, username, password):
         # Executa o script PowerShell
         result = subprocess.run(
             ["powershell", "-ExecutionPolicy", "Bypass", "-File", ps_script_path],
+            input=_vm_access_input(username, password),
             capture_output=True,
             text=True,
             timeout=30
@@ -299,8 +311,10 @@ def obter_detalhes_vm(ip, username, password):
         # Cria um arquivo temporário para o script PowerShell
         with tempfile.NamedTemporaryFile(suffix='.ps1', delete=False, mode='w') as ps_file:
             ps_script = f'''
-            $secpasswd = ConvertTo-SecureString "{password}" -AsPlainText -Force
-            $cred = New-Object System.Management.Automation.PSCredential ("{username}", $secpasswd)
+            $access = [Console]::In.ReadToEnd() | ConvertFrom-Json
+            $secpasswd = ConvertTo-SecureString $access.password -AsPlainText -Force
+            $cred = New-Object System.Management.Automation.PSCredential ($access.username, $secpasswd)
+            $access = $null
             
             try {{
                 $info = Invoke-Command -ComputerName {ip} -Credential $cred -ScriptBlock {{
@@ -370,6 +384,7 @@ def obter_detalhes_vm(ip, username, password):
         # Executa o script PowerShell
         result = subprocess.run(
             ["powershell", "-ExecutionPolicy", "Bypass", "-File", ps_script_path],
+            input=_vm_access_input(username, password),
             capture_output=True,
             text=True,
             timeout=30
@@ -470,8 +485,10 @@ def gerar_relatorio_completo(ip, username, password):
             ps_script = f'''
             # === CONFIGURAÇÕES INICIAIS ===
             $servidor = "{ip}"
-            $secpasswd = ConvertTo-SecureString "{password}" -AsPlainText -Force
-            $cred = New-Object System.Management.Automation.PSCredential ("{username}", $secpasswd)
+            $access = [Console]::In.ReadToEnd() | ConvertFrom-Json
+            $secpasswd = ConvertTo-SecureString $access.password -AsPlainText -Force
+            $cred = New-Object System.Management.Automation.PSCredential ($access.username, $secpasswd)
+            $access = $null
             $data = Get-Date -Format "dd/MM/yyyy HH:mm:ss"
             
             # === COLETA DE DADOS ===
@@ -654,6 +671,7 @@ def gerar_relatorio_completo(ip, username, password):
         try:
             result = subprocess.run(
                 ["powershell", "-ExecutionPolicy", "Bypass", "-File", ps_script_path],
+                input=_vm_access_input(username, password),
                 capture_output=True,
                 text=True,
                 timeout=180  # Aumenta o timeout para 180 segundos
@@ -818,13 +836,13 @@ def gerar_relatorio_simples(ip, username, password):
         # Executa o script PowerShell de forma mais segura
         print(f"Executando script PowerShell para {ip}...")
         try:
-            # Cria um comando PowerShell que trata a senha de forma mais segura
-            # Escapa caracteres especiais na senha
-            password_escaped = password.replace("'", "''").replace('"', '""')
-            
+            # Fixed command: values arrive as JSON through stdin, not command arguments.
+            command = ('$access = [Console]::In.ReadToEnd() | ConvertFrom-Json; '
+                       '& $access.script -servidor $access.server '
+                       '-username $access.username -password $access.password')
             result = subprocess.run(
-                ["powershell", "-ExecutionPolicy", "Bypass", "-File", script_path, 
-                 "-servidor", ip, "-username", username, "-password", password_escaped],
+                ["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", command],
+                input=_vm_access_input(username, password, server=ip, script=script_path),
                 capture_output=True,
                 text=True,
                 timeout=180  # Aumenta o timeout para 180 segundos
@@ -976,6 +994,9 @@ def gerar_relatorio_simples(ip, username, password):
 
 def verificar_vm_completo(vm_id):
     """Verifica uma VM específica e atualiza suas informações"""
+    from services import vm_storage
+    if vm_storage.enabled():
+        return vm_storage.verify(vm_id, verificar_vm_online, obter_detalhes_vm)
     try:
         # Carrega as VMs cadastradas
         vms_file = os.path.join(PROJECT_ROOT, 'data', 'vms.json')

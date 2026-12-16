@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 from services import admin_reader as reader
+from services.fortinet_monitoring import classify_snapshot
 from tests.unit import admin_reader_test as fixtures
 from tests.unit.operational_admin_catalog_test import sources
 from tests.unit.vpn_manager_only_test import load_function
@@ -23,6 +24,7 @@ class AdminViewsReaderTest(unittest.TestCase):
                      '_load_admin_baseline': lambda: deepcopy(values[1]),
                      '_get_fortimanager_adom': lambda: 'test',
                      'request': SimpleNamespace(args={}),
+                     'classify_snapshot': classify_snapshot,
                      'render_template': lambda template, **kwargs: kwargs,
                      'FortiManagerClient': MagicMock(side_effect=AssertionError('Collector must not run'))}
         load_function('_admin_leitura_sql', namespace)
@@ -34,7 +36,7 @@ class AdminViewsReaderTest(unittest.TestCase):
         page = load_function('listar_admin_logins', namespace)
         with patch.object(reader, 'fetch_snapshot') as fetch:
             result = page()
-        self.assertEqual(result['dispositivos'], sources()[0]['dispositivos'])
+        self.assertEqual(result['dispositivos'], classify_snapshot(sources()[0])['dispositivos'])
         self.assertEqual(result['baseline'], sources()[1])
         self.assertTrue(result['usando_cache'])
         self.assertEqual(result['admin_eventos'], [])
@@ -51,7 +53,34 @@ class AdminViewsReaderTest(unittest.TestCase):
         with patch.object(reader, 'project_payload', side_effect=RuntimeError('PRIVATE')):
             result = page()
         self.assertEqual(result['baseline'], approved)
-        self.assertEqual(result['dispositivos'], sources()[0]['dispositivos'])
+        self.assertEqual(result['dispositivos'], classify_snapshot(sources()[0])['dispositivos'])
+
+    def test_ad_entry_preserves_sql_validation_and_classification_without_collection(self):
+        self.load()
+        namespace = self.namespace()
+        namespace['request'].args = {'area': 'ad'}
+        page = load_function('listar_admin_logins', namespace)
+        with patch.object(reader, 'fetch_snapshot') as fetch:
+            result = page()
+        self.assertEqual(result['dispositivos'], classify_snapshot(sources()[0])['dispositivos'])
+        self.assertEqual(result['baseline'], sources()[1])
+        namespace['FortiManagerClient'].assert_not_called()
+        fetch.assert_not_called()
+        self.assertEqual(reader.read_audit_snapshot()['por_superficie']['admin_logins']['fontes']['postgresql'], 1)
+
+    def test_cache_is_classified_after_sql_projection(self):
+        namespace = self.namespace()
+        projected = sources()[0]
+        projected['dispositivos']['__fortimanager__']['consulta_indisponivel'] = True
+        namespace['_admin_leitura_sql'] = MagicMock(return_value=(projected, sources()[1]))
+        page = load_function('listar_admin_logins', namespace)
+        for args in ({}, {'area': 'ad'}):
+            with self.subTest(args=args):
+                namespace['request'].args = args
+                result = page()
+                self.assertEqual(result['dispositivos']['__fortimanager__']['filter_state'], 'indisponivel')
+                self.assertEqual(result['total_indisponivel'], 1)
+        self.assertEqual(namespace['_admin_leitura_sql'].call_count, 2)
 
     def test_central_notifications_validate_source_without_adding_regional_or_old_accounts(self):
         self.load(observed=[*self.observed, ('__fortimanager__', 'OLD_PRIVATE', 'cache_sem_confirmacao_atual', True)])
@@ -106,7 +135,7 @@ class AdminViewsReaderTest(unittest.TestCase):
             self.assertNotIn('_admin_leitura_sql', calls)
         page = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == 'listar_admin_logins')
         self.assertEqual(sum(isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
-                             and node.func.id == '_admin_leitura_sql' for node in ast.walk(page)), 1)
+                             and node.func.id == '_admin_leitura_sql' for node in ast.walk(page)), 2)
         startup = ast.parse((reader.ROOT / 'run_web_service.py').read_text(encoding='utf-8'))
         imports = [node for node in ast.walk(startup) if isinstance(node, ast.ImportFrom) and node.module == 'services.admin_reader']
         self.assertEqual(len(imports), 1)

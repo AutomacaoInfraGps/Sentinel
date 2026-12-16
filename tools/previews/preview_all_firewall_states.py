@@ -9,11 +9,11 @@ from jinja2 import Environment, DictLoader
 
 
 def main():
-    catalog = {'FG-60F': [(7, 4, 13), (8, 0, 2)]}
+    catalog = {'FG-60F': [(7, 4, 13), (7, 6, 13), (8, 0, 2)]}
     cases = [
         ('01 — ✔ Verde: último patch da família 8', '8.0.2', 'FortiGate-60F', catalog, 'current'),
-        ('02 — ! Vermelho: patch da família 7 disponível', '7.4.9', 'FortiGate-60F', catalog, 'update'),
-        ('03 — ✔ Verde: versão 8 isolada não alerta a família 7', '7.4.13', 'FortiGate-60F', catalog, 'current'),
+        ('02 — ! Vermelho: patch da família 7.4 disponível', '7.4.9', 'FortiGate-60F', catalog, 'update'),
+        ('03 — ✔ Verde: famílias 7.6 e 8.0 não alertam a 7.4', '7.4.13', 'FortiGate-60F', catalog, 'current'),
         ('04 — X Cinza: consulta sem resultado', '7.4.13', 'FortiGate-60F', None, 'unknown'),
         ('05 — X Cinza: modelo não reconhecido', '7.4.13', 'MODELO-SIMULADO', catalog, 'unknown'),
         ('06 — X Cinza: firmware não reconhecido', 'N/A', 'FortiGate-60F', catalog, 'unknown'),

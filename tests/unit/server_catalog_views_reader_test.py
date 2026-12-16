@@ -33,6 +33,7 @@ class ServerCatalogViewsReaderTest(unittest.TestCase):
         source['regionais']['REG_OTHER'] = deepcopy(source['regionais']['REG_A'])
         function = load_function('_inventario_servidores', {
             'gerenciador_regionais': SimpleNamespace(recarregar_regionais=lambda: source),
+            '_display_regional_catalog': lambda: source['regionais'],
             '_current_user_groups': lambda: [],
             'can_access_regional': lambda groups, code, codes: code == 'REG_A',
             'server_connectivity': server_connectivity,

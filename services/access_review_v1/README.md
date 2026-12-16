@@ -40,7 +40,7 @@ Todos os operadores autorizados veem o mesmo progresso, solicitante, duração, 
 
 ### Prioridade mensal
 
-O agendamento mensal é no **dia 5, às 06h, no fuso de Brasília**. Novas solicitações manuais ficam bloqueadas a partir das **04h30**. Enquanto a mensal estiver ativa, a reserva continua impedindo outra execução.
+O agendamento mensal é no **dia 1, às 06h, no fuso de Brasília**. Novas solicitações manuais ficam bloqueadas a partir das **04h30**. Enquanto a mensal estiver ativa, a reserva continua impedindo outra execução.
 
 Uma mensal encerrada libera os pedidos. Se ela não iniciar até **06h30**, a janela é liberada e a ausência de início gera um aviso. A conferência ocorre no servidor, inclusive para páginas abertas antes do horário de bloqueio.
 
@@ -123,6 +123,21 @@ O cadastro solicita usuário e senha com entrada oculta:
 python -m services.access_review_v1.configure_credentials ad
 ```
 
+Para usar janela com usuario visivel, senha mascarada e botao **Colar**, execute:
+
+```powershell
+python -m services.access_review_v1.configure_credentials ad --gui
+python -m services.access_review_v1.configure_credentials zabbix --gui
+```
+
+A janela requer Tkinter e uma sessao grafica. Se nao abrir, o comando falha sem
+gravar e sem voltar automaticamente a outro modo de entrada. Cancelar nao abre
+o cofre. O cadastro atualiza as referencias do sistema selecionado e rele os
+valores para confirmar a gravacao, sem exibir usuario ou senha no resultado.
+Isso nao testa autenticacao nem dispara coleta. Nao passe senhas em argumentos,
+codigo `-c`, historico de comandos ou arquivos temporarios. O botao Colar acessa
+a area de transferencia apenas quando acionado; limpe seu historico depois.
+
 Os outros identificadores são `zabbix`, `grafana`, `admanager`, `fortianalyzer` e `fortimanager`. Os segredos são protegidos por **DPAPI CurrentUser**, vinculado à identidade Windows que os cadastrou.
 
 O acesso AD usa um cofre separado por SID em `.credentials/access-review-ad/<SID>/secrets.json`. O cadastro deve ser feito tanto pela conta Windows do backend quanto pela conta técnica usada no desktop flow. Cada identidade mantém seu próprio arquivo protegido; cadastrar uma não substitui o cadastro da outra. As ACLs devem permitir à conta técnica alterar apenas seu diretório de cofre e os diretórios de dados necessários.
@@ -132,6 +147,17 @@ Para a chamada manual ao Power Automate, o backend usa uma URL assinada cadastra
 ```powershell
 python -m services.access_review_v1.configure_automate sas
 ```
+
+Para colagem em janela com campo mascarado e botao Colar:
+
+```powershell
+python -m services.access_review_v1.configure_automate sas --gui
+```
+
+O cadastro valida o formato e confirma a leitura no cofre, sem chamar o fluxo.
+Cancelar nao grava acesso. A URL deve ser colada integralmente, sem aspas,
+espacos ou Markdown; entradas invalidas nao sao corrigidas automaticamente.
+`--gui` nao pode ser combinado com `test-sas`, que executa uma chamada HTTP.
 
 Essa URL permanece no cofre do dono do backend e não deve aparecer em código, argumentos, logs ou no navegador do Sentinel. A conta técnica não precisa lê-la. Copiar arquivos de cofre para outra identidade não transfere a capacidade de descriptografá-los.
 

@@ -17,6 +17,7 @@ from unittest.mock import Mock, patch
 from flask import Flask, jsonify, request, send_file, current_app
 from flask_login import LoginManager, UserMixin, current_user, login_required
 from security_hardening import configure_security
+from services.request_timing import timed_stage
 from services.access_review_v1.automation.src.access_review_credentials import load_credentials
 from services.access_review_v1.persistence import JobStore
 from services.access_review_v1.queue import AccessReviewStorageError
@@ -64,7 +65,7 @@ class AccessReviewHttpSecurityTest(unittest.TestCase):
                     'result':{'private_path':'MUST_NOT_REACH_BROWSER'}}
         namespace = dict(app=self.app, jsonify=jsonify, request=request, current_user=current_user,
                          send_file=send_file, current_app=current_app,
-                         login_required=login_required, re=re, unicodedata=unicodedata,
+                         login_required=login_required, timed_stage=timed_stage, re=re, unicodedata=unicodedata,
                          Full=Full, AccessReviewStorageError=AccessReviewStorageError, render_template=lambda *a, **k: jsonify(success=True),
                          access_review_queue=self.queue, load_access_review_notifications=Mock(return_value=[]),
                          access_review_runner_status=Mock(return_value={'available':True, 'issues':[]}),

@@ -1,4 +1,4 @@
-"""Opt-in switch SQL memory reader; request batches never open SQL or start collectors."""
+"""Memory-backed switch status reader with optional request-scoped SQL metadata."""
 
 from datetime import datetime, timezone
 import json
@@ -360,6 +360,8 @@ def project_records(records, *, cache_keys=None, audit_surface='switches', regio
         protected += (source == 'cache_local' and (
             item.get('em_manutencao') is True or item.get('ativo') is False
             or item.get('status') not in {'online', 'offline', 'warning'}))
+    from services.switch_metadata_storage import project as project_metadata
+    result = project_metadata(result)
     with _lock:
         stamp = _now().isoformat()
         if audit_surface == 'switches':

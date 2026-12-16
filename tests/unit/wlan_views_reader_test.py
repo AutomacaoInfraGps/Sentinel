@@ -82,7 +82,7 @@ class WlanViewsReaderTest(unittest.TestCase):
         for surface, scope in (('antenas', {'regional_scopes': ['REG_BAHIA']}),
                                ('detalhe_regional', {'regional_scope': 'REG_BAHIA'}),
                                ('regionais', {'regional_scopes': ['REG_BAHIA']})):
-            with patch.object(reader, 'project_sites', wraps=reader.project_sites) as project, \
+            with patch.object(reader, '_project_sites', wraps=reader._project_sites) as project, \
                     patch.object(reader, 'fetch_snapshot') as fetch:
                 self.assertEqual(helper(source, regions, audit_surface=surface, **scope), before)
             fetch.assert_not_called()
@@ -97,7 +97,7 @@ class WlanViewsReaderTest(unittest.TestCase):
         namespace, project, access = self.map_namespace(source)
         payload = self.payload(namespace)
         before = deepcopy(payload)
-        with patch.object(reader, 'project_sites', wraps=reader.project_sites) as validate, \
+        with patch.object(reader, '_project_sites', wraps=reader._project_sites) as validate, \
                 patch.object(reader, 'fetch_snapshot') as fetch:
             result = project(payload)
         fetch.assert_not_called()

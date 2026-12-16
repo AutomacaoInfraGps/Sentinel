@@ -13,6 +13,7 @@ from scripts.database.audit_wlan_postgres import COLUMNS, SITE_FIELDS, _index, c
 from scripts.database.import_ap_catalog import CONTROLLER_ID
 from scripts.database.import_server_catalog import _text
 from services.operational_wlan_postgres import PUBLICATION_PATH, load_wlan_publication, prepare_wlan_snapshot
+from services.request_timing import timed_stage
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG_PATH = ROOT / 'instance/operational-postgres-wlans-read.json'
@@ -170,10 +171,16 @@ def _batch_snapshot():
 def project_sites(sites, *, controller, regional, audit_surface):
     if audit_surface not in READ_SURFACES:
         raise ValueError('Superficie WLAN desconhecida.')
+    if not sites:
+        return deepcopy(sites)
+    return _project_sites(sites, controller=controller, regional=regional,
+                          audit_surface=audit_surface, snapshot=_batch_snapshot())
+
+
+def _project_sites(sites, *, controller, regional, audit_surface, snapshot):
     result = deepcopy(sites)
     if not result:
         return result
-    snapshot = _batch_snapshot()
     counts, reasons = {'postgresql': 0, 'cache_local': 0}, {}
     for site in result:
         if not isinstance(site, dict):
@@ -247,6 +254,7 @@ def start_reader(logger=None):
         return _worker
 
 
+@timed_stage('wlan_validation')
 def validate_catalog(payload, regionals, resolve_regional, *, audit_surface):
     """Validate only native configuration within a caller's already authorized scope."""
     if not enabled() or not regionals:
@@ -258,5 +266,11 @@ def validate_catalog(payload, regionals, resolve_regional, *, audit_surface):
         code = resolve_regional(regionals, site.get('nome'))
         if code in regionals:
             batches.setdefault(code, []).append(site)
+    if not batches:
+        return
+    if audit_surface not in READ_SURFACES:
+        raise ValueError('Superficie WLAN desconhecida.')
+    snapshot = _batch_snapshot()
     for code, sites in batches.items():
-        project_sites(sites, controller=payload.get('controller'), regional=code, audit_surface=audit_surface)
+        _project_sites(sites, controller=payload.get('controller'), regional=code,
+                       audit_surface=audit_surface, snapshot=snapshot)

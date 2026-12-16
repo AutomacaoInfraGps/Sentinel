@@ -213,7 +213,8 @@ def publish_switch_cache(cache, source_path, published_at, full_inventory, logge
     try:
         if Path(source_path).resolve() != CACHE_PATH.resolve():
             return False
-        regions = _load(REGIONAL_PATH.read_bytes())
+        from services.regional_structure_storage import read_publication_structure
+        regions = read_publication_structure(REGIONAL_PATH)
         snapshot = prepare_switch_snapshot(cache, regions, published_at, full_inventory)
         if not save_switch_publication(snapshot):
             return False

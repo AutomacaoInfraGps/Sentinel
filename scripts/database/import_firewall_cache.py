@@ -234,6 +234,8 @@ def write_empty_database(connection, plan, *, progress=None):
         if cursor.fetchone() != ("sentinel", "sentinel_collector", 5433):
             raise ImportErrorSafe("Identidade ou instancia PostgreSQL divergente. Importacao bloqueada.")
         progress.phase = "bloqueio_tabelas"
+        from services.firewall_observation_write_guard import require_legacy_firewall_writer
+        require_legacy_firewall_writer(cursor)
         cursor.execute("""LOCK TABLE operacional.regionais, operacional.firewalls,
             operacional.licencas_firewall IN SHARE ROW EXCLUSIVE MODE""")
         progress.phase = "contagem_inicial"

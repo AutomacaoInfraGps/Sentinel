@@ -4,6 +4,7 @@ from unittest.mock import patch
 import unittest
 
 import coleta_dados_acraby
+from core.secret_store import SecretNotFoundError
 
 
 class SecureRegionalConsumersTests(unittest.TestCase):
@@ -35,12 +36,32 @@ class SecureRegionalConsumersTests(unittest.TestCase):
         self.assertIn(secret, kwargs["input"])
         self.assertTrue(kwargs["text"])
 
-    def test_certificate_collector_no_longer_reads_plaintext_backup(self):
-        source = Path("coleta_dados_acraby.py").read_text(encoding="utf-8")
+    @patch("coleta_dados_acraby.JsonSecretStore")
+    def test_certificate_collector_loads_both_values_from_dedicated_vault_entries(self, vault):
+        username_ref = coleta_dados_acraby.USERNAME_REFERENCE
+        password_ref = coleta_dados_acraby.PASSWORD_REFERENCE
+        vault.return_value.get_many.return_value = {
+            username_ref: " EXAMPLE\\collector ",
+            password_ref: " synthetic password ",
+        }
 
-        self.assertNotIn("BACKUP_FILE", source)
-        self.assertNotIn("load_credentials_from_backup", source)
-        self.assertIn("GerenciadorRegionais", source)
+        self.assertEqual(
+            coleta_dados_acraby.load_credentials(),
+            {"username": "EXAMPLE\\collector", "password": " synthetic password "},
+        )
+        vault.return_value.get_many.assert_called_once_with((username_ref, password_ref))
+
+    @patch("coleta_dados_acraby.log_error")
+    @patch("coleta_dados_acraby.run_remote_powershell")
+    @patch("coleta_dados_acraby.JsonSecretStore")
+    def test_certificate_collector_stops_when_vault_entry_is_missing(self, vault, remote, log):
+        vault.return_value.get_many.side_effect = SecretNotFoundError("TEST_INTERNAL_DETAIL")
+        with patch("builtins.print") as printed, self.assertRaises(SystemExit) as exit_info:
+            coleta_dados_acraby.main()
+        self.assertEqual(exit_info.exception.code, 1)
+        remote.assert_not_called()
+        self.assertIn("cofre", log.call_args.args[0])
+        self.assertNotIn("TEST_INTERNAL_DETAIL", printed.call_args.args[0])
 
 
 if __name__ == "__main__":

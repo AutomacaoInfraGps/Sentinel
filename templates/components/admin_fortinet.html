@@ -1,0 +1,273 @@
+    <!-- Filtros no mesmo padrão visual da aba Active Directory -->
+    <div class="admin-stats-grid">
+        <button type="button" class="ad-metric stat-card stat-total active" data-filter="total"
+                aria-pressed="true" aria-label="Mostrar todos os dispositivos">
+            <i class="bi bi-hdd-network metric-symbol" aria-hidden="true"></i><strong>{{ total_disp }}</strong>
+            <span>Dispositivos</span>
+        </button>
+        <button type="button" class="ad-metric stat-card stat-ok green" data-filter="ok"
+                aria-pressed="false" aria-label="Mostrar somente dispositivos OK">
+            <i class="bi bi-check-circle metric-symbol" aria-hidden="true"></i><strong>{{ total_ok }}</strong>
+            <span>OK</span>
+        </button>
+        <button type="button" class="ad-metric stat-card stat-alerta red" data-filter="alerta"
+                aria-pressed="false" aria-label="Mostrar somente dispositivos com alertas"
+                title="Administradores fora da baseline">
+            <i class="bi bi-shield-exclamation metric-symbol" aria-hidden="true"></i><strong>{{ total_alertas }}</strong>
+            <span>Com Alertas</span>
+        </button>
+        <button type="button" class="ad-metric stat-card stat-indisponivel amber" data-filter="indisponivel"
+                aria-pressed="false" aria-label="Mostrar consultas indisponíveis">
+            <i class="bi bi-question-circle metric-symbol" aria-hidden="true"></i><strong>{{ total_indisponivel }}</strong>
+            <span>Consulta indisponível</span>
+        </button>
+        <button type="button" class="ad-metric stat-card stat-offline gray" data-filter="offline"
+                aria-pressed="false" aria-label="Mostrar somente dispositivos offline">
+            <i class="bi bi-plug metric-symbol" aria-hidden="true"></i><strong>{{ total_offline }}</strong>
+            <span>Offline</span>
+        </button>
+    </div>
+
+    <!-- Cards por dispositivo -->
+    <div id="deviceList">
+        {% if dispositivos %}
+
+        {# Ordenação visual por permissionamento; filtros independentes. #}
+        {% set ordered = [] %}
+        {% for k, d in dispositivos.items() %}
+            {% set priority = {'alerta': 0, 'indisponivel': 1, 'ok': 2}[d.filter_state] %}
+            {% set _ = ordered.append((priority, k, d)) %}
+        {% endfor %}
+
+        {% for _, dev_key, d in ordered|sort(attribute=0) %}
+        {%   set tem_alerta = d.filter_state == 'alerta' %}
+        {%   set tem_base = baseline.get(dev_key) %}
+        {%   set card_class = d.filter_state if d.filter_state != 'ok' else ('limitado' if d.monitoramento_limitado else ('sem-base' if not tem_base else 'ok')) %}
+
+        <div class="device-card {{ card_class }}" data-state="{{ d.filter_states | join(' ') }}" data-nome="{{ d.nome }}">
+            <!-- Cabeçalho clicável -->
+            <div class="device-header" role="button" tabindex="0" data-toggle-device="{{ dev_key | replace('.', '_') | replace(' ', '_') }}">
+                <!-- Ícone de tipo -->
+                {% if d.tipo == 'fortimanager' %}
+                    <span class="device-tipo-badge tipo-fmg"><i class="bi bi-hdd-network me-1"></i>FortiManager</span>
+                {% elif d.tipo == 'fortianalyzer' %}
+                    <span class="device-tipo-badge tipo-faz"><i class="bi bi-bar-chart me-1"></i>FortiAnalyzer</span>
+                {% else %}
+                    <span class="device-tipo-badge tipo-fgt"><i class="bi bi-shield-check me-1"></i>FortiGate</span>
+                {% endif %}
+
+                <strong class="ms-1">{{ d.nome }}</strong>
+
+                <!-- Status badge -->
+                {% if d.filter_state == 'indisponivel' %}
+                    <span class="badge text-white ms-2" style="background:#d69e2e"><i class="bi bi-exclamation-circle me-1"></i>Consulta indisponível</span>
+                {% elif d.sem_permissao and not tem_alerta %}
+                    <span class="badge text-white ms-2" style="background:#6610f2"><i class="bi bi-eye-slash me-1"></i>{{ 'Visibilidade limitada' if d.tipo == 'fortianalyzer' else 'Sem permissão na API key' }}</span>
+                {% elif d.monitoramento_limitado and not tem_alerta %}
+                    <span class="badge text-dark ms-2" style="background:#0dcaf0"><i class="bi bi-info-circle me-1"></i>Monitoramento limitado</span>
+                {% elif tem_alerta %}
+                    <span class="badge badge-alerta text-white ms-2">
+                        <i class="bi bi-exclamation-triangle me-1"></i>
+                        {% if d.novos | length > 0 %}{{ d.novos | length }} novo{{ 's' if d.novos | length != 1 else '' }}{% endif %}
+                        {% if d.novos and d.removidos %} · {% endif %}
+                        {% if d.removidos | length > 0 %}{{ d.removidos | length }} removido{{ 's' if d.removidos | length != 1 else '' }}{% endif %}
+                    </span>
+                {% elif not tem_base %}
+                    <span class="badge badge-sembase ms-2"><i class="bi bi-question-circle me-1"></i>Sem baseline</span>
+                {% else %}
+                    <span class="badge badge-ok text-white ms-2"><i class="bi bi-check-lg me-1"></i>OK</span>
+                {% endif %}
+
+                {% if d.offline %}
+                    <span class="badge badge-offline text-white ms-2"><i class="bi bi-plug me-1"></i>Offline</span>
+                {% endif %}
+
+                <!-- Qtd total de admins -->
+                <span class="ms-auto text-muted" style="font-size:0.82rem">
+                    {{ d.admins | length }} admin{{ 's' if d.admins | length != 1 else '' }}
+                </span>
+                <i class="bi bi-chevron-down text-muted ms-2" id="icon-{{ dev_key | replace('.', '_') | replace(' ', '_') }}"></i>
+            </div>
+
+            <!-- Corpo -->
+            <div id="body-{{ dev_key | replace('.', '_') | replace(' ', '_') }}"
+                 style="{{ 'display:none' if card_class == 'ok' else '' }}">
+
+                <!-- Alertas de novos admins -->
+                {% for usuario in (d.novos if tem_alerta else []) %}
+                <div class="alerta-box mx-3 mt-2">
+                    <div class="d-flex align-items-center gap-2 flex-wrap">
+                        <i class="bi bi-person-plus text-danger"></i>
+                        <span><strong class="text-danger">NOVO ADMIN detectado:</strong>
+                            <code class="admin-pill admin-novo">{{ usuario }}</code>
+                        </span>
+                        <span class="text-muted ms-1" style="font-size:0.8rem">
+                            Este usuário não está na baseline aprovada.
+                        </span>
+                        <div class="ms-auto d-flex gap-2">
+                            <form method="POST"
+                                  action="{{ url_for('admin_aprovar_usuario', device_key=dev_key, usuario=usuario) }}"
+                                  style="display:inline">
+                                <button type="submit" class="btn btn-success btn-sm btn-aprovar"
+                                        title="Adiciona à baseline e resolve o alerta">
+                                    <i class="bi bi-check-lg me-1"></i>Aprovar
+                                </button>
+                            </form>
+                        </div>
+                    </div>
+                </div>
+                {% endfor %}
+
+                <!-- Alertas de admins removidos da baseline -->
+                {% for usuario in (d.removidos if tem_alerta else []) %}
+                <div class="alerta-box removido mx-3 mt-2">
+                    <div class="d-flex align-items-center gap-2 flex-wrap">
+                        <i class="bi bi-person-dash" style="color:#856404"></i>
+                        <span><strong style="color:#856404">ADMIN REMOVIDO do dispositivo:</strong>
+                            <code class="admin-pill admin-removido">{{ usuario }}</code>
+                        </span>
+                        <span class="text-muted ms-1" style="font-size:0.8rem">
+                            Estava na baseline mas não existe mais no dispositivo.
+                        </span>
+                        <div class="ms-auto d-flex gap-2">
+                            <form method="POST"
+                                  action="{{ url_for('admin_remover_baseline', device_key=dev_key, usuario=usuario) }}"
+                                  style="display:inline">
+                                <button type="submit" class="btn btn-warning btn-sm btn-remover"
+                                        title="Remove da baseline e resolve o alerta">
+                                    <i class="bi bi-check-lg me-1"></i>Confirmar remoção
+                                </button>
+                            </form>
+                        </div>
+                    </div>
+                </div>
+                {% endfor %}
+
+                <!-- Lista completa de admins atuais -->
+                <div class="admins-ok-list">
+                    <div class="mb-1" style="font-size:0.8rem;color:#6c757d;font-weight:600">
+                        <i class="bi bi-people me-1"></i>Admins atuais no dispositivo
+                    </div>
+                    {% if d.filter_state == 'indisponivel' %}
+                        <div class="alert alert-warning py-2 mb-0" style="font-size:0.85rem">
+                            <i class="bi bi-exclamation-circle me-1"></i>
+                            <strong>Não foi possível atualizar os administradores deste dispositivo.</strong><br>
+                            <small class="text-muted">{{ d.motivo }}</small>
+                            {% if d.ultima_coleta_valida %}<br><small>Última coleta válida: {{ d.ultima_coleta_valida[:19].replace('T', ' ') }}</small>{% endif %}
+                        </div>
+                    {% elif d.sem_permissao %}
+                        <div class="alert alert-warning py-2 mb-0" style="font-size:0.85rem">
+                            <i class="bi bi-eye-slash me-1"></i>
+                            <strong>{{ 'A API REST não disponibilizou os administradores locais.' if d.tipo == 'fortianalyzer' else 'API key sem permissão de leitura de usuários.' }}</strong><br>
+                            <small class="text-muted">{{ d.motivo }}</small><br>
+                            {% if d.tipo != 'fortianalyzer' %}
+                            <small>Para resolver: no FortiManager, edite o perfil da API key e habilite a permissão <strong>Read</strong> em <em>System Settings → Admin</em>.</small>
+                            {% endif %}
+                        </div>
+                    {% elif d.monitoramento_limitado %}
+                        <div class="alert alert-info py-2 mb-0" style="font-size:0.85rem">
+                            <i class="bi bi-info-circle me-1"></i>
+                            <strong>Monitoramento limitado ao usuário da API key.</strong><br>
+                            <small>{{ d.motivo }}</small>
+                        </div>
+                    {% elif d.admins %}
+                        {% for admin in d.admins %}
+                            {% if admin in d.novos %}
+                                <code class="admin-pill admin-novo" title="Novo — fora da baseline">{{ admin }} ⚠</code>
+                            {% else %}
+                                <code class="admin-pill admin-normal">{{ admin }}</code>
+                            {% endif %}
+                        {% endfor %}
+                    {% else %}
+                        <span class="text-muted">Nenhum admin retornado</span>
+        {% endif %}
+    </div>
+                <!-- Definir baseline (se ainda não tem) -->
+                {% if d.filter_state != 'indisponivel' and d.admins and not tem_base %}
+                <div class="px-3 pb-3">
+                    <form method="POST" action="{{ url_for('admin_definir_baseline') }}" class="d-flex align-items-center gap-2 flex-wrap">
+                        <input type="hidden" name="device_key" value="{{ dev_key }}">
+                        <input type="hidden" name="admins" value="{{ d.admins | join(',') }}">
+                        <small class="text-muted">Nenhuma baseline definida para este dispositivo.</small>
+                        <button type="submit" class="btn btn-outline-secondary btn-sm">
+                            <i class="bi bi-database me-1"></i>Definir baseline agora ({{ d.admins | length }} admin{{ 's' if d.admins | length != 1 else '' }})
+                        </button>
+                    </form>
+                </div>
+                {% endif %}
+
+            </div><!-- /body -->
+        </div><!-- /device-card -->
+        {% endfor %}
+
+        {% else %}
+        <div class="empty-state">
+            <i class="bi bi-diagram-3"></i>
+            <strong>Nenhum dispositivo consultado</strong>
+            <p class="mt-1 mb-0">Verifique a conexão com o FortiManager.</p>
+        </div>
+        {% endif %}
+    </div><!-- /deviceList -->
+    <div id="filterEmpty" class="empty-state" style="display:none">
+        <i class="bi bi-funnel"></i>
+        <strong>Nenhum dispositivo corresponde ao filtro selecionado</strong>
+    </div>
+
+    <p class="text-muted small mt-2 mb-3">Um dispositivo pode aparecer em mais de um filtro.</p>
+
+    <!-- Histórico de eventos de admin (via logs FAZ) -->
+    {% if admin_eventos is defined %}
+    <div class="mt-4">
+        <div class="d-flex align-items-center gap-2 mb-2">
+            <h6 class="mb-0 fw-bold admin-history-title" style="color:#012E40">
+                <i class="bi bi-clock-history me-2"></i>Fortinet - Histórico
+            </h6>
+            <span class="badge bg-secondary">via logs FortiAnalyzer</span>
+            {% if admin_eventos %}
+            <span class="badge" style="background:#0A4A63">{{ admin_eventos | length }} evento{{ 's' if admin_eventos | length != 1 else '' }}</span>
+            {% endif %}
+        </div>
+
+        {% if admin_eventos %}
+        <div class="table-responsive">
+            <table class="table table-sm table-hover align-middle" style="font-size:0.83rem">
+                <thead class="table-dark">
+                    <tr>
+                        <th>Data/Hora</th>
+                        <th>Dispositivo</th>
+                        <th>Ação</th>
+                        <th>Admin Afetado</th>
+                        <th>Operador</th>
+                        <th>Origem</th>
+                    </tr>
+                </thead>
+                <tbody>
+                {% for ev in admin_eventos %}
+                <tr>
+                    <td class="text-nowrap text-muted">{{ ev.timestamp }}</td>
+                    <td><code style="font-size:0.78rem">{{ ev.device_name or ev.device_id or '—' }}</code></td>
+                    <td>
+                        {% if ev.acao in ('add',) %}
+                            <span class="badge bg-success">{{ ev.acao | upper }}</span>
+                        {% elif ev.acao in ('delete',) %}
+                            <span class="badge bg-danger">{{ ev.acao | upper }}</span>
+                        {% else %}
+                            <span class="badge bg-secondary">{{ ev.acao | upper }}</span>
+                        {% endif %}
+                    </td>
+                    <td><code class="admin-pill admin-normal py-0" style="font-size:0.78rem">{{ ev.objeto or '—' }}</code></td>
+                    <td class="text-muted">{{ ev.usuario_op or '—' }}</td>
+                    <td class="text-muted" style="font-size:0.78rem">{{ ev.interface or '—' }}</td>
+                </tr>
+                {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% else %}
+        <div class="alert alert-light border py-2 mb-0" style="font-size:0.85rem">
+            <i class="bi bi-info-circle me-1 text-muted"></i>
+            Nenhum evento de criação, edição ou deleção de admin encontrado no período monitorado.
+        </div>
+        {% endif %}
+    </div>
+    {% endif %}

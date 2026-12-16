@@ -10,6 +10,7 @@ from unittest.mock import MagicMock, patch
 from gerenciar_regionais import GerenciadorRegionais
 from scripts.database.sync_link_catalog import main
 from services import operational_link_postgres as links
+from services import regional_structure_write_guard as guard
 from services.operational_postgres import SnapshotError
 
 
@@ -39,7 +40,17 @@ def snapshot(**changes):
 def connection(ones, lists=()):
     conn, cursor = MagicMock(), MagicMock()
     conn.cursor.return_value.__enter__.return_value = cursor
-    cursor.fetchone.side_effect = ones
+    pending = iter(ones)
+
+    def fetchone():
+        sql = cursor.execute.call_args.args[0]
+        if sql == guard.ISOLATION_SQL:
+            return ('read committed',)
+        if sql == guard.TABLE_SQL:
+            return (False,)
+        return next(pending)
+
+    cursor.fetchone.side_effect = fetchone
     cursor.fetchall.side_effect = lists
     return conn, cursor
 
@@ -110,7 +121,9 @@ class LinkShadowTest(unittest.TestCase):
         conn, cursor = connection([('sentinel', 'sentinel_collector', 5433), None, (1,)], [[('REG_A',)]])
         self.assertEqual(links.write_link_snapshot(conn, snapshot()), 'sincronizado')
         sql = [c.args[0] for c in cursor.execute.call_args_list]
-        self.assertIn('operacional.regionais,operacional.links_internet', sql[4])
+        table_lock = next(i for i, statement in enumerate(sql) if statement.startswith('LOCK TABLE'))
+        self.assertIn('operacional.regionais,operacional.links_internet', sql[table_lock])
+        self.assertLess(sql.index(guard.LOCK_SQL), table_lock)
         self.assertIn('INSERT INTO operacional.sincronizacoes_links', sql[-1])
         insertion = next(c for c in cursor.execute.call_args_list if 'INSERT INTO operacional.links_internet AS' in c.args[0])
         self.assertEqual(insertion.args[0].count('%s'), len(insertion.args[1]))

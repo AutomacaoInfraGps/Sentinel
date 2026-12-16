@@ -150,7 +150,11 @@ class DirectoryTests(unittest.TestCase):
         self.assertNotIn(SID, " ".join(command))
         self.assertEqual(options["env"]["ALERTAD_ADWS_LOOKUP_SID"], SID)
         self.assertEqual(options["env"]["ALERTAD_ADWS_INTERACTIVE"], "0")
-        self.assertNotIn("password", " ".join(command).casefold())
+        # Nomes de atributos de validade não são credenciais nos argumentos.
+        self.assertNotIn('-Credential', command)
+        self.assertNotIn('-Password', command)
+        self.assertNotIn('ConvertTo-SecureString', command[-1])
+        self.assertEqual('0', options['env']['ALERTAD_ADWS_CHECK_PASSWORD_EXPIRY'])
 
     def test_adws_interactive_mode_uses_native_credential_prompt(self) -> None:
         calls = []

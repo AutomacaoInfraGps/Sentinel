@@ -167,6 +167,7 @@ class FortimanagerOutageTests(unittest.TestCase):
                 self.ns.update(
                     request=SimpleNamespace(args={}), FortiManagerClient=lambda: client,
                     gerenciador_regionais=SimpleNamespace(listar_regionais=lambda: ['REG_ORMEC_PARA'], obter_regional=lambda code: {}),
+                    _display_regional_catalog=lambda: {'REG_ORMEC_PARA': {}},
                     gerenciador_switches=SimpleNamespace(obter_hosts_em_manutencao_direta=lambda **kwargs: []),
                     _carregar_cache_dashboard=lambda *args, **kwargs: {}, _salvar_cache_dashboard=save,
                     _resolver_regional_firewall=lambda name, codes: 'REG_ORMEC_PARA',

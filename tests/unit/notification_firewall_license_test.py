@@ -162,7 +162,7 @@ class FirewallLicenseNotificationTest(unittest.TestCase):
         self.assertEqual(result['notifications'][0]['regional'], 'REG_NUTRICAR')
         self.assertNotIn('FGT_POA', str(result))
         initial = namespace['inject_initial_notifications']()['initial_notifications']()
-        self.assertEqual(initial, result)
+        self.assertIsNone(initial)
 
 
 if __name__ == '__main__':

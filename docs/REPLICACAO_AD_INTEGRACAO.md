@@ -26,7 +26,7 @@ O seletor `nc:` e homeserver foram conferidos também em `repadmin /listhelp`.
 
 ## Tela e compatibilidade
 
-O resumo e os detalhes vêm do mesmo snapshot. A associação entre nome curto e
+O resumo e os detalhes vêm do mesmo ciclo. A associação entre nome curto e
 nome completo usa apenas correspondência única no inventário, sem juntar
 nomes ambíguos. Uma falha confirmada no resumo ou nas consultas de falhas/fila
 prevalece no indicador; dados insuficientes permanecem inconclusivos.
@@ -35,11 +35,18 @@ Se o resumo do ciclo falhar, a tela mostra essa condição e deixa suas métrica
 indisponíveis. Não injeta um resumo antigo nos detalhes novos. Relatórios
 anteriores sem resumo unificado preservam o caminho de leitura legado.
 
-Para consumidores existentes, a rotina publica `data/replicacao.json`, o JSON
-público e os dois artefatos HTML definidos em config. Os JSONs mantêm o formato
-legado e horários de Brasília, para preservar a API pública e a sincronização
-SQL existente. Nenhuma tabela SQL ou credencial é alterada. Falha de publicação
-de compatibilidade não remove o relatório unificado.
+Para consumidores existentes, a rotina usa a fronteira de persistência já
+presente na main. A revisão é capturada antes da coleta. Quando PostgreSQL é
+a autoridade, as fontes local e pública são publicadas na mesma transação,
+com revisão esperada, sem recriar JSON ou HTML legado. Autoridade indisponível,
+flags inválidas, conflito de revisão ou falha de commit não iniciam fallback
+em arquivos. Os detalhes privados só aparecem junto ao resumo SQL quando os
+conteúdos do mesmo ciclo correspondem; divergência é sinalizada na tela.
+
+No modo legado, a fronteira publica `data/replicacao.json` e o JSON público;
+depois são atualizados os dois artefatos HTML. Os JSONs mantêm o formato legado
+e horários de Brasília. Nenhuma tabela SQL, flag de backend ou credencial é
+alterada por esta entrega. A migração SQL existente conserva sua ativação própria.
 
 O dashboard reutiliza esses artefatos em vez de executar outro repadmin. O
 botão **Atualizar coleta** solicita a mesma rotina em segundo plano. A página
@@ -89,3 +96,13 @@ O navegador foi conferido com inventário exportado e resumo simulado: 35 DCs
 sem duplicação, três origens, alerta do resumo preservado quando detalhes estão
 sem falhas, horários de Brasília mesmo em navegador com outro fuso, filtros,
 quatro cards, disposição móvel e atualização após conclusão assíncrona.
+
+## Preparação do PR em 16/12/2026
+
+Mantida a espera de 300 segundos após cada execução conforme decisão do dono
+do projeto. Incorporada a main atual, incluindo a autoridade SQL da replicação,
+com revisão antes da coleta, CAS na publicação, bloqueio de fallback e associação
+dos detalhes apenas à revisão SQL correspondente. Os pacotes ficam restritos
+a testes isolados; a implantação segue PR, merge na main, pull e reinício no Rigel.
+Após a conciliação com a main, passaram 247 testes da suíte de replicação,
+incluindo publicação, revisão concorrente, ativação, leitores e persistência SQL.

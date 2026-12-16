@@ -102,9 +102,37 @@ class ApRadioViewsReaderTest(unittest.TestCase):
                 source['aps'][0]['site'] = 'DENIED_LABEL'
             else:
                 source['aps'][0]['regional'] = 'REG_OTHER'
-            with patch.object(reader, 'lookup') as lookup:
+            with patch.object(reader, '_lookup') as lookup:
                 self.validate(source)
             lookup.assert_not_called()
+
+    def test_many_aps_read_configuration_once_per_batch_and_keep_native_results(self):
+        self.load()
+        source = self.source()
+        original = deepcopy(source)
+        expected = next(iter(reader._snapshot['aps'].values()))
+        controller_id = reader._snapshot['controller']['id']
+        source['aps'] = []
+        for index in range(120):
+            mac = '02:00:00:00:00:%02x' % index
+            record = dict(deepcopy(original['aps'][0]), mac=mac)
+            record['radios_nativos']['mac'] = mac
+            source['aps'].append(record)
+            reader._snapshot['aps'][(controller_id, mac)] = dict(deepcopy(expected), mac=mac)
+        before = deepcopy(source)
+        with patch.object(reader, '_batch_snapshot', wraps=reader._batch_snapshot) as snapshot, \
+                patch.object(reader, 'enabled', wraps=reader.enabled) as enabled, \
+                patch.object(reader, 'fetch_snapshot') as fetch:
+            self.validate(source)
+        snapshot.assert_called_once_with()
+        self.assertEqual(enabled.call_count, 2)  # Gate plus one snapshot, not one read per AP.
+        fetch.assert_not_called()
+        self.assertEqual(source, before)
+        self.assertEqual(reader.read_audit_snapshot()['por_superficie']['antenas']['fontes'],
+                         {'postgresql': 120, 'cache_local': 0})
+        self.config.write_text('{"enabled":false}')
+        self.validate(source)
+        self.assertEqual(reader.read_audit_snapshot()['por_superficie']['antenas']['fontes']['postgresql'], 120)
 
     def test_clock_and_metric_disagreement_falls_back_without_changing_derived_values(self):
         self.load()
@@ -122,6 +150,17 @@ class ApRadioViewsReaderTest(unittest.TestCase):
             self.assertEqual(source, before)
         counts = reader.read_audit_snapshot()['por_superficie']['antenas']['fontes']
         self.assertEqual(counts, {'postgresql': 0, 'cache_local': 3})
+
+    def test_expired_batch_never_adopts_sql_and_next_call_rechecks_freshness(self):
+        self.load()
+        source = self.source()
+        with patch.object(reader, 'monotonic', return_value=111):
+            self.validate(source)
+        self.assertEqual(reader.read_audit_snapshot()['por_superficie']['antenas']['fontes'],
+                         {'postgresql': 0, 'cache_local': 1})
+        self.validate(source)
+        self.assertEqual(reader.read_audit_snapshot()['por_superficie']['antenas']['fontes'],
+                         {'postgresql': 1, 'cache_local': 1})
 
     def test_optional_validator_failure_preserves_page_and_map(self):
         self.load()

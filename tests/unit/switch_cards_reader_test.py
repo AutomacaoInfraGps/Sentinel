@@ -49,6 +49,7 @@ class SwitchCardsReaderTest(unittest.TestCase):
         namespace = {
             'time': time, 'datetime': datetime, 'current_app': current_app,
             'gerenciador_regionais': manager, 'gerenciador_switches': switches,
+            '_display_regional_catalog': lambda: info,
             '_current_user_groups': lambda: ['synthetic'], 'access_scope': lambda *args: scope,
             'normalize_regional_code': lambda value: value,
             'load_operational_state': lambda: state,

@@ -68,6 +68,7 @@ class ServerInventoryTests(unittest.TestCase):
         render = MagicMock()
         reload_catalog = MagicMock(return_value=self.catalog)
         namespace = {'gerenciador_regionais': SimpleNamespace(recarregar_regionais=reload_catalog),
+                     '_display_regional_catalog': lambda: reload_catalog()['regionais'],
                      '_current_user_groups': lambda: ('regional',),
                      'can_access_regional': lambda groups, code, available: code == 'REG_A',
                      'server_connectivity': SimpleNamespace(project=dict), 'render_template': render}

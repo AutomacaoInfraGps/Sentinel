@@ -4,7 +4,7 @@ import json
 from zoneinfo import ZoneInfo
 
 ZONE = ZoneInfo('America/Sao_Paulo')
-DAY, HOUR = 5, 6
+DAY, HOUR = 1, 6
 MANUAL_LEAD_MINUTES = 90
 START_TOLERANCE_MINUTES = 30
 

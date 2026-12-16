@@ -1,6 +1,6 @@
 # Sentinel - Automacao e Monitoramento de Infraestrutura
 
-> Referencia viva do projeto. Atualizado em 22/09/2026. Toda alteracao
+> Referencia viva do projeto. Atualizado em 03/12/2026. Toda alteracao
 > funcional, operacional ou estrutural deve atualizar este arquivo no mesmo
 > commit.
 
@@ -199,6 +199,16 @@ Inclui validade de certificados, replicacao do Active Directory, preventivas,
 capturas de portais internos, dashboard consolidado e envio por Microsoft
 Graph.
 
+### AlertAD - Monitoramento de contas
+
+O AlertAD acompanha autenticacoes, bloqueios e validade de senhas na aba Active
+Directory do Monitor de Admins. A V2 separa coleta recente de recuperacao
+historica, com persistencia em lotes, efeitos idempotentes e publicacao para a
+tela e o sino. Avisos de senha expirada comecam a partir do setimo dia.
+
+Funcionamento, regras, requisitos e estrutura estao no
+[README do AlertAD V2](services/alertad_v2/README.md).
+
 ### SofIA
 
 Assistente orquestrada pelo n8n em `sofia/`, protegida por Flask-Login, limite de
@@ -259,6 +269,7 @@ estao em [docs/ESTRUTURA_PROJETO.md](docs/ESTRUTURA_PROJETO.md).
 - [Fluxo do desenvolvedor JR](GUIA_JR_HOMOLOGACAO.md)
 - [Producao e homologacao](GUIA_AMBIENTES_PROD_HML.md)
 - [Changelog](CHANGELOG.md)
+- [AlertAD V2](services/alertad_v2/README.md)
 
 ## Seguranca e arquivos locais
 

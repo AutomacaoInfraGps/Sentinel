@@ -94,6 +94,12 @@ def main():
             app.logger.warning('Nao foi possivel iniciar o espelhamento opcional de replicacao AD.')
 
         try:
+            from services.operational_notification_state import start_notification_state_sync_worker
+            start_notification_state_sync_worker(app.logger)
+        except Exception:
+            app.logger.warning('Nao foi possivel iniciar o espelhamento opcional do estado de notificacoes.')
+
+        try:
             from services.operational_switch_firmware import start_firmware_sync_worker
             start_firmware_sync_worker(app.logger)
         except Exception:
@@ -164,6 +170,24 @@ def main():
             start_sla_contacts_reader(app.logger)
         except Exception:
             app.logger.warning('Nao foi possivel iniciar a leitura opcional do cadastro de contatos; planilha local preservada.')
+
+        try:
+            from services.vm_catalog_reader import start_reader as start_vm_catalog_reader
+            start_vm_catalog_reader(app.logger)
+        except Exception:
+            app.logger.warning('Nao foi possivel iniciar a leitura opcional do cadastro de VMs; fonte local preservada.')
+
+        try:
+            from services.certificate_reader import start_reader as start_certificate_reader
+            start_certificate_reader(app.logger)
+        except Exception:
+            app.logger.warning('Nao foi possivel iniciar a leitura opcional de certificados; relatorio local preservado.')
+
+        try:
+            from services.notification_state_reader import start_reader as start_notification_state_reader
+            start_notification_state_reader(app.logger)
+        except Exception:
+            app.logger.warning('Nao foi possivel iniciar a leitura opcional do estado do sino; JSON local preservado.')
 
         try:
             from services.fortimanager_vpn_reader import start_reader as start_fortimanager_vpn_reader

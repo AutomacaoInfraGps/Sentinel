@@ -54,7 +54,8 @@
     for (const button of document.querySelectorAll('[data-state]')) {
         const selected = button.dataset.state;
         button.querySelector('strong').textContent = selected ?
-            Array.from(groups.keys()).filter(key => (controllerStates.get(key) || 'unknown') === selected).length : groups.size;
+            Array.from(groups.keys()).filter(key => (controllerStates.get(key) || 'unknown') === selected).length +
+            (selected === 'problem' ? data.errors.length : 0) : groups.size;
     }
     function formatDates(container) {
         const formatter = new Intl.DateTimeFormat('pt-BR', {

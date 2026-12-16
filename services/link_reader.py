@@ -16,7 +16,8 @@ from scripts.database.import_link_catalog import (
 from scripts.database.import_switch_catalog import _load
 from scripts.database.import_vpn_catalog import _aware_time
 from services.operational_link_postgres import (
-    BASES, CATALOG_PATH, PUBLICATION_PATH, load_link_publication, prepare_link_snapshot,
+    BASES, CATALOG_PATH, PUBLICATION_PATH, _row_digest, _snapshot as link_publication,
+    load_link_publication, prepare_link_snapshot,
 )
 from services.operational_postgres import SOURCE_TIMEZONE
 
@@ -101,12 +102,53 @@ def prepare_snapshot(publication, rows, markers, current_payload, now):
     return result
 
 
+def prepare_primary_snapshot(payload, rows, markers, now):
+    if not isinstance(now, datetime) or now.utcoffset() is None:
+        raise LinkReadError('data_invalida')
+    try:
+        publication = prepare_link_snapshot(payload, now, allow_no_observations=True)
+        if publication is None:
+            return {}
+        report = compare_rows(publication, rows, markers,
+                              [row[:-1] for row in publication.rows], publication.rows)
+        comparison = report['comparacao_publicacao_banco']
+        if any(comparison[field] for field in (
+                'ausentes_no_destino', 'cadastro_divergente', 'origem_mais_nova',
+                'sem_horario_comparavel', 'conflito_na_mesma_coleta')):
+            raise LinkReadError('catalogo_atual_divergente')
+        database = _index([row[:-1] for row in rows if row[-1]])
+        marker_index = {tuple(row[:2]): tuple(row[2:]) for row in markers}
+        selected = []
+        for current in publication.rows:
+            row = database[current[:2]]
+            if (row[13] != current[13] or row[21] != row[22] or row[23] is not False
+                    or not row[22] <= now or row[24] not in BASES
+                    or marker_index.get(row[:2]) != (row[22], _row_digest(row))):
+                raise LinkReadError('observacao_invalida')
+            selected.append(row)
+        # Reuse the native builder to validate SQL values; no publication file is written.
+        candidate = link_publication(selected, {row[0] for row in selected}, now)
+        canonical = prepare_link_snapshot(json.loads(candidate.artifact)['catalog'], now)
+        if canonical.rows != tuple(selected):
+            raise LinkReadError('estrutura_invalida')
+        return {row[:2]: dict(zip(FIELDS, row)) for row in selected}
+    except LinkReadError:
+        raise
+    except Exception:
+        raise LinkReadError('estrutura_invalida') from None
+
+
 def fetch_snapshot():
     if not allowed_runtime():
         raise LinkReadError('contexto_nao_autorizado')
     try:
-        publication = load_link_publication(PUBLICATION_PATH)
-        current = _load(CATALOG_PATH.read_bytes())
+        from services import regional_structure_storage as storage
+        primary = storage.enabled()
+        if primary:
+            storage.require_canonical_source(CATALOG_PATH)
+        else:
+            publication = load_link_publication(PUBLICATION_PATH)
+            current = _load(CATALOG_PATH.read_bytes())
         from services.operational_postgres import connect_collector, _identity
 
         with connect_collector(read_only=True) as connection:
@@ -114,12 +156,21 @@ def fetch_snapshot():
                 cursor.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY')
                 cursor.execute("SET LOCAL statement_timeout='3s'")
                 _identity(cursor)
+                if primary:
+                    from services.regional_structure_repository import READ_SQL, _decode
+                    cursor.execute(READ_SQL)
+                    authority = _decode(cursor.fetchone())
+                    current = authority.payload
                 fields = ','.join('ip::text' if field == 'ip' else field for field in FIELDS)
                 cursor.execute(f'SELECT {fields},presente_no_snapshot FROM operacional.links_internet')
                 rows = cursor.fetchall()
                 cursor.execute('''SELECT codigo_regional,id_origem,coletado_em,conteudo_sha256
                     FROM operacional.sincronizacoes_links''')
                 markers = cursor.fetchall()
+        if storage.enabled() != primary:
+            raise LinkReadError('falha_na_leitura')
+        if primary:
+            return prepare_primary_snapshot(current, rows, markers, _now())
         return prepare_snapshot(publication, rows, markers, current, _now())
     except LinkReadError:
         raise

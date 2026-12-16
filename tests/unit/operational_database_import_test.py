@@ -33,6 +33,10 @@ class FakeCursor:
         self.calls.append((sql, params))
         if sql.startswith("SELECT current_database"):
             self.result = self.identity
+        elif "current_setting('transaction_isolation')" in sql:
+            self.result = ('read committed',)
+        elif "to_regclass('operacional.firewall_observation_runtime')" in sql:
+            self.result = (False,)
         elif "SELECT count(*) FROM operacional.regionais" in sql:
             self.result = next(self.counts)
         elif "has_table_privilege" in sql:
