@@ -45,3 +45,59 @@ consulta equipamentos, grava fonte ou altera backend. Os testes usam somente
 capturas sinteticas. Ainda e necessario conferir a captura real do Rigel antes
 de definir a carga e integrar leitores/publicadores. Nenhuma DDL ou ativacao SQL
 das observacoes de switches e executada nesta etapa.
+
+## Captura Real Conferida Em 16/12/2026
+
+O retorno do Rigel trouxe 173 registros, todos com identidade Zabbix valida e
+sem duplicidades/campos desconhecidos. Declarou 163 online, 10 em manutencao,
+173 horarios sem fuso e nenhuma lista de alerta invalida. Todos tinham rotulo
+regional preenchido, o que nao comprova vinculo SQL. Digest recebido:
+`5b067d8667f0a14e37f5e337862cee02ce75ece83115ec276ec618b5f025da9a`.
+Metadados SQL e firmware SQLite nao foram consultados/aplicados nessa captura.
+
+## Repositorio Inativo E Atualizacoes Parciais
+
+046 prepara `operacional.switch_observation_runtime`: documento restrito,
+versao 1, linha unica, revisao e horario de persistencia separado dos horarios
+de verificacao. Sem acesso PUBLIC/reader/api, DELETE, novas roles ou alteracoes
+no inventario atual. Nomes, motivos e alertas completos ficam sob o papel tecnico
+existente; nenhuma rota nova expõe esse documento.
+
+O repositorio preserva campos, listas, valores nulos/ausentes e datas textuais.
+Publicacao exige a revisao esperada e tipo explicito de inventario. Na parcial,
+somente as identidades informadas sao atualizadas; rename Zabbix e reconhecido
+por hostid exato, nao por IP/regional. Na completa, entradas locais anteriores
+sao preservadas quando nao vierem do Zabbix. Colisao de nome com identidade
+diferente interrompe a transacao. Linha bloqueada/CAS impede sobrescrever uma
+revisao mais nova; falha de commit nao confirma publicacao.
+
+Ainda nao integrado ao gerenciador ou as telas, nao seleciona backend e nao
+substitui o espelho normalizado. Antes do corte faltam a integracao dos escritores,
+projecao normalizada atomica, bloqueio de publicadores antigos e leituras SQL.
+Nao aplicar 046 manualmente em producao nem usar o repositorio como atalho de carga.
+
+## Ensaio Isolado Com Restauracao E Rollback
+
+```powershell
+& '.\scripts\database\rehearse_switch_observation.ps1'
+```
+
+Executar no Rigel na conta Windows da tarefa web. O script confere destino e
+046 ausente em producao, cria pasta com ACL restrita antes da copia, exibe a
+simulacao atual e pede `ENSAIAR`. A captura pode mudar por uma coleta legitima;
+conferir as contagens exibidas. `-ExpectedDigest` e opcional para exigir uma
+captura previamente congelada/revisada, sem aceitar alteracao automatica.
+
+Faz dump novo e restaura em `sentinel_switch_observation_rehearsal_...`, com
+ownership/grants preservados, banco sem acesso PUBLIC e CONNECT do collector.
+Aplica 046 somente nesse banco. O migrador exige nome isolado, conta e porta,
+rejeita autocommit e sempre executa rollback/close. Depois exige autoridade
+vazia e compara em privado `regionais`, `switches` e `sincronizacoes_switches`
+com o estado anterior. O documento carregado no ensaio deve conferir integralmente.
+Backup, copia e banco isolado sao mantidos; nao ha exclusao automatica.
+
+`migrate_switch_observation.py` simula por padrao; `--check-database` e somente
+leitura, sem precisar do JSON. `--rehearse-db` e o unico modo de escrita e sempre
+reverte. `--apply` nao esta disponivel nesta preparacao. Nenhuma flag, web,
+credencial, coleta ou job e alterado. Falha exige conferir a etapa/retorno sem
+repetir automaticamente; nao enviar arquivos brutos ou segredos.
