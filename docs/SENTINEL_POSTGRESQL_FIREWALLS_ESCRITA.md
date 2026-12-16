@@ -193,3 +193,27 @@ retomada automatica. Nao restaura JSON automaticamente depois de tentar commit.
 O dump novo tem catalogo conferido; sua restauracao nao e afirmada pelo corte.
 Depois do sucesso, conferir tela e uma atualizacao real, preservando dados
 anteriores quando o inventario remoto estiver indisponivel ou vier vazio.
+
+## Corte E Atualizacao Real Confirmados Em 16/12/2026
+
+O operador confirmou o corte com HTTP 200, backend exclusivo e conferencia
+integral dos 49 firewalls/49 licencas na revisao 1. Digest da captura do corte:
+`7205c2588c250d6b536c39b2872dfea0902d9146747e222187924cff020637eb`.
+Pasta restrita: `E:\Sentinel\PostgreSQL\backups\firewall-observation-cutover-20261216_074441_526`.
+O dump novo teve catalogo conferido; sua restauracao nao foi afirmada.
+
+Depois de clicar Atualizar na tela, uma nova conferencia somente leitura
+confirmou revisao 2 e digest
+`8566ae9b3874c6d5ee8fdd37f492b2b181f6edcd146dd0f1bd6896944b67a899`,
+sem ler o JSON. Foram preservados 49 firewalls/49 licencas; a captura declarou
+44 online, 4 offline, 1 em manutencao, 4 licencas indisponiveis e 2 com dados
+anteriores. Datas da ultima coleta valida estavam presentes nessas 2 licencas.
+Essa evidencia confirma a gravacao real da tela no SQL; nao comprova saude de
+todos os equipamentos nem transforma observacao indisponivel em valida.
+Nao repetir carga/DDL nem remover flags para seguir a outros dominios.
+
+Antes do corte, apos reinicio do Rigel as 00:32, o servico especifico
+`postgresql-sentinel-18` foi encontrado parado/Manual. O operador confirmou
+depois Running/Automatic e conexoes aceitas em 127.0.0.1:5433. O servico Aegis
+e outro cluster e nao foi alterado. A configuracao automatica foi conferida;
+um novo teste de reboot ainda nao foi realizado por esta etapa.
