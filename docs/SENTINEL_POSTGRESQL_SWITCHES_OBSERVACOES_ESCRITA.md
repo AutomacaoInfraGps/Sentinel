@@ -232,3 +232,27 @@ de qualquer carga, nunca recarrega linha existente nem restaura JSON automaticam
 apos tentar commit. Revisao maior que 1 bloqueia retomada automatica.
 Depois do corte, conferir a tela e uma recarga real, seguida de
 `migrate_switch_observation.py --check-database`. Nao repetir a carga inicial.
+
+## Corte E Atualizacoes Confirmados No Rigel
+
+O operador confirmou a ativacao no commit `e5f2fa0`, em 16/12/2026: 173 switches,
+163 online e 10 em manutencao declarados, sem identidades invalidas/repetidas.
+O conteudo conferiu integralmente com a captura aprovada no corte, revisao 1,
+digest `e46ad0b01d8e97bed18fe4958c69ff0d77a7bda91f23d8532a3a034bc7eeed54`.
+Backend PostgreSQL exclusivo, HTTP 200 e JSON nativo retirado do caminho operacional.
+Pasta restrita: `E:\Sentinel\PostgreSQL\backups\switch-observation-cutover-20261216_084907_796`.
+O catalogo do dump novo foi lido; sua restauracao nao foi afirmada pelo corte.
+
+Depois dos comandos Recarregar Inventario do Zabbix e Atualizar Switches, a
+auditoria primaria confirmou revisao 176, 173 registros, prontidao verdadeira,
+telemetria recente de 2,375 s e nenhum diagnostico. O processo iniciou em
+`2026-12-16T11:50:28.112590+00:00`. O operador tambem confirmou que o cache JSON
+nativo nao reapareceu. Isso confirma gravacoes posteriores ao corte; nao sao
+176 coletas completas ou alteracoes de 176 switches distintos. Atualizacoes
+individuais podem gerar revisoes separadas.
+
+Os retornos anteriores ainda na revisao 1 nao confirmavam a conclusao dos jobs.
+O retorno final confirmou novas gravacoes; a prontidao nao comprova saude real
+de todos os equipamentos nem CRUD local pelo navegador. Cadastro/exclusao local
+foram cobertos por testes sinteticos, sem afirmar que o operador os executou.
+Nao repetir carga/046, remover flags ou restaurar JSON para seguir a outro dominio.
