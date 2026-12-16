@@ -22,6 +22,7 @@ def status():
 
 class OperationalReadersAuditTest(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch('services.switch_observation_storage.enabled', return_value=False))
         self.enterContext(patch('services.firewall_observation_storage.enabled', return_value=False))
         self.enterContext(patch('services.certificate_report_storage.enabled', return_value=False))
         self.enterContext(patch('services.replication_report_storage.enabled', return_value=False))

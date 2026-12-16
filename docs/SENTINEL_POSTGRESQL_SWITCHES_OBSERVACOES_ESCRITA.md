@@ -71,10 +71,10 @@ sao preservadas quando nao vierem do Zabbix. Colisao de nome com identidade
 diferente interrompe a transacao. Linha bloqueada/CAS impede sobrescrever uma
 revisao mais nova; falha de commit nao confirma publicacao.
 
-O backend e opt-in e permanece desativado ate o corte proprio. Antes do corte
-faltam a auditoria primaria/telemetria, a revisao dos caminhos de cadastro/exclusao
-local e o roteiro de ativacao retomavel. Nao aplicar 046 manualmente em producao
-nem usar o repositorio como atalho de carga.
+O backend e opt-in e permanece desativado ate o corte proprio descrito abaixo.
+A auditoria primaria, os caminhos de cadastro/exclusao local e a ativacao
+retomavel estao preparados e testados localmente. Nao aplicar 046 manualmente
+em producao nem usar o repositorio como atalho de carga.
 
 ## Ensaio Isolado Com Restauracao E Rollback
 
@@ -97,9 +97,10 @@ com o estado anterior. O documento carregado no ensaio deve conferir integralmen
 Backup, copia e banco isolado sao mantidos; nao ha exclusao automatica.
 
 `migrate_switch_observation.py` simula por padrao; `--check-database` e somente
-leitura, sem precisar do JSON. `--rehearse-db` e o unico modo de escrita e sempre
-reverte. `--apply` nao esta disponivel nesta preparacao. Nenhuma flag, web,
-credencial, coleta ou job e alterado. Falha exige conferir a etapa/retorno sem
+leitura, sem precisar do JSON. `--rehearse-db` sempre reverte. O modo `--apply`
+foi preparado para o roteiro de ativacao abaixo e exige origem canonica,
+digest, conta Windows confirmada e web/outros escritores parados. O migrador
+nao altera flags ou seleciona backend. Falha exige conferir a etapa/retorno sem
 repetir automaticamente; nao enviar arquivos brutos ou segredos.
 
 ## Ensaio Inicial Confirmado
@@ -172,3 +173,62 @@ reutilizado com a mesma copia, sem fazer novo dump/restauracao:
 
 Exigir rollback confirmado, autoridade vazia e espelho anterior preservado.
 Nao aplicar 046 em producao, reiniciar web ou criar flags por causa deste ensaio.
+
+## Projecao Atomica Conferida No Banco Isolado
+
+O operador publicou a integracao e repetiu somente a transacao revertida no
+banco isolado ja restaurado. Confirmou os mesmos 173 switches, digest
+`45a3d23d83606d67f2b9043771f15dad68a0bbbdc750f267d28cc5626a3cf1d6`,
+rollback confirmado e espelho legado preservado. Nenhum corte foi executado.
+
+## Auditoria Primaria E Cadastros Locais
+
+O worker existente publica revisao, quantidade de registros e horario de
+persistencia, sem nomes, IPs, motivos ou alertas. Auditoria consolidada reconhece
+o dominio switches em modo primario, mesmo com o leitor do espelho desabilitado.
+`audit_switch_reader.py` le apenas flags/status por padrao; `--check-database`
+confere explicitamente a autoridade. Falha/status antigo nao confirma zero.
+Prontidao nao comprova consulta bem-sucedida ao Zabbix ou conferencia da tela.
+
+No modo SQL, a inicializacao do gerenciador usa o inventario salvo e nao exige
+Zabbix disponivel para iniciar a web. Falha de leitura primaria nao escolhe XLSX.
+Os jobs de recarga consultam explicitamente a API antes de confirmar sucesso;
+jobs individuais/regionais usam o SQL atual. Getters, mapa e alvos de firmware
+nao usam inventario antigo em memoria para substituir o SQL. Nao foram migrados
+SQLite, jobs ou inventario proprio de firmware.
+
+O cadastro local grava uma entrada `local_only`, sem hostid Zabbix inventado,
+com status desconhecido e horario de verificacao ausente. Exige IP valido e
+regional ja cadastrada e permitida pelo escopo do usuario. Nao consulta equipamento
+apenas para cadastrar. Nomes duplicados conflitam. A exclusao SQL da tela aceita
+somente entradas locais autorizadas; switches Zabbix precisam ser removidos na
+origem e o inventario recarregado. Ambas as operacoes usam revisao esperada e
+projecao atomica, sem editar planilha ou apagar linhas historicas normalizadas.
+Recriar um nome local nao recupera status/medicao antiga do registro historico.
+Modelo/local/CORE continuam seguindo os metadados manuais existentes.
+
+## Corte Retomavel No Rigel
+
+Depois de publicar este bloco, executar elevado na conta da tarefa web e com
+outros escritores pausados:
+
+```powershell
+& '.\scripts\database\activate_switch_observation.ps1' `
+    -ExpectedDigest '45a3d23d83606d67f2b9043771f15dad68a0bbbdc750f267d28cc5626a3cf1d6' `
+    -EnsaioDirectory 'E:\Sentinel\PostgreSQL\backups\switch-observation-rehearsal-20261216_080704_609'
+```
+
+Confere a copia do ensaio, faz dump novo restrito, para a web e congela a captura
+atual. `CONFIRMAR CARGA` aprova as contagens atuais, que podem mudar com a coleta.
+Aplica 046 somente se ausente. Consulta destino antes de gravar e compara o
+relatorio integral/revisao 1 antes de criar as duas flags. Retira apenas o JSON
+nativo para backup restrito, preserva hash/ACL, reinicia e exige HTTP 200 e SQL
+valido. A restauracao do dump novo nao e afirmada pelo corte; o ensaio anterior
+ja conferiu a restauracao de seu proprio dump.
+
+Se houver interrupcao, preservar pasta e retorno. `-Retomar` exige o mesmo digest
+aprovado e `-BackupDirectory` informado no erro. Confere contexto/copia/SQL antes
+de qualquer carga, nunca recarrega linha existente nem restaura JSON automaticamente
+apos tentar commit. Revisao maior que 1 bloqueia retomada automatica.
+Depois do corte, conferir a tela e uma recarga real, seguida de
+`migrate_switch_observation.py --check-database`. Nao repetir a carga inicial.

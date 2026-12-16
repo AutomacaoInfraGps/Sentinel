@@ -132,3 +132,13 @@ desabilitado. A auditoria padrao le somente configuracao e telemetria agregada.
 sem abrir JSON ou consultar equipamentos. Revisao/contagens desconhecidas nao
 sao convertidas em zero. Status antigo ou de espelho nao confirma prontidao
 primaria. O total permanece 17 dominios e nao prova migracao integral.
+
+## Observacoes Primarias De Switches
+
+O dominio `switches` reconhece flags e status primarios com quantidade de
+registros, revisao e horario de persistencia. O worker e o conjunto de 17 dominios
+permanecem os mesmos. O modo padrao nao consulta SQL/JSON operacional, Zabbix,
+SQLite ou jobs. `audit_switch_reader.py --check-database` confere explicitamente
+a autoridade sem exigir cache nativo. Status antigo/de espelho ou contagens
+desconhecidas nao confirmam prontidao primaria. Essa prontidao nao comprova nova
+coleta, vinculos manuais revisados, CRUD pelo navegador ou migracao integral.

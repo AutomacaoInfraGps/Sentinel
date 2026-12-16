@@ -74,6 +74,26 @@ def read_projection():
     return deepcopy(cached)
 
 
+def _invalidate_projection():
+    from flask import g, has_request_context
+    if has_request_context():
+        g.pop('_sentinel_switch_primary_projection', None)
+
+
+def create_local(name, record, *, expected_revision):
+    if not enabled():
+        raise SwitchObservationError('conflito')
+    _invalidate_projection()
+    return SwitchObservationRepository().create_local(name, record, expected_revision=expected_revision)
+
+
+def remove_local(name, *, expected_revision):
+    if not enabled():
+        raise SwitchObservationError('conflito')
+    _invalidate_projection()
+    return SwitchObservationRepository().remove_local(name, expected_revision=expected_revision)
+
+
 
 @dataclass(repr=False)
 class Publication:
@@ -103,9 +123,7 @@ def publish(path, payload, publication, *, full_inventory):
         raise SwitchObservationError('conflito')
     _canonical(path)
     repo = SwitchObservationRepository()
-    from flask import g, has_request_context
-    if has_request_context():
-        g.pop('_sentinel_switch_primary_projection', None)
+    _invalidate_projection()
     if full_inventory:
         return repo.publish(payload, expected_revision=publication.revision, full_inventory=True)
     return repo.publish_partial(payload, expected_payload=publication.previous)

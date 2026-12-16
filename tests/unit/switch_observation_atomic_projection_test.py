@@ -133,3 +133,24 @@ class SwitchAtomicProjectionTest(unittest.TestCase):
         snapshot, bindings = self.repo.read_projection()
         self.assertEqual(snapshot.revision, 2)
         self.assertEqual(bindings, {('zabbix', '12345'): 'REG_TEST', ('zabbix', '999'): 'REG_TEST'})
+
+    def test_local_create_remove_and_recreate_preserve_native_inventory_without_old_status(self):
+        self.repo.initialize(self.payload)
+        local = {'local_only': True, 'hostid': None, 'regional': 'REG_TEST',
+                 'status': 'desconhecido', 'ultima_verificacao': None}
+        self.repo.create_local('LOCAL', local, expected_revision=1)
+        self.assertEqual(len(self.db.normalized), 2)
+        self.assertEqual(self.db.row[2]['LOCAL'], local)
+        self.repo.remove_local('LOCAL', expected_revision=2)
+        self.assertEqual(len(self.db.normalized), 1)
+        self.repo.create_local('LOCAL', local, expected_revision=3)
+        self.assertEqual(len(self.db.normalized), 2)
+        insertion = [sql for sql in self.db.sql if sql.startswith('INSERT INTO operacional.switches')][-1]
+        self.assertIn("EXCLUDED.tipo_origem='local' AND EXCLUDED.ultima_verificacao IS NULL", insertion)
+
+    def test_last_local_removal_confirms_empty_authority_without_deleting_history(self):
+        self.repo.initialize({'LOCAL': {'local_only': True, 'regional': 'REG_TEST', 'status': 'unknown'}})
+        self.repo.remove_local('LOCAL', expected_revision=1)
+        self.assertEqual(self.db.row[2], {})
+        self.assertEqual(self.db.normalized, [])
+        self.assertFalse(any(sql.startswith('DELETE ') for sql in self.db.sql))

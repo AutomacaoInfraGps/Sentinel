@@ -805,6 +805,9 @@ def _build_switches_resumo(resultados):
 
 def _switches_da_regional_manager(manager, regional):
     """Resolve uma regional Sentinel ou Zabbix para os switches do manager."""
+    from services import switch_observation_storage
+    if switch_observation_storage.enabled():
+        manager._carregar_switches_sql()
     regional_text = str(regional or "").strip()
     if regional_text in manager.regionais:
         return list(manager.regionais.get(regional_text) or [])
@@ -846,6 +849,9 @@ def _verificar_switches_manager_regional(manager, regional, progress_callback=No
 
 def _publicar_switches_atualizados(manager):
     """Propaga a leitura mais recente do Zabbix para o estado comum do Sentinel."""
+    from services import switch_observation_storage
+    if switch_observation_storage.enabled():
+        manager._carregar_switches_sql()
     with gerenciador_switches._switches_load_lock:
         gerenciador_switches.switches = [dict(item) for item in manager.switches]
         gerenciador_switches.regionais = {
@@ -865,6 +871,14 @@ def _run_switches_job(job_id, mode='all', regional=None, host=None):
 def _execute_switches_job(job_id, mode='all', regional=None, host=None):
     try:
         manager = GerenciadorSwitches()
+        from services import switch_observation_storage
+        if switch_observation_storage.enabled():
+            if mode == 'reload':
+                if not manager._carregar_switches_api():
+                    from services.switch_observation_repository import SwitchObservationError
+                    raise SwitchObservationError()
+            else:
+                manager._carregar_switches_sql()
         if mode == 'reload':
             _update_background_job(
                 job_id,
@@ -1553,7 +1567,8 @@ def _switches_firmware_snapshot():
         if isinstance(switch, dict)
     ]
     from services.switch_metadata_storage import project
-    if cached:
+    from services import switch_observation_storage
+    if cached or switch_observation_storage.enabled():
         return project(cached)
     with gerenciador_switches._switches_load_lock:
         records = [dict(item) for item in gerenciador_switches.switches]
@@ -4952,7 +4967,8 @@ def _montar_dados_mapa_monitoramento():
                 })
 
     switches_cache = _mapa_ler_json_output("switches_status_cache.json")
-    switches_fonte = gerenciador_switches.switches or [
+    from services import switch_observation_storage
+    switches_fonte = ([] if switch_observation_storage.enabled() else gerenciador_switches.switches) or [
         {"host": nome_switch, **switch}
         for nome_switch, switch in switches_cache.items()
     ]
@@ -8362,7 +8378,8 @@ def _switch_firmware_inventory_leitura_sql(records, *, audit_surface):
 def editar_switch(host):
     """Edita os metadados locais de um switch inventariado pelo Zabbix."""
     switch_atual = gerenciador_switches.obter_switch(host)
-    if not switch_atual and gerenciador_switches._carregar_switches_api():
+    from services import switch_observation_storage
+    if not switch_atual and not switch_observation_storage.enabled() and gerenciador_switches._carregar_switches_api():
         switch_atual = gerenciador_switches.obter_switch(host)
 
     if not switch_atual:
@@ -8442,7 +8459,8 @@ def atualizar_switch(host):
         return redirect(url_for('listar_switches'))
 
     switch = _resolver_switch_update(host)
-    if not switch and gerenciador_switches._carregar_switches_api():
+    from services import switch_observation_storage
+    if not switch and not switch_observation_storage.enabled() and gerenciador_switches._carregar_switches_api():
         switch = _resolver_switch_update(host)
     if not switch:
         flash(f'Switch não encontrado: {host}', 'error')
@@ -8481,6 +8499,22 @@ def atualizar_switch(host):
 @login_required
 def api_excluir_switch(host):
     """API para excluir um switch"""
+    from services import switch_observation_storage as storage
+    if storage.enabled():
+        snapshot, bindings = storage.read_projection()
+        matches = [name for name in snapshot.payload if _normalizar_host_switch(name) == _normalizar_host_switch(host)]
+        if len(matches) != 1:
+            return jsonify({'success': False, 'message': 'Switch nao encontrado ou nome ambiguo.'}), 404
+        name = matches[0]
+        record = snapshot.payload[name]
+        from services.switch_observation_repository import source_identity
+        code = bindings.get(source_identity(name, record))
+        if not code or code not in _filter_regional_dict_for_current_user({code: [record]}):
+            return jsonify({'success': False, 'message': 'Operacao fora do escopo permitido.'}), 403
+        if record.get('local_only') is not True:
+            return jsonify({'success': False, 'message': 'Este switch e gerenciado pelo Zabbix. Remova-o na origem e recarregue o inventario.'}), 409
+        storage.remove_local(name, expected_revision=snapshot.revision)
+        return jsonify({'success': True, 'message': 'Switch local excluido com sucesso.'})
     try:
         gerenciador_switches._carregar_switches()
 
@@ -8541,6 +8575,37 @@ def api_excluir_switch(host):
 @login_required
 def cadastrar_switch():
     """Página para cadastrar um novo switch"""
+    from services import switch_observation_storage as storage
+    if request.method == 'POST' and storage.enabled():
+        import ipaddress
+        name = (request.form.get('host') or '').strip()
+        address = (request.form.get('ip') or '').strip()
+        code = (request.form.get('regional') or '').strip().upper()
+        catalog = _display_regional_catalog()
+        if not name or not address:
+            flash('Nome do host e IP sao obrigatorios.', 'error')
+            return redirect(url_for('cadastrar_switch'))
+        if any(len(value) > 240 for value in (name, request.form.get('modelo') or '', request.form.get('local') or '')):
+            flash('Nome, modelo e local devem ter ate 240 caracteres.', 'error')
+            return redirect(url_for('cadastrar_switch'))
+        try:
+            ipaddress.ip_address(address)
+        except ValueError:
+            flash('Informe um endereco IP valido.', 'error')
+            return redirect(url_for('cadastrar_switch'))
+        if code not in catalog:
+            flash('Cadastre a regional antes de vincular o switch.', 'error')
+            return redirect(url_for('cadastrar_switch'))
+        if code not in _filter_regional_dict_for_current_user({code: []}):
+            return jsonify({'success': False, 'message': 'Operacao fora do escopo permitido.'}), 403
+        snapshot = storage.read(storage.SOURCE_PATH)
+        storage.create_local(name, {'local_only': True, 'hostid': None, 'regional': code,
+            'ip': address, 'modelo': (request.form.get('modelo') or '').strip(),
+            'local': (request.form.get('local') or '').strip(), 'status': 'desconhecido',
+            'ultima_verificacao': None, 'warning_problemas': [], 'em_manutencao': False},
+            expected_revision=snapshot.revision)
+        flash('Switch local cadastrado. Status ainda nao verificado.', 'success')
+        return redirect(url_for('listar_switches'))
     if request.method == 'POST':
         try:
             gerenciador_switches._carregar_switches()
@@ -11925,9 +11990,12 @@ def api_maintenance_devices():
     """Retorna os hosts que o Sentinel reconhece em manutencao no Zabbix."""
     try:
         hosts = gerenciador_switches.obter_hosts_em_manutencao(cache_seconds=0)
+        from services import switch_observation_storage
+        switch_records = (list(_mapa_ler_json_output('switches_status_cache.json').values())
+                          if switch_observation_storage.enabled() else gerenciador_switches.switches)
         switch_ips = {
             normalize_ip(item.get("ip"))
-            for item in gerenciador_switches.switches
+            for item in switch_records
             if normalize_ip(item.get("ip"))
         }
         unifi_data = load_data("unifi") or {}

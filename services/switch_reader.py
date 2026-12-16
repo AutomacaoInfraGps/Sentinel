@@ -200,16 +200,20 @@ def read_audit_snapshot():
         }
 
 
-def _publish_status(mode, count, *, diagnostic=None):
+def _publish_status(mode, count, *, diagnostic=None, primary=None):
     STATUS_PATH.parent.mkdir(parents=True, exist_ok=True)
     descriptor, temporary = tempfile.mkstemp(dir=STATUS_PATH.parent, prefix='.switch-read-', suffix='.tmp')
     try:
         with os.fdopen(descriptor, 'w', encoding='utf-8') as stream:
             json.dump({
                 'modo': mode, 'switches': count, 'consultado_em_utc': _now().isoformat(),
-                'leitura_postgresql_habilitada': enabled(), 'fallback_local_preservado': True,
-                'superficies_preparadas': list(READ_SURFACES), 'leituras_observadas': read_audit_snapshot(),
+                'leitura_postgresql_habilitada': True if primary is not None else enabled(),
+                'fallback_local_preservado': primary is None,
+                'superficies_preparadas': list(READ_SURFACES),
+                'leituras_observadas': read_audit_snapshot() if primary is None else {
+                    'desde_inicio_processo_em_utc': _started_at, 'por_superficie': {}},
                 'diagnostico': sanitize_diagnostic(diagnostic),
+                **(primary or {}),
             }, stream, ensure_ascii=True, allow_nan=False)
         os.replace(temporary, STATUS_PATH)
     finally:
@@ -219,6 +223,13 @@ def _publish_status(mode, count, *, diagnostic=None):
 
 def refresh(logger=None):
     global _snapshot, _loaded_at
+    from services import switch_observation_storage as storage
+    from services.switch_observation_repository import SwitchObservationError
+    try:
+        if storage.enabled():
+            return _refresh_primary(logger)
+    except SwitchObservationError:
+        return _refresh_primary(logger, invalid_config=True) if allowed_runtime() else False
     if not enabled():
         _clear()
         if STATUS_PATH.exists():
@@ -249,6 +260,30 @@ def refresh(logger=None):
         except Exception:
             pass
         return False
+
+
+def _refresh_primary(logger=None, *, invalid_config=False):
+    from services import switch_observation_storage as storage
+    _clear()
+    data = {'backend': 'postgresql_exclusivo', 'fallback_local_permitido': False,
+            'registros_confirmados': None, 'revisao': None, 'relatorio_persistido_em': None}
+    diagnostic = None
+    try:
+        if invalid_config or not allowed_runtime():
+            raise ValueError()
+        snapshot = storage.read(storage.SOURCE_PATH)
+        data.update(registros_confirmados=len(snapshot.payload), revisao=snapshot.revision,
+                    relatorio_persistido_em=snapshot.stored_at.isoformat())
+    except Exception as exc:
+        diagnostic = failure_summary(exc)
+    if allowed_runtime():
+        try:
+            _publish_status('persistencia_sql_preparada' if diagnostic is None else 'indisponivel',
+                            data['registros_confirmados'], diagnostic=diagnostic, primary=data)
+        except Exception:
+            if logger:
+                logger.warning('Telemetria primaria de switches indisponivel.')
+    return diagnostic is None
 
 
 def _batch_snapshot():

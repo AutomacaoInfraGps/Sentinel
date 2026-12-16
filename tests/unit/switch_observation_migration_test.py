@@ -21,6 +21,8 @@ class SwitchObservationMigrationTest(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.source = Path(temporary.name) / 'synthetic.json'
         self.source.write_bytes(encode(sample()))
+        self.enterContext(patch.object(migration.storage, 'SOURCE_PATH', self.source))
+        self.enterContext(patch.object(migration.storage, 'enabled', return_value=False))
         self.db = Model()
         self.enterContext(patch.object(migration.repository, '_project_normalized'))
         self.db.identity = (DB, 'sentinel_collector', 5433)
@@ -94,7 +96,7 @@ class SwitchObservationMigrationTest(unittest.TestCase):
         self.assertEqual(self.connections[-1].rollback_count, 1)
         self.assertEqual(self.connections[-1].close_count, 1)
 
-    def test_wrong_host_or_digest_fails_before_connecting_and_apply_is_not_available(self):
+    def test_wrong_host_or_digest_fails_before_connecting_and_apply_requires_confirmations(self):
         with patch.object(migration, 'allowed_runtime', return_value=False), \
                 patch.object(migration, 'rehearsal_repository') as factory:
             self.assertEqual(self.run_cli('--rehearse-db', DB)[0], 1)
@@ -102,8 +104,36 @@ class SwitchObservationMigrationTest(unittest.TestCase):
         with patch.object(migration, 'rehearsal_repository') as factory:
             self.assertEqual(self.run_cli('--rehearse-db', DB, '--expected-digest', '0' * 64)[0], 1)
             factory.assert_not_called()
-        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
-            migration.main(['--apply'])
+        with patch.object(migration.repository, 'SwitchObservationRepository') as factory:
+            self.assertEqual(self.run_cli('--apply')[0], 1)
+            factory.assert_not_called()
+
+    def test_apply_requires_stopped_web_and_source_proof_before_commit(self):
+        self.db.identity = ('sentinel', 'sentinel_collector', 5433)
+        repo = migration.repository.SwitchObservationRepository(connection_factory=self.db.connection)
+        digest = migration.build_snapshot(self.source.read_bytes()).digest
+        args = ['--apply', '--expected-digest', digest, '--writers-stopped', '--runtime-account-confirmed']
+        with patch.object(migration.repository, 'SwitchObservationRepository', return_value=repo), \
+                patch('scripts.database.migrate_vm_runtime.require_stopped_web') as stopped:
+            status, report = self.run_cli(*args)
+            self.assertEqual(status, 0)
+            self.assertTrue(report['commit_executado'])
+            self.assertEqual(self.db.row[2], sample())
+            stopped.assert_called_once()
+
+    def test_apply_commit_failure_reports_uncertainty_without_confirming(self):
+        self.db.identity = ('sentinel', 'sentinel_collector', 5433)
+        self.db.fail_commit = True
+        repo = migration.repository.SwitchObservationRepository(connection_factory=self.db.connection)
+        digest = migration.build_snapshot(self.source.read_bytes()).digest
+        with patch.object(migration.repository, 'SwitchObservationRepository', return_value=repo), \
+                patch('scripts.database.migrate_vm_runtime.require_stopped_web'):
+            status, report = self.run_cli('--apply', '--expected-digest', digest,
+                '--writers-stopped', '--runtime-account-confirmed')
+        self.assertEqual(status, 1)
+        self.assertTrue(report['resultado_de_commit_incerto_possivel'])
+        self.assertNotIn('PRIVATE', json.dumps(report))
+        self.assertIsNone(self.db.row)
 
     def test_database_only_read_does_not_require_source_and_empty_is_distinct_from_failure(self):
         self.db.identity = ('sentinel', 'sentinel_collector', 5433)

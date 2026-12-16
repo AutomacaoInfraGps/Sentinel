@@ -1,4 +1,4 @@
-"""Switch observation simulation and rollback-only rehearsal; no production load."""
+"""Controlled switch observation load; simulation by default, never activation."""
 
 import argparse
 from contextlib import contextmanager
@@ -16,6 +16,7 @@ if str(ROOT) not in sys.path:
 
 from scripts.database.audit_switch_observation_source import SOURCE_PATH, load, simulate, _read
 from services import switch_observation_repository as repository
+from services import switch_observation_storage as storage
 
 REHEARSAL_NAME = re.compile(r'sentinel_switch_observation_rehearsal_[0-9]{8}_[0-9]{6}_[0-9]{3}')
 
@@ -114,54 +115,89 @@ def main(argv=None):
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument('--check-database', action='store_true')
     modes.add_argument('--rehearse-db', metavar='BANCO_ISOLADO')
-    parser.add_argument('--source', type=Path, default=SOURCE_PATH)
+    modes.add_argument('--apply', action='store_true')
+    parser.add_argument('--source', type=Path)
     parser.add_argument('--allow-empty', action='store_true')
     parser.add_argument('--verify-source', action='store_true')
     parser.add_argument('--expected-digest')
+    parser.add_argument('--writers-stopped', action='store_true')
+    parser.add_argument('--runtime-account-confirmed', action='store_true')
     args = parser.parse_args(argv)
-    stage, report = 'validacao_contexto', {}
+    stage, commit_possible = 'validacao_contexto', False
     try:
-        if (args.check_database or args.rehearse_db is not None) and not allowed_runtime():
+        sql = args.apply or args.check_database or args.rehearse_db is not None
+        if sql and not allowed_runtime():
             raise repository.SwitchObservationError()
         if args.verify_source and not args.check_database:
             raise repository.SwitchObservationError('dados_invalidos')
+        if args.rehearse_db is not None and not REHEARSAL_NAME.fullmatch(args.rehearse_db):
+            raise repository.SwitchObservationError('dados_invalidos')
         if args.check_database:
-            expected = build_snapshot(_read(args.source), allow_empty=args.allow_empty) if args.verify_source else None
+            expected = None
+            if args.verify_source:
+                stage = 'leitura_origem'
+                path = args.source if args.source is not None else storage.SOURCE_PATH
+                expected = build_snapshot(_read(path), allow_empty=args.allow_empty)
             stage = 'conferencia_sql'
             report = {'modo': 'conferencia_sql_somente_leitura', 'postgresql_acessado': True,
                       **inspect_database(repository.SwitchObservationRepository(), expected=expected)}
         else:
+            stage = 'configuracao_backend'
+            if storage.enabled():
+                raise repository.SwitchObservationError('conflito')
             stage = 'leitura_origem'
-            snapshot = build_snapshot(_read(args.source), allow_empty=args.allow_empty)
+            path = args.source if args.source is not None else storage.SOURCE_PATH
+            snapshot = build_snapshot(_read(path), allow_empty=args.allow_empty)
             report = dict(snapshot.summary)
-            verify_current(args.source, snapshot)
-            if args.rehearse_db is not None:
-                stage = 'validacao_ensaio'
+            verify_current(path, snapshot)
+            if args.apply or args.rehearse_db is not None:
+                stage = 'validacao_confirmacoes'
                 if args.expected_digest != snapshot.digest:
                     raise repository.SwitchObservationError('conflito')
-                repo = rehearsal_repository(args.rehearse_db)
-                stage = 'conferencia_destino_isolado'
-                if inspect_database(repo)['autoridade_inicializada']:
-                    raise repository.SwitchObservationError('conflito')
-                before = _legacy_fingerprint(repo)
-                stage = 'ensaio_sql'
-                result = repo.initialize(snapshot.payload, verify_source=lambda: verify_current(args.source, snapshot))
+                if args.apply:
+                    storage._canonical(path)
+                    if not args.writers_stopped or not args.runtime_account_confirmed:
+                        raise repository.SwitchObservationError('conflito')
+                    stage = 'verificacao_web_parada'
+                    from scripts.database.migrate_vm_runtime import require_stopped_web
+                    require_stopped_web()
+                def verify():
+                    if storage.enabled():
+                        raise repository.SwitchObservationError('conflito')
+                    if args.apply:
+                        storage._canonical(path)
+                    verify_current(path, snapshot)
+                verify()
+                repo = (rehearsal_repository(args.rehearse_db) if args.rehearse_db is not None
+                        else repository.SwitchObservationRepository())
+                if args.rehearse_db is not None:
+                    stage = 'conferencia_destino_isolado'
+                    if inspect_database(repo)['autoridade_inicializada']:
+                        raise repository.SwitchObservationError('conflito')
+                    before = _legacy_fingerprint(repo)
+                stage = 'inicializacao_sql'
+                commit_possible = args.apply
+                result = repo.initialize(snapshot.payload, verify_source=verify)
                 if result.revision != 1 or result.payload != snapshot.payload:
                     raise repository.SwitchObservationError('conflito')
-                stage = 'conferencia_rollback'
-                if inspect_database(repo)['autoridade_inicializada'] or _legacy_fingerprint(repo) != before:
-                    raise repository.SwitchObservationError('conflito')
+                if args.rehearse_db is not None:
+                    stage = 'conferencia_rollback'
+                    if (inspect_database(repo)['autoridade_inicializada']
+                            or _legacy_fingerprint(repo) != before):
+                        raise repository.SwitchObservationError('conflito')
                 report.pop('cofre_acessado', None)
-                report.update(modo='ensaio_sql_revertido', postgresql_acessado=True, revisao=1,
-                              rollback_confirmado=True, commit_executado=False,
-                              espelho_legado_preservado=True)
+                report.update(modo='carga_sql_confirmada' if args.apply else 'ensaio_sql_revertido',
+                              postgresql_acessado=True, revisao=1, commit_executado=args.apply,
+                              rollback_confirmado=not args.apply,
+                              espelho_legado_preservado=True if not args.apply else None,
+                              espelho_legado_alterado_pelo_script=False)
     except Exception as error:
         print(json.dumps({'modo': 'operacao_nao_confirmada', 'etapa': stage,
-                          'codigo': error.code if isinstance(error, repository.SwitchObservationError) else 'indisponivel',
-                          'carga_producao_disponivel': False, 'backend_alterado': False,
-                          'orientacao': 'Nao repetir automaticamente; envie o retorno sanitizado.'}))
+            'codigo': error.code if isinstance(error, repository.SwitchObservationError) else 'indisponivel',
+            'resultado_de_commit_incerto_possivel': commit_possible,
+            'orientacao': 'Nao repetir carga sem conferencia. Nenhum backend foi ativado.'}))
         return 1
-    print(json.dumps(report, ensure_ascii=True, indent=2))
+    print(json.dumps(report, indent=2, ensure_ascii=True))
     return 0
 
 

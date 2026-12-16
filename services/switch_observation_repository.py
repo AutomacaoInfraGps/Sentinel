@@ -195,7 +195,37 @@ class SwitchObservationRepository:
             snapshot = self._publish(cursor, payload, current.revision, updates=updates)
         return snapshot
 
-    def _publish(self, cursor, payload, revision, *, updates=None):
+    def create_local(self, name, record, *, expected_revision):
+        _revision(expected_revision)
+        updates = validate_report({name: record})
+        if record.get('local_only') is not True or record.get('hostid') not in (None, ''):
+            raise SwitchObservationError('dados_invalidos')
+        with self._cursor(write=True) as cursor:
+            cursor.execute(READ_SQL + ' FOR UPDATE')
+            current = _decode(cursor.fetchone())
+            if current.revision != expected_revision or any(key.casefold() == name.casefold() for key in current.payload):
+                raise SwitchObservationError('conflito')
+            payload = merge_publication(current.payload, updates, full_inventory=False)
+            snapshot = self._publish(cursor, payload, current.revision, updates=updates, reset_local=True)
+        return snapshot
+
+    def remove_local(self, name, *, expected_revision):
+        _revision(expected_revision)
+        if not isinstance(name, str) or not name or name != name.strip():
+            raise SwitchObservationError('dados_invalidos')
+        with self._cursor(write=True) as cursor:
+            cursor.execute(READ_SQL + ' FOR UPDATE')
+            current = _decode(cursor.fetchone())
+            if current.revision != expected_revision:
+                raise SwitchObservationError('conflito')
+            if name not in current.payload or current.payload[name].get('local_only') is not True:
+                raise SwitchObservationError('dados_invalidos')
+            payload = deepcopy(current.payload)
+            del payload[name]
+            snapshot = self._publish(cursor, payload, current.revision)
+        return snapshot
+
+    def _publish(self, cursor, payload, revision, *, updates=None, reset_local=False):
         _revision(revision)
         if revision == MAX_REVISION:
             raise SwitchObservationError('dados_invalidos')
@@ -206,19 +236,21 @@ class SwitchObservationRepository:
         snapshot = _decode(row)
         if snapshot.revision != revision + 1 or snapshot.payload != payload:
             raise SwitchObservationError('conflito')
-        self._projection_writer(cursor, payload, updates=updates)
+        self._projection_writer(cursor, payload, updates=updates, reset_local=reset_local)
         return snapshot
 
 
-def _project_normalized(cursor, payload, *, updates=None):
+def _project_normalized(cursor, payload, *, updates=None, reset_local=False):
     from services.regional_structure_repository import READ_SQL as REGIONAL_SQL, _decode as decode_structure
     from services.operational_switch_postgres import prepare_switch_snapshot, write_switch_snapshot_in_transaction
     cursor.execute(REGIONAL_SQL)
     regions = decode_structure(cursor.fetchone()).payload
     published = datetime.now(timezone.utc)
-    snapshot = prepare_switch_snapshot(payload, regions, published, True)
+    snapshot = prepare_switch_snapshot(payload, regions, published, True, allow_empty=True)
     publication = (snapshot if updates is None else prepare_switch_snapshot(updates, regions, published, False))
-    if write_switch_snapshot_in_transaction(cursor, publication) != 'sincronizado':
+    if reset_local and any(row[0] == 'local' and row[5] is None for row in publication.rows):
+        raise SwitchObservationError('conflito')
+    if write_switch_snapshot_in_transaction(cursor, publication, reset_local=reset_local) != 'sincronizado':
         raise SwitchObservationError('conflito')
     from scripts.database.audit_switch_postgres import COLUMNS
     from scripts.database.import_switch_catalog import SOURCE

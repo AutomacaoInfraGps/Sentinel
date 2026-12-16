@@ -105,6 +105,16 @@ class GerenciadorSwitches:
         # Carrega configurações
         self._carregar_config()
 
+        from services import switch_observation_storage
+        from services.switch_observation_repository import SwitchObservationError
+        try:
+            if switch_observation_storage.enabled():
+                self._carregar_switches_sql()
+                return
+        except (SwitchObservationError, SwitchMetadataError):
+            print('Inventario SQL de switches indisponivel. Nenhum fallback local foi utilizado.')
+            return
+
         # Tenta carregar dados dos switches pela API (mais atualizado)
         # Se falhar, volta para XLSX (fallback automático)
         sucesso_api = self._carregar_switches_api()
@@ -115,6 +125,18 @@ class GerenciadorSwitches:
 
         # Atualiza todos os IPs para o formato correto
         self.atualizar_ips()
+
+    def _carregar_switches_sql(self):
+        cache = self._carregar_status_cache()
+        metadata = self._carregar_metadados()
+        switches, groups = [], {}
+        for name, record in cache.items():
+            item = dict(record, host=name)
+            self._aplicar_metadados(item, metadata)
+            switches.append(item)
+            groups.setdefault(item.get('regional') or 'SEM_REGIONAL', []).append(item)
+        self._resolver_cores_regionais(switches)
+        self.switches, self.regionais = switches, groups
 
     def _carregar_status_cache(self):
         from services import switch_observation_storage as storage
@@ -315,12 +337,23 @@ class GerenciadorSwitches:
         return switch
 
     def _obter_switch_inventariado(self, host_name):
+        from services import switch_observation_storage
+        primary = switch_observation_storage.enabled()
+        if primary:
+            self._carregar_switches_sql()
+            exact = [item for item in self.switches if item.get('host') == host_name]
+            if len(exact) == 1:
+                return exact[0]
         alvo = str(host_name or "").strip().casefold()
-        return next((switch for switch in self.switches if alvo in {
+        matches = [switch for switch in self.switches if alvo in {
             str(switch.get("host") or "").strip().casefold(),
             str(switch.get("zabbix_host") or "").strip().casefold(),
             str(switch.get("zabbix_name") or "").strip().casefold(),
-        }), None)
+        }]
+        if primary and len(matches) > 1:
+            from services.switch_observation_repository import SwitchObservationError
+            raise SwitchObservationError('conflito')
+        return matches[0] if matches else None
 
     def atualizar_metadados(self, host_name, modelo="", local="", is_core=False):
         switch_info = self._obter_switch_inventariado(host_name)
@@ -888,6 +921,9 @@ class GerenciadorSwitches:
     def _carregar_switches(self):
         """Carrega dados dos switches do Excel"""
         from services.switch_observation_repository import SwitchObservationError
+        from services import switch_observation_storage
+        if switch_observation_storage.enabled():
+            return self._carregar_switches_sql()
         try:
             status_cache = self._carregar_status_cache()
 
@@ -1194,6 +1230,8 @@ class GerenciadorSwitches:
             self._resolver_cores_regionais(switches_novos)
             if publication is not None and not switches_novos:
                 raise SwitchObservationError('dados_invalidos')
+            if publication is not None and len({item['host'] for item in switches_novos}) != len(switches_novos):
+                raise SwitchObservationError('conflito')
             self.switches = switches_novos
             self.regionais = regionais_novas
             self._salvar_status_cache({
@@ -1471,7 +1509,9 @@ class GerenciadorSwitches:
             
             # Encontra o switch na lista pelo nome
             switch_info = None
-            for switch in self.switches:
+            candidates = (self.switches if publication is None else
+                          [dict(item, host=name) for name, item in publication.previous.items()])
+            for switch in candidates:
                 if switch["host"] == host_name:
                     switch_info = switch
                     break
@@ -1797,6 +1837,9 @@ class GerenciadorSwitches:
             max_switches: Número máximo de switches a verificar (None = todos)
             progress_callback: Callback opcional chamado a cada switch concluído
         """
+        from services import switch_observation_storage
+        if switch_observation_storage.enabled():
+            self._carregar_switches_sql()
         resultados = {}
         
         # Filtra switches desconhecidos primeiro
@@ -1828,6 +1871,9 @@ class GerenciadorSwitches:
     
     def verificar_regional(self, regional, progress_callback=None):
         """Verifica o status de todos os switches de uma regional"""
+        from services import switch_observation_storage
+        if switch_observation_storage.enabled():
+            self._carregar_switches_sql()
         if regional not in self.regionais:
             return {"error": f"Regional {regional} não encontrada"}
         
@@ -1850,10 +1896,17 @@ class GerenciadorSwitches:
     
     def listar_regionais(self):
         """Lista todas as regionais com switches"""
+        from services import switch_observation_storage
+        if switch_observation_storage.enabled():
+            self._carregar_switches_sql()
         return list(self.regionais.keys())
     
     def obter_switches_regional(self, regional):
         """Obtém todos os switches de uma regional"""
+        from services import switch_observation_storage
+        if switch_observation_storage.enabled():
+            self._carregar_switches_sql()
+            return list(self.regionais.get(regional, []))
         switches = self.regionais.get(regional, [])
         
         # Garante que todos os IPs estão convertidos corretamente

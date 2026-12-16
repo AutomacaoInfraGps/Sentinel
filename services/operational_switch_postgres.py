@@ -10,7 +10,7 @@ from pathlib import Path
 import tempfile
 
 from core.secret_store import _InterprocessFileLock
-from scripts.database.import_switch_catalog import SOURCE, _load, build_switch_catalog
+from scripts.database.import_switch_catalog import SOURCE, _load, _aliases, build_switch_catalog
 from services.operational_postgres import (
     PROJECT_ROOT, SOURCE_TIMEZONE, ShadowWorker, SnapshotError, _identity,
     _safe_warning, connect_collector, shadow_enabled,
@@ -46,7 +46,7 @@ class SwitchSnapshot:
                 'sem_data_de_observacao': sum(row[16] is None for row in self.rows)}
 
 
-def prepare_switch_snapshot(cache, regions, published_at, full_inventory):
+def prepare_switch_snapshot(cache, regions, published_at, full_inventory, *, allow_empty=False):
     if (not isinstance(published_at, datetime) or published_at.utcoffset() is None
             or type(full_inventory) is not bool):
         raise SnapshotError('Publicacao de switches exige horario com fuso e tipo explicito.')
@@ -69,13 +69,18 @@ def prepare_switch_snapshot(cache, regions, published_at, full_inventory):
         safe_cache[name] = safe
     cache_bytes = json.dumps(safe_cache, sort_keys=True, ensure_ascii=True).encode()
     region_bytes = json.dumps(safe_regions, sort_keys=True, ensure_ascii=True).encode()
-    catalog = build_switch_catalog(cache_bytes, region_bytes, SOURCE_TIMEZONE)
+    if not safe_cache and allow_empty is True:
+        regional_codes, _ = _aliases(safe_regions)
+        rows = ()
+    else:
+        catalog = build_switch_catalog(cache_bytes, region_bytes, SOURCE_TIMEZONE)
+        regional_codes, rows = catalog.regional_codes, catalog.rows
     published_at = published_at.astimezone(timezone.utc)
     artifact = json.dumps({'version': 1, 'published_at': published_at.isoformat(),
                            'full_inventory': full_inventory, 'cache': safe_cache, 'regionals': safe_regions},
                           sort_keys=True, ensure_ascii=True, separators=(',', ':')).encode()
     return SwitchSnapshot(published_at, hashlib.sha256(artifact).hexdigest(), full_inventory,
-                          catalog.regional_codes, catalog.rows, artifact)
+                          regional_codes, rows, artifact)
 
 
 def load_switch_publication(path=PUBLICATION_PATH):
@@ -141,7 +146,7 @@ def write_switch_snapshot(connection, snapshot):
         return write_switch_snapshot_in_transaction(cursor, snapshot)
 
 
-def write_switch_snapshot_in_transaction(cursor, snapshot):
+def write_switch_snapshot_in_transaction(cursor, snapshot, *, reset_local=False):
     """Caller owns READ COMMITTED, identity and the cooperative switch fence."""
     cursor.execute('''LOCK TABLE operacional.regionais,operacional.switches,
         operacional.sincronizacoes_switches IN SHARE ROW EXCLUSIVE MODE''')
@@ -162,6 +167,8 @@ def write_switch_snapshot_in_transaction(cursor, snapshot):
     for row in snapshot.rows:
         # Maintenance and alert counts follow the same observation as status.
         newer = '(s.ultima_verificacao IS NULL OR EXCLUDED.ultima_verificacao >= s.ultima_verificacao)'
+        if reset_local:
+            newer = '(' + newer + " OR (EXCLUDED.tipo_origem='local' AND EXCLUDED.ultima_verificacao IS NULL))"
         observations = ('status', 'ultima_verificacao', 'em_manutencao', 'maintenance_status',
                         'maintenance_type', 'maintenance_id', 'maintenance_scope', 'alertas_ativos')
         observation_updates = ','.join(f'{key}=CASE WHEN {newer} THEN EXCLUDED.{key} ELSE s.{key} END'
