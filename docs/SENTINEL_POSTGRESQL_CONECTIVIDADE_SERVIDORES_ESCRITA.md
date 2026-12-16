@@ -88,3 +88,61 @@ Confere novamente revisao/alvos SQL e lista/bytes dos arquivos. Mudanca ou erro
 impede confirmar o resultado e o digest. Isso nao cria snapshot atomico entre
 arquivos e SQL, nem confere nesta etapa a projecao normalizada das tabelas
 029/030. Nao executa coleta, ping, escrita, troca de backend ou reinicio web.
+
+A conferencia real do Rigel confirmou 77 alvos ativos na revisao regional 9,
+77 observacoes presentes, nenhuma ausente ou fora dos alvos. Nesse instante,
+74 tentativas estavam online e 3 offline, todas confirmadas. O cadastro atual
+tem 77 servidores; a contagem antiga de 76 nao representa arquivo sobrando.
+
+## Repositorio preparado, ainda sem consumidores ativados
+
+`services/server_observation_repository.py` preserva o conjunto nativo completo,
+incluindo tentativa, evidencia, estado anterior e texto de erro restrito. A
+migracao 047 cria uma autoridade privada, sem alterar tabelas 029/030, roles
+globais ou permissoes das telas. Nenhum consumidor foi trocado nesta etapa.
+
+Inicializacao exige todos os arquivos dos alvos ativos, sem falta ou sobra,
+revisao regional exata e verificacao final da origem retornando `True`.
+O escritor usa a mesma trava transacional dos escritores regionais antes de
+conferir regional/ID/IP, impedindo trocar o vinculo durante a gravacao.
+
+Publicacao individual compara a observacao anterior do alvo. Atualizacoes de
+outros alvos podem ser preservadas e mescladas; um resultado concorrente do
+mesmo alvo invalida a tentativa antiga. Reuso identico nao aumenta a revisao.
+Tentativa anterior, confirmacao regressiva ou resultado contraditorio para o
+mesmo horario confirmado sao rejeitados. Tentativa inconclusiva conserva
+exatamente o ultimo estado confirmado, sem inventar offline ou uma medicao.
+Primeira tentativa inconclusiva pode permanecer sem estado confirmado.
+
+Os arquivos continuam sendo observacoes de endereco, sem prova da identidade
+fisica de quem respondeu. A integracao futura ainda precisa manter coerentes
+escritor, leitor, projecao SQL existente e controles do monitor. Este pacote
+nao autoriza selecionar o novo backend nem interromper escritores.
+
+## Ensaio isolado com rollback obrigatorio
+
+```powershell
+& 'C:\Automacao\scripts\database\rehearse_server_observation.ps1'
+```
+
+O script confere Rigel e a conta Windows da tarefa web, cria uma pasta restrita,
+congela os arquivos nativos e exibe contagens atuais. Digitar `ENSAIAR` aprova
+esse conjunto; nao fixar o digest antigo de uma coleta que continua atualizando.
+A copia tem formato agregado apenas para transporte e preserva todos os campos
+e nomes nativos. Os arquivos operacionais nao sao modificados.
+
+Depois faz um backup de `sentinel`, cria banco novo restrito de nome
+`sentinel_server_observation_rehearsal_...`, restaura o dump com permissoes e
+aplica 047 somente nesse banco. Usa a credencial SQL existente do coletor,
+sem pedir chave nova ou acessar credenciais dos servidores.
+
+Testa a inicializacao pelo repositorio real na copia restaurada, com rollback e
+fechamento obrigatorios de cada conexao, inclusive em falha. Confere autoridade
+vazia depois e fingerprint privado do cadastro regional, servidores e tabelas
+de conectividade antes/depois. Fingerprints e conteudo restrito nao sao impressos.
+Ainda nao testa consumidores nem publicacao normalizada na mesma transacao.
+
+O banco isolado, dump e copia restrita sao mantidos. Nenhum banco e removido,
+backend e selecionado ou servico/equipamento e acionado pelo ensaio. A web e os
+escritores de producao continuam funcionando. `-SomentePlano` exibe o plano sem
+acessar dados. Testes unitarios usam dados sinteticos somente no desenvolvimento.
