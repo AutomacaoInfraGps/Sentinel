@@ -274,3 +274,23 @@ Um teste do caminho completo usa a rota e o template reais, com 52 regionais,
 A correcao e somente de leitura; nao exige carga, reparo de dados ou troca de
 backend. Na conferencia real do incidente, os 173 registros e vinculos estavam
 consistentes na revisao 351, e o cadastro SQL preservava as 52 regionais.
+
+## Inventario primario no mapa
+
+Depois do corte das VPNs, o operador recebeu HTTP 409 no mapa. A resposta da
+API identificou conflito de switches, nao de VPNs. O mapa ainda selecionava
+IDs e agrupamentos de seu cache antigo antes de validar o SQL. Um teste com
+os dois backends ativos reproduziu a excecao no projetor primario de switches.
+
+O modo SQL agora seleciona switches e seus vinculos do snapshot atual tambem
+nas respostas do mapa, fluxo neural e exportacao. Substitui as listas da copia
+de resposta, preservando metadados e overlays de manutencao apenas quando a
+identidade e o vinculo coincidem. Nao reaproveita IDs ou aliases do cache para
+decidir pertencimento. Registros SQL sem vinculo ficam na lista sem regional,
+que continua sujeita ao filtro de acesso; switches de regionais fora do escopo
+nao sao expostos como registros sem vinculo.
+
+A rota real da API foi testada com cache antigo e ambos os backends ativos.
+Falha SQL real continua sendo erro tipado, sem usar inventario local como
+substituto. A correcao nao grava no banco ou no cache de origem e nao exige
+repetir carga ou mudar flags; apenas publicar codigo e reiniciar a web.

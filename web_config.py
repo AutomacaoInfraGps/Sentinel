@@ -5217,6 +5217,44 @@ def _montar_dados_mapa_monitoramento():
 
 def _mapa_projetar_switches_leitura(payload, *, audit_surface):
     from services.switch_metadata_storage import project, DISPLAY_FIELDS
+    from services import switch_observation_storage
+    if switch_observation_storage.enabled():
+        from copy import deepcopy
+        from services.switch_observation_repository import source_identity
+        regionals = {item['codigo']: item for item in payload.get('regionais') or []
+                     if isinstance(item.get('codigo'), str) and item['codigo']
+                     and item['codigo'] == item['codigo'].strip()}
+        # Membership comes from the current SQL inventory and bindings, never
+        # from IDs or regional aliases saved in an older map cache.
+        grouped = switch_reader.primary_regional_groups([*regionals, None])
+        def prepare(records, previous, code):
+            overlays = {}
+            for old in previous:
+                try:
+                    key = source_identity(old.get('host') or old.get('nome'), old)
+                except (ValueError, AttributeError, TypeError):
+                    continue
+                if old.get('regional', code) == code:
+                    overlays[key] = old
+            result = []
+            for item in project(records):
+                row = deepcopy(item)
+                key = source_identity(row.get('host') or row.get('nome'), row)
+                old = overlays.get(key, {})
+                row['regional'] = code if code is not None else 'SEM_REGIONAL'
+                row['nome'] = row.get('host') or row.get('nome') or 'Switch'
+                row['ip'] = row.get('ip') or ''
+                row['descricao'] = row.get('warning_resumo') or row.get('status_reason') or ''
+                if old.get('em_manutencao') is True or old.get('ativo') is False:
+                    for field in ('status', 'ativo', *switch_reader.MAINTENANCE_FIELDS):
+                        if field in old:
+                            row[field] = deepcopy(old[field])
+                result.append(row)
+            return result
+        for code, regional in regionals.items():
+            regional['switches'] = prepare(grouped[code], regional.get('switches') or [], code)
+        payload.setdefault('unmapped', {})['switches'] = prepare(grouped[None], [], None)
+        return True
     changed = False
     all_items = [item for regional in payload.get('regionais') or []
                  for item in regional.get('switches') or []]
