@@ -23,7 +23,8 @@ MAX_RECORDS = 10_000
 GROUP_FIELDS = frozenset({'source', 'updated_at', 'records'})
 RECORD_FIELDS = frozenset({'device_namespace', 'device', 'firewall_serial', 'vdom', 'tunel',
     'nome', 'regional', 'interface', 'status', 'coletado_em', 'ultima_verificacao',
-    'vpn_source', 'vdom_origem', 'comentario', 'updated_at', 'changed_at', 'vinculo_regional_origem'})
+    'vpn_source', 'vdom_origem', 'comentario', 'updated_at', 'changed_at', 'vinculo_regional_origem',
+    'ip', 'descricao', 'ultima_atualizacao_mapa'})
 
 
 def load(raw):
@@ -90,6 +91,8 @@ def summarize(group):
             'nomes_tunel_repetidos': sum(count > 1 for count in tunnels.values()),
             'registros_invalidos': invalid, 'campos_desconhecidos_grupo': len(set(group) - GROUP_FIELDS),
             'campos_desconhecidos_registros': unknown, 'com_comentario': comments,
+            'campos_apresentacao_mapa': {field: sum(isinstance(record, dict) and field in record for record in records)
+                                       for field in ('ip', 'descricao', 'ultima_atualizacao_mapa')},
             'sem_rotulo_regional': unbound, 'vinculos_regionais_validados': False,
             'catalogo_regional_acessado': False, 'outros_grupos_incluidos_no_digest': False,
             'ordem_das_listas_preservada': True, 'comentarios_e_campos_preservados': True,
@@ -139,7 +142,7 @@ def simulate(group, *, now, allow_empty=False):
             raise ValueError()
         if time_kind(record.get('ultima_verificacao')) not in {'ausente', 'somente_hora_sem_data', 'sem_fuso', 'com_fuso'}:
             raise ValueError()
-        for field in ('updated_at', 'changed_at'):
+        for field in ('updated_at', 'changed_at', 'ultima_atualizacao_mapa'):
             if field in record and record[field] is not None and time_kind(record[field]) not in {'sem_fuso', 'com_fuso'}:
                 raise ValueError()
     encoded = json.dumps(group, sort_keys=True, ensure_ascii=True, allow_nan=False, separators=(',', ':')).encode()

@@ -37,6 +37,16 @@ cadastro JSON aposentado ou o cadastro SQL.
 Publicacao/alteracao podem conservar datas declaradas sem fuso; nao sao prova
 de medicao nova. O auditor nao converte texto de data ou status.
 
+O grupo publicado pelo mapa tambem preserva `ip`, `descricao` e
+`ultima_atualizacao_mapa`. Sao campos de apresentacao/alteracao; IP vazio
+continua vazio e o horario do mapa nunca substitui `coletado_em`. A primeira
+leitura do Rigel trouxe 173 registros, 172 vinculados por rotulo e um sem
+rotulo regional. Foram 517 ocorrencias de campos ainda nao reconhecidos pelo
+auditor. Um teste com o bloco real de montagem de VPNs, a funcao real de
+timestamps e o publicador real (escrita simulada) reproduziu 172 campos `ip`,
+173 `descricao` e 172 `ultima_atualizacao_mapa`. O reconhecimento desses
+campos nao descarta dados, altera vinculos ou autoriza a carga.
+
 A validacao aceita a origem FortiManager declarada pelo coletor atual. Fonte
 SSH, origem ambigua, campo desconhecido, tipo inesperado, chave JSON duplicada,
 numero nao finito ou identidade incompleta impedem confirmar digest. A saida

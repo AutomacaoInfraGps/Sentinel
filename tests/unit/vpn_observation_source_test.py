@@ -1,12 +1,14 @@
 from contextlib import redirect_stdout
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
+import ast
 import io
 import json
 from pathlib import Path
 import tempfile
+from threading import Lock
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from scripts.database import audit_vpn_observation_source as source
 
@@ -39,6 +41,49 @@ def state(vpns=None, other=None):
 
 
 class VPNObservationSourceTest(unittest.TestCase):
+    def test_actual_map_publication_preserves_all_173_records_and_517_presentation_fields(self):
+        web = ast.parse((source.ROOT / 'web_config.py').read_text(encoding='utf-8'))
+        builder = next(node for node in web.body if isinstance(node, ast.FunctionDef)
+                       and node.name == '_montar_dados_mapa_monitoramento')
+        vpn_block = next(node for node in builder.body if isinstance(node, ast.Try)
+                         and any(isinstance(child, ast.Name) and child.id == '_obter_vpns_operacionais'
+                                 for child in ast.walk(node)))
+        rows = [record(tunel='TUNNEL_' + str(index), status='up') for index in range(173)]
+        namespace = {'datetime': datetime, 'regionais': {'REG_PRIVATE': {'codigo': 'REG_PRIVATE', 'vpns': []}},
+                     'unmapped': {'vpns': []},
+                     '_obter_vpns_operacionais': lambda: {'success': True, 'vpns': rows},
+                     '_agrupar_vpns_por_regional': lambda data: {'vpns_por_regional': {
+                         'REG_PRIVATE': {'tunels': data[:172]}, 'SEM_REGIONAL': {'tunels': data[172:]}}}}
+        exec(compile(ast.Module([vpn_block], type_ignores=[]), 'web_config.py', 'exec'), namespace)
+        names = {'_mapa_device_key', '_mapa_device_snapshot', '_mapa_aplicar_timestamps_dispositivos'}
+        nodes = [node for node in web.body if (isinstance(node, ast.FunctionDef) and node.name in names)
+                 or (isinstance(node, ast.Assign) and any(isinstance(target, ast.Name) and
+                     target.id in {'_MAPA_DEVICE_GROUPS', '_MAPA_TEMPORAL_FIELDS'} for target in node.targets))]
+        exec(compile(ast.Module(nodes, type_ignores=[]), 'web_config.py', 'exec'), namespace)
+        mapped = {'regionais': list(namespace['regionais'].values()), 'unmapped': namespace['unmapped']}
+        namespace['_mapa_aplicar_timestamps_dispositivos'](mapped, atualizado_em='2026-12-16T10:00:00')
+        operational = ast.parse((source.ROOT / 'operational_state.py').read_text(encoding='utf-8'))
+        names = {'_device_key', '_device_signature', 'publish_map_snapshot'}
+        nodes = [node for node in operational.body if (isinstance(node, ast.FunctionDef) and node.name in names)
+                 or (isinstance(node, ast.Assign) and any(isinstance(target, ast.Name) and
+                     target.id in {'DEVICE_GROUPS', '_VOLATILE_FIELDS'} for target in node.targets))]
+        writer = {'Path': Path, 'STATE_FILE': source.ROOT / 'synthetic-state.json',
+                  'deepcopy': deepcopy, '_lock': Lock(), '_now_iso': lambda: '2026-12-16T10:00:00',
+                  'load_operational_state': lambda *args: {}, '_write_atomic': Mock(), '_publish_vpn_shadow': Mock()}
+        exec(compile(ast.Module(nodes, type_ignores=[]), 'operational_state.py', 'exec'), writer)
+        published = writer['publish_map_snapshot'](mapped)
+        data = source.load(encode(published))
+        before = deepcopy(data)
+        report = source.simulate(data, now=NOW)
+        self.assertEqual(report['vpns'], 173)
+        self.assertEqual(report['campos_desconhecidos_registros'], 0)
+        self.assertEqual(report['campos_apresentacao_mapa'], {'ip': 172, 'descricao': 173, 'ultima_atualizacao_mapa': 172})
+        self.assertEqual(sum(report['campos_apresentacao_mapa'].values()), 517)
+        self.assertEqual(report['sem_rotulo_regional'], 1)
+        self.assertEqual(data, before)
+        self.assertFalse(report['hora_legada_usada_como_data_de_coleta'])
+        self.assertNotIn('PRIVATE', json.dumps(report))
+
     def test_whole_group_and_declared_dates_are_preserved_without_identity_or_comment_exports(self):
         data = group()
         before = deepcopy(data)
@@ -89,6 +134,7 @@ class VPNObservationSourceTest(unittest.TestCase):
                        {'device': None}, {'vdom': 'bad\nvalue'}, {'status': 'up'},
                        {'vpn_source': 'fortigate_ssh'}, {'vdom_origem': None},
                        {'comentario': []}, {'updated_at': 'only a label'},
+                       {'ultima_atualizacao_mapa': 'only a label'}, {'ip': []}, {'descricao': {}},
                        {'device_namespace': 'fortimanager:USER@HOST:root'}):
             with self.subTest(fields=list(change)), self.assertRaises(ValueError):
                 source.simulate(group([record(**change)]), now=NOW)
