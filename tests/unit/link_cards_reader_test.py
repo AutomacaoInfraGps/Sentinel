@@ -12,6 +12,7 @@ from flask import Flask, current_app
 
 from scripts.database import audit_link_reader as audit
 from services import link_reader as reader
+from services.regional_structure_repository import RegionalStructureError
 from tests.unit import link_reader_test as fixtures
 from tests.unit.vpn_manager_only_test import load_function
 
@@ -32,6 +33,7 @@ class LinkCardsReaderTest(unittest.TestCase):
         manager = MagicMock()
         manager.regionais = {'regionais': info}
         manager.listar_regionais.return_value = list(info)
+        display_catalog = MagicMock(return_value=info)
         scope = {'allowed': set(allowed if allowed is not None else ['REG_A', 'REG_EMPTY'])}
         state = {'synthetic': True}
         fresh = MagicMock(return_value=[])
@@ -44,6 +46,7 @@ class LinkCardsReaderTest(unittest.TestCase):
         namespace = {
             'time': time, 'datetime': datetime, 'current_app': current_app,
             'gerenciador_regionais': manager, 'gerenciador_switches': MagicMock(),
+            '_display_regional_catalog': display_catalog, 'RegionalStructureError': RegionalStructureError,
             '_current_user_groups': lambda: ['synthetic'], 'access_scope': lambda *args: scope,
             'normalize_regional_code': lambda value: value,
             'load_operational_state': lambda: state,
@@ -65,7 +68,7 @@ class LinkCardsReaderTest(unittest.TestCase):
             result = function()
         flash.assert_not_called()
         self.assertEqual(info, before)
-        manager.listar_regionais.assert_called_once()
+        display_catalog.assert_called_once()
         self.assertTrue(all(call.args[0] == 'vpns' for call in fresh.call_args_list))
         maintenance.assert_called_once()
         return result, formatted, canonical

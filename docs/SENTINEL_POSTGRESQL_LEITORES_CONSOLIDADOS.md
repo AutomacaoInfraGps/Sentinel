@@ -66,3 +66,79 @@ Sem argumentos, consulta apenas configuracao e status. `--check-database`
 valida o SQL atual sem criar eventos, acessar JSON legado ou alterar contadores
 de acoes. As saidas e o arquivo de status nao incluem usuarios, IDs, mensagens
 ou conteudo de estados; somente indicadores, contagens e horarios agregados.
+
+## Observacoes De Admins Com Persistencia SQL Exclusiva
+
+O dominio existente `monitor_admins` reconhece a autoridade de observacoes 044
+quando configurada. O worker existente publica somente contagens, revisao e
+horario de persistencia; nao consulta a baseline nessa verificacao. O consolidado
+le esse status sem SQL e mantem 17 dominios. Status antigo, incoerente, com
+diagnostico ou fora da validade nao comprova prontidao primaria. Uma falha nao
+vira contagem zero de contas ou dispositivos.
+
+`audit_admin_reader.py --check-database` confere explicitamente o SQL, sem
+JSON, equipamentos, aprovacao ou eventos brutos. Contas observadas nao sao
+pessoas unicas nem aprovacoes. Prontidao nao comprova coleta ou uso da tela.
+
+## Replicacao Com Persistencia SQL Exclusiva
+
+O dominio `replicacao_declarada` tambem reconhece a autoridade primaria quando
+configurada. Usa a telemetria do worker existente, sem adicionar dominio/worker.
+Revisao, horario de persistencia e contagens por fonte sao conferidos: local e
+publica nao sao somados como controladores unicos. Fonte ausente e null, nao zero.
+Prontidao SQL nao comprova saude do AD, coleta real ou uso da tela. Status antigo,
+vencido ou invalido nao e aceito como prontidao primaria. O comando padrao continua
+sem SQL; `audit_replication_reader.py --check-database` confere explicitamente a
+autoridade sem ler arquivos de origem. A ativacao exige ensaio e corte proprios.
+
+## Certificados Com Persistencia SQL Exclusiva
+
+Quando o backend primario do relatorio estiver configurado, o dominio
+`certificados_legados` reconhece o status primario publicado pelo worker ja
+existente. O leitor opcional desabilitado nesse modo e esperado. Status de
+espelho nao prova prontidao primaria. Contagens sao registros do relatorio,
+nao certificados unicos nem consultas HTTP; nao exigem navegar ou executar coleta.
+O modo padrao continua lendo apenas status/configuracao, sem consultar SQL.
+`audit_certificate_reader.py --check-database` permite conferir a autoridade
+explicitamente sem abrir o JSON. Nao afirma origem, chaves, confianca criptografica
+ou migracao integral do Sentinel. O total permanece em 17 dominios.
+
+## Consulta Explicita Dos Metadados De Switches
+
+O modo padrao permanece local e sem SQL. Opcionalmente, executar
+`audit_readers.py --check-switch-metadata` consulta a autoridade SQL de metadados
+e inclui `persistencias_primarias.metadados_switches` na saida. Nao cria um
+decimo oitavo leitor/worker: a contagem de leitores de telemetria continua 17.
+
+Somente essa persistencia e consultada diretamente; os demais dominios continuam
+conferidos por telemetria, sem revalidacao integral no SQL. A saida identifica
+`postgresql_acesso_tentado` e `postgresql_acessado`; este ultimo pode ser null
+quando nao foi possivel confirmar o acesso. O modo informado muda para
+`auditoria_consolidada_telemetria_e_sql_somente_leitura`.
+
+`todos_leitores_prontos` mantem seu significado anterior.
+`todos_dominios_conferidos` exige tambem `estado_sql_confirmado: true` nos
+metadados; e esse resultado que define o codigo de saida quando a opcao e usada.
+Uma revisao SQL nao identifica automaticamente campo ou autor da edicao.
+Nao ha leitura do JSON de metadados, escrita, coleta ou consulta a equipamentos.
+Nao afirmar migracao integral do Sentinel ou CRUD pelo navegador com essa saida.
+
+## Observacoes Primarias De Firewalls
+
+Com as duas flags do backend primario, `firewalls` reconhece o status SQL
+publicado pelo worker existente, mesmo com o leitor opcional do espelho
+desabilitado. A auditoria padrao le somente configuracao e telemetria agregada.
+`audit_firewall_reader.py --check-database` confere explicitamente a autoridade
+sem abrir JSON ou consultar equipamentos. Revisao/contagens desconhecidas nao
+sao convertidas em zero. Status antigo ou de espelho nao confirma prontidao
+primaria. O total permanece 17 dominios e nao prova migracao integral.
+
+## Observacoes Primarias De Switches
+
+O dominio `switches` reconhece flags e status primarios com quantidade de
+registros, revisao e horario de persistencia. O worker e o conjunto de 17 dominios
+permanecem os mesmos. O modo padrao nao consulta SQL/JSON operacional, Zabbix,
+SQLite ou jobs. `audit_switch_reader.py --check-database` confere explicitamente
+a autoridade sem exigir cache nativo. Status antigo/de espelho ou contagens
+desconhecidas nao confirmam prontidao primaria. Essa prontidao nao comprova nova
+coleta, vinculos manuais revisados, CRUD pelo navegador ou migracao integral.

@@ -13,14 +13,17 @@
     {% for category, message in get_flashed_messages(with_categories=true) %}
     <div class="alert alert-{{ category }}" role="status">{{ message }}</div>
     {% endfor %}
+    {% if replication.unavailable %}
+    <div class="alert alert-warning" role="status">Relatorio de replicacao indisponivel. Nenhuma ausencia de falhas foi confirmada.</div>
+    {% else %}
     <div class="replication-meta"><span>Coleta: <time id="replication-time">{{ replication.timestamp or 'Não informada' }}</time> <small id="replication-timezone" class="text-muted"></small></span><span id="replication-age"></span></div>
     <div class="replication-totals" role="group" aria-label="Filtrar controladores">
         <button type="button" data-state="" aria-pressed="true"><span>Controladores identificados</span><strong>{{ replication.controllers }}</strong></button>
         <button type="button" data-state="ok" aria-pressed="false"><span><i class="bi bi-check-circle text-success" aria-hidden="true"></i> Sem falhas no resumo</span><strong>{{ replication.ok }}</strong></button>
-        <button type="button" data-state="problem" aria-pressed="false"><span><i class="bi bi-exclamation-triangle text-danger" aria-hidden="true"></i> Com falhas / alertas</span><strong>{{ replication.problem }}</strong></button>
+        <button type="button" data-state="problem" aria-pressed="false" title="{{ replication.problem }} controlador(es) com falhas no resumo + {{ replication.errors|length }} erro(s) operacional(is)"><span><i class="bi bi-exclamation-triangle text-danger" aria-hidden="true"></i> Com falhas / alertas</span><strong>{{ replication.problem + replication.errors|length }}</strong></button>
         <button type="button" data-state="unknown" aria-pressed="false"><span>Resultado inconclusivo</span><strong>{{ replication.unknown }}</strong></button>
     </div>
-    {% if replication.errors %}<div id="replication-operational-alert" class="alert alert-warning">Erros operacionais informados na coleta: {{ replication.errors|length }}. <a href="#replication-errors" class="alert-link">Ver detalhes</a></div>{% endif %}
+    {% if replication.errors %}<div id="replication-operational-alert" class="alert alert-warning">Alertas: {{ replication.problem }} controlador(es) com falhas no resumo e {{ replication.errors|length }} erro(s) operacional(is). <a href="#replication-errors" class="alert-link">Ver detalhes</a></div>{% endif %}
     {% if replication.invalid %}<div class="alert alert-warning">{{ replication.invalid }} registro(s) com estrutura inválida.</div>{% endif %}
     <div class="replication-filters">
         <label for="replication-search">Buscar controlador<input type="search" id="replication-search" class="form-control" placeholder="Nome ou detalhe do erro"></label>
@@ -37,7 +40,8 @@
         {% elif replication.rows %}<p>Nenhum erro operacional informado no resumo.</p>
         {% else %}<p>Sem resultado de coleta disponível.</p>{% endif %}
     </section>
+    {% endif %}
 </section>
 <script id="replication-data" type="application/json">{{ replication|tojson }}</script>
 {% endblock %}
-{% block extra_js %}<script src="{{ url_for('static', filename='replication/replication.js') }}"></script>{% endblock %}
+{% block extra_js %}{% if not replication.unavailable %}<script src="{{ url_for('static', filename='replication/replication.js') }}"></script>{% endif %}{% endblock %}

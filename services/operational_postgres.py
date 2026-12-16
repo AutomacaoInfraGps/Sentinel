@@ -221,65 +221,72 @@ def inspect_snapshot(connection, snapshot):
 
 
 def write_snapshot(connection, snapshot):
-    """One transaction owned by the caller, including presence flags and metadata."""
+    """Legacy publisher; authority and projection share one transaction fence."""
+    from services.firewall_observation_write_guard import require_legacy_firewall_writer
     with connection.cursor() as cursor:
         cursor.execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
         cursor.execute("SET LOCAL lock_timeout = '1s'")
         cursor.execute("SET LOCAL statement_timeout = '10s'")
         _identity(cursor)
-        cursor.execute("""LOCK TABLE operacional.regionais, operacional.firewalls,
-            operacional.licencas_firewall, operacional.sincronizacoes
-            IN SHARE ROW EXCLUSIVE MODE""")
-        cursor.execute("""SELECT coleta_publicada_em, conteudo_sha256
-            FROM operacional.sincronizacoes WHERE fonte = 'firewalls'""")
-        current = cursor.fetchone()
-        if current and current[1] == snapshot.digest:
-            return "sem_alteracoes"
-        if current and snapshot.published_at < current[0]:
-            return "publicacao_antiga_ignorada"
-        for code in snapshot.regionals:
-            cursor.execute("""INSERT INTO operacional.regionais (codigo) VALUES (%s)
-                ON CONFLICT (codigo) DO NOTHING""", (code,))
-        cursor.execute("UPDATE operacional.firewalls SET presente_no_snapshot = false WHERE presente_no_snapshot")
-        cursor.execute("UPDATE operacional.licencas_firewall SET presente_no_snapshot = false WHERE presente_no_snapshot")
-        for row in snapshot.firewalls:
-            cursor.execute("""INSERT INTO operacional.firewalls
-                (codigo_regional, serial, nome, hostname, ip, modelo, firmware,
-                 ultima_verificacao, status, status_disponibilidade, licencas_informadas, presente_no_snapshot)
-                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,true)
-                ON CONFLICT (serial) DO UPDATE SET
-                 codigo_regional=EXCLUDED.codigo_regional, nome=EXCLUDED.nome,
-                 hostname=EXCLUDED.hostname, ip=EXCLUDED.ip, modelo=EXCLUDED.modelo,
-                 firmware=EXCLUDED.firmware, ultima_verificacao=EXCLUDED.ultima_verificacao,
-                 status=EXCLUDED.status, status_disponibilidade=EXCLUDED.status_disponibilidade,
-                 licencas_informadas=EXCLUDED.licencas_informadas, presente_no_snapshot=true
-                RETURNING id""", row[:11])
-            firewall_id = cursor.fetchone()[0]
-            for license_row in row[11]:
-                cursor.execute("""INSERT INTO operacional.licencas_firewall
-                    (firewall_id,nome,tipo,status,origem,expiracao_em,expiracao_data,
-                     dias_restantes_coletados,coletado_em,notificacao_critica,notificacao_expirada,
-                     status_indisponivel,dados_anteriores,ultima_coleta_valida,status_ultima_coleta_valida,
-                     presente_no_snapshot)
-                    VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,true)
-                    ON CONFLICT (firewall_id,nome,tipo) DO UPDATE SET
-                     status=EXCLUDED.status, origem=EXCLUDED.origem, expiracao_em=EXCLUDED.expiracao_em,
-                     expiracao_data=EXCLUDED.expiracao_data, dias_restantes_coletados=EXCLUDED.dias_restantes_coletados,
-                     coletado_em=EXCLUDED.coletado_em, notificacao_critica=EXCLUDED.notificacao_critica,
-                     notificacao_expirada=EXCLUDED.notificacao_expirada, status_indisponivel=EXCLUDED.status_indisponivel,
-                     dados_anteriores=EXCLUDED.dados_anteriores, ultima_coleta_valida=EXCLUDED.ultima_coleta_valida,
-                     status_ultima_coleta_valida=EXCLUDED.status_ultima_coleta_valida, presente_no_snapshot=true""",
-                    (firewall_id, *license_row))
-        cursor.execute("""SELECT
-            (SELECT count(*) FROM operacional.firewalls WHERE presente_no_snapshot),
-            (SELECT count(*) FROM operacional.licencas_firewall WHERE presente_no_snapshot)""")
-        if cursor.fetchone() != (len(snapshot.firewalls), snapshot.license_count):
-            raise SnapshotError("Contagens divergentes. Publicacao cancelada.")
-        cursor.execute("""INSERT INTO operacional.sincronizacoes
-            (fonte,coleta_publicada_em,conteudo_sha256) VALUES ('firewalls',%s,%s)
-            ON CONFLICT (fonte) DO UPDATE SET coleta_publicada_em=EXCLUDED.coleta_publicada_em,
-             conteudo_sha256=EXCLUDED.conteudo_sha256, sincronizado_em=CURRENT_TIMESTAMP""",
-            (snapshot.published_at, snapshot.digest))
+        require_legacy_firewall_writer(cursor)
+        return _write_snapshot_cursor(cursor, snapshot)
+
+
+def _write_snapshot_cursor(cursor, snapshot):
+    """Projection only; caller must hold the firewall fence in READ COMMITTED."""
+    cursor.execute("""LOCK TABLE operacional.regionais, operacional.firewalls,
+        operacional.licencas_firewall, operacional.sincronizacoes
+        IN SHARE ROW EXCLUSIVE MODE""")
+    cursor.execute("""SELECT coleta_publicada_em, conteudo_sha256
+        FROM operacional.sincronizacoes WHERE fonte = 'firewalls'""")
+    current = cursor.fetchone()
+    if current and current[1] == snapshot.digest:
+        return "sem_alteracoes"
+    if current and snapshot.published_at < current[0]:
+        return "publicacao_antiga_ignorada"
+    for code in snapshot.regionals:
+        cursor.execute("""INSERT INTO operacional.regionais (codigo) VALUES (%s)
+            ON CONFLICT (codigo) DO NOTHING""", (code,))
+    cursor.execute("UPDATE operacional.firewalls SET presente_no_snapshot = false WHERE presente_no_snapshot")
+    cursor.execute("UPDATE operacional.licencas_firewall SET presente_no_snapshot = false WHERE presente_no_snapshot")
+    for row in snapshot.firewalls:
+        cursor.execute("""INSERT INTO operacional.firewalls
+            (codigo_regional, serial, nome, hostname, ip, modelo, firmware,
+             ultima_verificacao, status, status_disponibilidade, licencas_informadas, presente_no_snapshot)
+            VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,true)
+            ON CONFLICT (serial) DO UPDATE SET
+             codigo_regional=EXCLUDED.codigo_regional, nome=EXCLUDED.nome,
+             hostname=EXCLUDED.hostname, ip=EXCLUDED.ip, modelo=EXCLUDED.modelo,
+             firmware=EXCLUDED.firmware, ultima_verificacao=EXCLUDED.ultima_verificacao,
+             status=EXCLUDED.status, status_disponibilidade=EXCLUDED.status_disponibilidade,
+             licencas_informadas=EXCLUDED.licencas_informadas, presente_no_snapshot=true
+            RETURNING id""", row[:11])
+        firewall_id = cursor.fetchone()[0]
+        for license_row in row[11]:
+            cursor.execute("""INSERT INTO operacional.licencas_firewall
+                (firewall_id,nome,tipo,status,origem,expiracao_em,expiracao_data,
+                 dias_restantes_coletados,coletado_em,notificacao_critica,notificacao_expirada,
+                 status_indisponivel,dados_anteriores,ultima_coleta_valida,status_ultima_coleta_valida,
+                 presente_no_snapshot)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,true)
+                ON CONFLICT (firewall_id,nome,tipo) DO UPDATE SET
+                 status=EXCLUDED.status, origem=EXCLUDED.origem, expiracao_em=EXCLUDED.expiracao_em,
+                 expiracao_data=EXCLUDED.expiracao_data, dias_restantes_coletados=EXCLUDED.dias_restantes_coletados,
+                 coletado_em=EXCLUDED.coletado_em, notificacao_critica=EXCLUDED.notificacao_critica,
+                 notificacao_expirada=EXCLUDED.notificacao_expirada, status_indisponivel=EXCLUDED.status_indisponivel,
+                 dados_anteriores=EXCLUDED.dados_anteriores, ultima_coleta_valida=EXCLUDED.ultima_coleta_valida,
+                 status_ultima_coleta_valida=EXCLUDED.status_ultima_coleta_valida, presente_no_snapshot=true""",
+                (firewall_id, *license_row))
+    cursor.execute("""SELECT
+        (SELECT count(*) FROM operacional.firewalls WHERE presente_no_snapshot),
+        (SELECT count(*) FROM operacional.licencas_firewall WHERE presente_no_snapshot)""")
+    if cursor.fetchone() != (len(snapshot.firewalls), snapshot.license_count):
+        raise SnapshotError("Contagens divergentes. Publicacao cancelada.")
+    cursor.execute("""INSERT INTO operacional.sincronizacoes
+        (fonte,coleta_publicada_em,conteudo_sha256) VALUES ('firewalls',%s,%s)
+        ON CONFLICT (fonte) DO UPDATE SET coleta_publicada_em=EXCLUDED.coleta_publicada_em,
+         conteudo_sha256=EXCLUDED.conteudo_sha256, sincronizado_em=CURRENT_TIMESTAMP""",
+        (snapshot.published_at, snapshot.digest))
     return "sincronizado"
 
 

@@ -84,7 +84,7 @@ def _address(value):
         raise CaptureError('Endereco de servidor invalido.') from None
 
 
-def _targets(catalog):
+def _targets(catalog, *, allow_empty=False):
     regions = catalog.get('regionais') if isinstance(catalog, dict) else None
     if not isinstance(regions, dict) or not regions:
         raise CaptureError('Cadastro regional vazio ou invalido.')
@@ -113,7 +113,7 @@ def _targets(catalog):
                 raise CaptureError('IP compartilhado por servidores ativos; exige revisao de vinculos.')
             addresses.add(address)
             result.append((code, identifier, address))
-    if not result:
+    if not result and not allow_empty:
         raise CaptureError('Cadastro sem alvos ativos; captura bloqueada.')
     return sorted(result)
 

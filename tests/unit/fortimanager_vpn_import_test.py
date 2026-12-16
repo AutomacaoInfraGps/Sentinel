@@ -32,6 +32,14 @@ class Cursor:
         self.statements.append((sql, params))
         if sql.startswith(('SET ', 'LOCK TABLE ')):
             return
+        if sql == "SELECT pg_catalog.current_setting('transaction_isolation')":
+            self.answer = [('read committed',)]
+            return
+        if sql == 'SELECT pg_catalog.pg_advisory_xact_lock(1179995906,48)':
+            return
+        if sql == "SELECT pg_catalog.to_regclass('operacional.vpn_observation_runtime') IS NOT NULL":
+            self.answer = [(False,)]
+            return
         if sql.startswith('SELECT pg_try_advisory'):
             self.answer = [(self.locked,)]
         elif sql.startswith('SELECT codigo'):

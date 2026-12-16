@@ -46,6 +46,48 @@ class ReplicationViewTest(unittest.TestCase):
         self.assertEqual(result["rows"][0]["total"], 3)
         self.assertEqual(result["timestamp"], "")
 
+    def test_alert_card_includes_operational_errors_without_reclassifying_controllers(self):
+        from jinja2 import Environment
+        from html.parser import HTMLParser
+
+        class AlertCard(HTMLParser):
+            def __init__(self):
+                super().__init__()
+                self.active = False
+                self.text = []
+
+            def handle_starttag(self, tag, attrs):
+                if tag == 'button':
+                    self.active = dict(attrs).get('data-state') == 'problem'
+
+            def handle_endtag(self, tag):
+                if tag == 'button':
+                    self.active = False
+
+            def handle_data(self, value):
+                if self.active:
+                    self.text.append(value.strip())
+
+        template = (Path(__file__).resolve().parents[2] / 'templates' /
+                    'replicacao_simples.html').read_text(encoding='utf-8')
+        template = template.replace("{% extends 'base.html' %}", '')
+        for failures, errors, expected in ((0, [], 0), (0, ['58 - A', '58 - B', '58 - C'], 3),
+                                            (1, ['58 - A'], 2), (1, [], 1)):
+            with self.subTest(failures=failures, errors=errors):
+                view = build_replication_view({'servidores': [
+                    dict(nome='A', falhas=failures, parceiros=2)], 'erros_operacionais': errors})
+                rendered = Environment(autoescape=True).from_string(template).render(
+                    replication=view, url_for=lambda *args, **kwargs: '/',
+                    csrf_token=lambda: '', get_flashed_messages=lambda **kwargs: [])
+                card = AlertCard()
+                card.feed(rendered)
+                self.assertEqual(card.text[-1], str(expected))
+                self.assertEqual(view['problem'], int(failures > 0))
+                self.assertEqual(view['rows'][0]['failures'], failures)
+                if errors:
+                    self.assertIn(f'{len(errors)} erro(s) operacional(is)', rendered)
+                    self.assertIn('id="replication-errors"', rendered)
+
     def test_whitelisted_no_mutation(self):
         data = {"timestamp": "2026-12-03T08:00:00", "password": "secret", "servidores": [
             dict(nome="A", falhas=0, parceiros=5, credentials="secret")]}

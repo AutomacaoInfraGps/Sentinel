@@ -9,6 +9,10 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 def load_function(name, namespace):
+    from services.vpn_observation_repository import VPNObservationError
+    from services.server_observation_repository import ServerObservationError
+    namespace.setdefault('VPNObservationError', VPNObservationError)
+    namespace.setdefault('ServerObservationError', ServerObservationError)
     module = ast.parse((ROOT / 'web_config.py').read_text(encoding='utf-8-sig'))
     function = next(node for node in module.body if isinstance(node, ast.FunctionDef) and node.name == name)
     function.decorator_list = []
@@ -77,7 +81,7 @@ class ManagerOnlyVpnTests(unittest.TestCase):
             self.assertNotIn('obter_vpn_ipsec', calls)
             self.assertIn('obter_vpn_ipsec_fortimanager', calls)
         web = (ROOT / 'web_config.py').read_text(encoding='utf-8-sig')
-        self.assertIn('resultado_vpn = _obter_vpns_operacionais()', web)
+        self.assertIn('else _obter_vpns_operacionais()', web)
         self.assertIn('result = _obter_vpns_operacionais()', web)
 
     def test_sql_source_guard_remains_unchanged(self):

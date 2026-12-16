@@ -29,6 +29,9 @@ _wake = threading.Event()
 
 
 def enabled():
+    from services.server_observation_storage import enabled as primary_enabled
+    if primary_enabled():
+        return False
     if os.environ.get('COMPUTERNAME', '').upper() != 'RIGEL':
         return False
     try:
@@ -93,6 +96,7 @@ def fetch_rows():
 
 def _publish_status(mode, count):
     from services.server_connectivity_read_audit import snapshot as read_audit_snapshot
+    from services.server_observation_storage import enabled as primary_enabled
     STATUS_PATH.parent.mkdir(parents=True, exist_ok=True)
     fd, temporary = tempfile.mkstemp(dir=str(STATUS_PATH.parent), prefix='.connectivity-read-', suffix='.tmp')
     try:
@@ -100,7 +104,7 @@ def _publish_status(mode, count):
             json.dump({'modo': mode, 'servidores': count,
                        'leitura_postgresql_habilitada': enabled(),
                        'consultado_em_utc': datetime.now(timezone.utc).isoformat(),
-                       'fallback_local_preservado': True,
+                       'fallback_local_preservado': not primary_enabled(),
                        'leituras_observadas': read_audit_snapshot()}, stream)
         os.replace(temporary, STATUS_PATH)
     finally:

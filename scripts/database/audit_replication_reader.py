@@ -13,6 +13,42 @@ if str(ROOT) not in sys.path:
 from services import replication_reader as reader
 
 
+def inspect_primary(*, check_database=False):
+    from services import replication_report_storage
+    from services.replication_report_repository import ReplicationReportError
+    report = {'modo': 'auditoria_persistencia_primaria_relatorio_replicacao',
+              'backend': 'postgresql_exclusivo', 'fallback_local_permitido': False,
+              'cadastro_json_lido': False, 'arquivos_modificados': False,
+              'equipamentos_consultados': False, 'coletor_executado': False,
+              'identidades_e_erros_brutos_exportados': False, 'repadmin_executado': False,
+              'ad_consultado': False,
+              'postgresql_acesso_tentado': False, 'postgresql_acessado': False,
+              'estado_sql_confirmado': False, 'prontidao_confirmada': False}
+    try:
+        if not replication_report_storage.enabled():
+            raise ReplicationReportError('conflito')
+        report['configuracao_confirmada'] = True
+    except ReplicationReportError:
+        report['configuracao_confirmada'] = False
+        return report
+    try:
+        from scripts.database.audit_readers import summarize_replication_primary_status
+        status = json.loads(reader.STATUS_PATH.read_text(encoding='utf-8-sig'))
+        report.update(summarize_replication_primary_status(status, now=datetime.now(timezone.utc),
+                                                          max_age=reader.SNAPSHOT_TTL_SECONDS))
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        report['telemetria_disponivel'] = False
+    if check_database:
+        report.update(postgresql_acesso_tentado=True, postgresql_acessado=None)
+        try:
+            snapshot = replication_report_storage.read()
+            report.update(postgresql_acessado=True, estado_sql_confirmado=True, revisao=snapshot.revision,
+                          registros_por_fonte=replication_report_storage.primary_counts(snapshot.payload))
+        except Exception:
+            report['diagnostico'] = 'falha_na_leitura'
+    return report
+
+
 def _time(value):
     stamp = datetime.fromisoformat(value)
     if stamp.utcoffset() is None:
@@ -50,6 +86,17 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--check-database', action='store_true')
     args = parser.parse_args(argv)
+    from services import replication_report_storage as storage
+    from services.replication_report_repository import ReplicationReportError
+    try:
+        primary = storage.enabled()
+    except ReplicationReportError:
+        primary = True
+    if primary:
+        report = inspect_primary(check_database=args.check_database)
+        print(json.dumps(report, indent=2, ensure_ascii=True))
+        ready = report['estado_sql_confirmado'] if args.check_database else report['prontidao_confirmada']
+        return 0 if ready else 1
     active = reader.enabled()
     report = {'modo': 'auditoria_preparacao_leitor_replicacao_ad_declarada',
               'leitura_postgresql_habilitada': active, 'integracao_telas_ativada': active,

@@ -1,4 +1,8 @@
 # Script para processar a saída do repadmin /replsummary e gerar JSON
+$replicationProjectRoot = (Split-Path -Parent (Split-Path -Parent $PSScriptRoot))
+. (Join-Path $replicationProjectRoot 'scripts\replicacao\ReplicationPublication.ps1')
+Assert-ReplicationLegacyAllowed $replicationProjectRoot
+
 # Autor: Assistente IA
 # Data: 24/07/2025
 
@@ -117,6 +121,7 @@ $replicacaoData = @{
 
 # Converte para JSON e salva
 $jsonContent = $replicacaoData | ConvertTo-Json -Depth 4
+Assert-ReplicationLegacyAllowed $replicationProjectRoot
 $jsonContent | Out-File -FilePath $jsonPath -Encoding utf8
 
 # Exibe informações
