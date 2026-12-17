@@ -2,16 +2,21 @@
 
 ## Situacao atual
 
+Ativacao produtiva concluida e conferida pelo operador em 17/12/2026: backend
+PostgreSQL exclusivo, leitura primaria confirmada e HTTP 200. Publicacoes
+posteriores avancaram da revisao 2 para 5, com 216 APs, 43 sites e 191 WLANs;
+APs, WLANs e RF conferidos em SQL sem ler JSON. O operador confirmou as telas
+apos essa conferencia. Etapa UniFi encerrada; nao repetir a carga ou o ensaio.
+
 O ensaio conjunto no Rigel foi aprovado: 216 APs, 43 sites, 191 WLANs,
 456 configuracoes e 437 estatisticas RF. As tres projecoes foram conferidas;
 rollback confirmado, sem commit, com cadastro e espelhos anteriores preservados.
 Digest da copia: `37359b6b8aa2fe591b128ba72e3cab5671192fdb1f5887f6bd5375a87273a28c`.
 O procedimento de ensaio abaixo registra etapas anteriores; nao precisa ser repetido.
 
-A integracao do coletor e dos consumidores esta implementada, ainda sem
-selecionar o backend em producao. O proximo passo operacional e executar a
-ativacao controlada preparada, com backup atual, pausa dos escritores e conferencia SQL.
-Nao criar flags manualmente nem retirar `data/unifi.json` nesta etapa.
+A integracao do coletor e dos consumidores esta ativa em producao. As secoes
+de preparacao e ativacao abaixo registram o procedimento ja concluido. Preservar
+as flags e os artefatos de backup; o JSON legado ficou fora do caminho operacional.
 
 ## Estado e fronteira
 
