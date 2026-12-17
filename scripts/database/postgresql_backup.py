@@ -22,6 +22,13 @@ BACKUP_ROOT = Path(r'E:\Sentinel\PostgreSQL\backups\automatico')
 BIN = Path(r'C:\Program Files\PostgreSQL\18\bin')
 NAME = re.compile(r'sentinel-[0-9]{8}T[0-9]{12}Z')
 RESTORE_NAME = re.compile(r'sentinel_restorecheck_[0-9]{8}_[0-9]{12}')
+RESTORE_STAGES = frozenset({'entrada_senha', 'conexao_admin', 'identidade_admin', 'conferencia_destino',
+    'criacao_banco_isolado', 'restricao_acesso', 'pg_restore', 'conexao_restaurada',
+    'conferencia_tabelas', 'comparacao_snapshot', 'recibo'})
+ERROR_TYPES = frozenset({'BackupError', 'OperationalError', 'InterfaceError', 'ProgrammingError',
+    'InsufficientPrivilege', 'InvalidCatalogName', 'InvalidPassword', 'InvalidAuthorizationSpecification',
+    'UnicodeDecodeError', 'TimeoutExpired', 'ConnectionTimeout', 'FileNotFoundError',
+    'PermissionError', 'OSError', 'ValueError', 'ModuleNotFoundError'})
 PRIVATE_SCHEMAS = "n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname !~ '^pg_toast' AND n.nspname !~ '^pg_temp'"
 
 
@@ -244,45 +251,81 @@ def load_manifest(path):
     return dump, payload
 
 
-def test_restore(path):
+def admin_password(*, gui=False):
+    if not gui:
+        return getpass.getpass('Senha SQL de sentinel_admin (somente teste isolado): ')
+    import tkinter as tk
+    from tkinter import simpledialog
+    root = tk.Tk()
+    try:
+        root.withdraw()
+        root.attributes('-topmost', True)
+        password = simpledialog.askstring('Restauracao isolada do Sentinel',
+            'Senha SQL de sentinel_admin (Ctrl+V para colar):', show='*', parent=root)
+        if password is None or not password:
+            raise BackupError('entrada_senha_cancelada')
+        return password
+    finally:
+        root.destroy()
+
+
+def test_restore(path, *, gui=False):
     assert_backup_directory()
     dump, manifest = load_manifest(path)
     import psycopg
     from psycopg import sql
-    password = getpass.getpass('Senha SQL de sentinel_admin (somente teste isolado): ')
     target = 'sentinel_restorecheck_' + datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S%f')
     if not RESTORE_NAME.fullmatch(target):
         raise BackupError('nome_banco_invalido')
     created = False
+    create_attempted = False
+    password = None
+    phase = 'entrada_senha'
     try:
-        with psycopg.connect(host='127.0.0.1', port=5433, dbname='postgres', user='sentinel_admin',
+        password = admin_password(gui=gui)
+        phase = 'conexao_admin'
+        # Use the same database where the operator's psql admin connection already worked.
+        with psycopg.connect(host='127.0.0.1', port=5433, dbname='sentinel', user='sentinel_admin',
                              password=password, connect_timeout=5, autocommit=True) as admin:
             with admin.cursor() as cursor:
-                identity(cursor, database='postgres', user='sentinel_admin', admin=True)
+                phase = 'identidade_admin'
+                identity(cursor, database='sentinel', user='sentinel_admin', admin=True)
+                phase = 'conferencia_destino'
                 cursor.execute('SELECT 1 FROM pg_database WHERE datname=%s', (target,))
                 if cursor.fetchone() is not None:
                     raise BackupError('destino_ja_existe')
+                phase = 'criacao_banco_isolado'
+                create_attempted = True
                 cursor.execute(sql.SQL('CREATE DATABASE {} WITH TEMPLATE template0 OWNER sentinel_admin').format(sql.Identifier(target)))
                 created = True
+                phase = 'restricao_acesso'
                 cursor.execute(sql.SQL('REVOKE ALL ON DATABASE {} FROM PUBLIC').format(sql.Identifier(target)))
+        phase = 'pg_restore'
         invoke_pg('pg_restore.exe', [*connection_args('sentinel_admin', target), '--exit-on-error',
                   '--single-transaction', str(dump)], password=password, read_only=False)
+        phase = 'conexao_restaurada'
         with psycopg.connect(host='127.0.0.1', port=5433, dbname=target, user='sentinel_admin',
                              password=password, connect_timeout=5,
                              options='-c default_transaction_read_only=on -c search_path=pg_catalog') as restored:
             with restored.cursor() as cursor:
                 begin_read(cursor)
                 identity(cursor, database=target, user='sentinel_admin', admin=True)
+                phase = 'conferencia_tabelas'
                 actual = table_fingerprints(cursor)
+        phase = 'comparacao_snapshot'
         if actual != manifest['tables']:
             raise BackupError('dados_restaurados_divergentes')
         result = {'restauracao_isolada_confirmada': True, 'banco_isolado': target,
                   'tabelas_conferidas': len(actual), 'dados_conferem_com_snapshot_backup': True,
                   'producao_alterada': False, 'banco_isolado_mantido': True,
                   'roles_globais_restauradas': False, 'dpapi_recuperado_em_outra_conta': False}
+        phase = 'recibo'
         atomic_json(path.with_suffix('.restauracao.json'), result)
         return result
     except Exception as error:
+        error.restore_stage = phase
+        if create_attempted:
+            error.reserved_database = target
         if created:
             error.isolated_database = target
         raise
@@ -296,17 +339,31 @@ def main(argv=None):
     action.add_argument('--preflight', action='store_true')
     action.add_argument('--backup', action='store_true')
     action.add_argument('--test-restore', type=Path)
+    parser.add_argument('--password-gui', action='store_true', help='Janela com suporte a colar a senha SQL.')
     args = parser.parse_args(argv)
+    if args.password_gui and not args.test_restore:
+        parser.error('--password-gui exige --test-restore.')
     stage = 'preflight' if args.preflight else 'backup' if args.backup else 'restauracao_isolada'
     try:
         runtime_guard()
-        result = preflight() if args.preflight else backup() if args.backup else test_restore(args.test_restore)
+        result = preflight() if args.preflight else backup() if args.backup else test_restore(
+            args.test_restore, gui=args.password_gui)
         print(json.dumps(result, ensure_ascii=True))
         return 0 if not args.preflight or result['backup_com_credencial_existente_permitido'] else 1
     except Exception as error:
         report = {'operacao_confirmada': False, 'etapa': stage,
                   'codigo': str(error) if isinstance(error, BackupError) else 'indisponivel',
                   'orientacao': 'Envie somente este retorno. Nao restaure sobre sentinel nem exclua arquivos.'}
+        phase = getattr(error, 'restore_stage', None)
+        if isinstance(phase, str) and phase in RESTORE_STAGES:
+            report['subetapa'] = phase
+        kind = type(error).__name__
+        report['tipo'] = kind if kind in ERROR_TYPES else 'erro_nao_classificado'
+        sqlstate = getattr(error, 'sqlstate', None)
+        report['sqlstate'] = sqlstate if isinstance(sqlstate, str) and re.fullmatch('[0-9A-Z]{5}', sqlstate) else None
+        reserved = getattr(error, 'reserved_database', None)
+        if isinstance(reserved, str) and RESTORE_NAME.fullmatch(reserved):
+            report['banco_isolado_reservado'] = reserved
         target = getattr(error, 'isolated_database', None)
         if isinstance(target, str) and RESTORE_NAME.fullmatch(target):
             report['banco_isolado_mantido'] = target

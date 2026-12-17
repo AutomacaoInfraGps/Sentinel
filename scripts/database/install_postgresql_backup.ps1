@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([switch]$Instalar, [switch]$SomentePlano)
+param([switch]$Instalar, [switch]$SomentePlano, [string]$RetomarBackup, [switch]$SenhaPopup)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -8,6 +8,7 @@ if ($SomentePlano) {
     Write-Output 'Com -Instalar: cria pasta restrita, backup e restauracao comparada em banco novo.'
     Write-Output 'Depois registra backup diario as 02:30 na mesma conta Windows da tarefa web.'
     Write-Output 'Sem parar producao, reiniciar servidor, remover arquivos ou criar roles SQL.'
+    Write-Output '-RetomarBackup reutiliza manifesto/dump existentes; -SenhaPopup permite colar a senha SQL.'
     return
 }
 if ($env:COMPUTERNAME -ne 'RIGEL' -or
@@ -45,36 +46,46 @@ try {
     if (Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue) {
         throw 'A tarefa de backup ja existe. Nao foi sobrescrita.'
     }
-    foreach ($path in @('E:\Sentinel', 'E:\Sentinel\PostgreSQL', 'E:\Sentinel\PostgreSQL\backups')) {
-        $item = Get-Item -LiteralPath $path -Force
-        if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-            throw 'Pasta de backup ausente ou redirecionada.'
+    if ($RetomarBackup) {
+        $manifest = [IO.Path]::GetFullPath($RetomarBackup)
+        if ([IO.Path]::GetDirectoryName($manifest) -ine $folder -or
+            [IO.Path]::GetFileName($manifest) -cnotmatch '^sentinel-[0-9]{8}T[0-9]{12}Z\.json$') {
+            throw 'Manifesto fora da pasta automatica ou nome inesperado.'
         }
-    }
-    if (Test-Path -LiteralPath $folder) {
-        $item = Get-Item -LiteralPath $folder -Force
-        if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-            throw 'Pasta automatica invalida.'
+    } else {
+        foreach ($path in @('E:\Sentinel', 'E:\Sentinel\PostgreSQL', 'E:\Sentinel\PostgreSQL\backups')) {
+            $item = Get-Item -LiteralPath $path -Force
+            if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                throw 'Pasta de backup ausente ou redirecionada.'
+            }
         }
-    } else { New-Item -ItemType Directory -Path $folder | Out-Null }
-    $acl = [Security.AccessControl.DirectorySecurity]::new()
-    $acl.SetAccessRuleProtection($true, $false)
-    foreach ($sid in @($identity.User.Value, 'S-1-5-18', 'S-1-5-32-544') | Select-Object -Unique) {
-        $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
-            [Security.Principal.SecurityIdentifier]::new($sid), 'FullControl',
-            'ContainerInherit,ObjectInherit', 'None', 'Allow'))
+        if (Test-Path -LiteralPath $folder) {
+            $item = Get-Item -LiteralPath $folder -Force
+            if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                throw 'Pasta automatica invalida.'
+            }
+        } else { New-Item -ItemType Directory -Path $folder | Out-Null }
+        $acl = [Security.AccessControl.DirectorySecurity]::new()
+        $acl.SetAccessRuleProtection($true, $false)
+        foreach ($sid in @($identity.User.Value, 'S-1-5-18', 'S-1-5-32-544') | Select-Object -Unique) {
+            $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
+                [Security.Principal.SecurityIdentifier]::new($sid), 'FullControl',
+                'ContainerInherit,ObjectInherit', 'None', 'Allow'))
+        }
+        Set-Acl -LiteralPath $folder -AclObject $acl
+        $raw = & $python -B -X utf8 $script --backup
+        $raw | Write-Output
+        if ($LASTEXITCODE -ne 0) { throw 'Backup nao confirmado. Tarefa nao instalada.' }
+        $backup = ($raw -join "`n") | ConvertFrom-Json
+        if ($backup.backup_confirmado -ne $true -or
+            $backup.arquivo -cnotmatch '^sentinel-[0-9]{8}T[0-9]{12}Z\.dump$') {
+            throw 'Resposta de backup inesperada.'
+        }
+        $manifest = Join-Path $folder ([IO.Path]::ChangeExtension($backup.arquivo, '.json'))
     }
-    Set-Acl -LiteralPath $folder -AclObject $acl
-    $raw = & $python -B -X utf8 $script --backup
-    $raw | Write-Output
-    if ($LASTEXITCODE -ne 0) { throw 'Backup nao confirmado. Tarefa nao instalada.' }
-    $backup = ($raw -join "`n") | ConvertFrom-Json
-    if ($backup.backup_confirmado -ne $true -or
-        $backup.arquivo -cnotmatch '^sentinel-[0-9]{8}T[0-9]{12}Z\.dump$') {
-        throw 'Resposta de backup inesperada.'
-    }
-    $manifest = Join-Path $folder ([IO.Path]::ChangeExtension($backup.arquivo, '.json'))
-    $raw = & $python -B -X utf8 $script --test-restore $manifest
+    $restoreArguments = @('--test-restore', $manifest)
+    if ($SenhaPopup) { $restoreArguments += '--password-gui' }
+    $raw = & $python -B -X utf8 $script @restoreArguments
     $raw | Write-Output
     if ($LASTEXITCODE -ne 0) { throw 'Restauracao nao confirmada. Tarefa nao instalada; preserve o backup e o banco isolado.' }
     $restore = ($raw -join "`n") | ConvertFrom-Json

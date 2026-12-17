@@ -20,6 +20,12 @@ escopo implementado (foreign tables, materialized views e large objects). Se
 algum item impedir o backup, retorna somente contagens e para antes de criar
 backup ou tarefa. Nao conceder permissoes automaticamente nem ignorar objetos.
 
+O primeiro preflight real encontrou SELECT ausente apenas nas duas sequencias
+de IDs existentes. O operador concedeu SELECT especificamente em
+`operacional.firewalls_id_seq` e `operacional.licencas_firewall_id_seq` ao
+collector, em transacao conferida. O preflight seguinte confirmou 75 tabelas e
+duas sequencias acessiveis. Nenhum GRANT global ou de UPDATE foi acrescentado.
+
 O backup completo usa formato custom do pg_dump e snapshot exportado de uma
 transacao REPEATABLE READ/READ ONLY. Uma lista privada de hashes das linhas de
 todas as tabelas e produzida no mesmo snapshot. A lista e o dump sao armazenados
@@ -41,6 +47,9 @@ Confere porta, banco, usuario e diretorio `E:/Sentinel/PostgreSQL/data` antes
 de criar um banco novo `sentinel_restorecheck_DATA_HORA`. Nao reutiliza destino
 existente; revoga acesso PUBLIC no banco novo antes de restaurar. Nao usa
 `--create`, `--clean` ou destino sentinel em pg_restore.
+Para administrar a criacao, conecta a sentinel, onde o login administrativo ja
+foi confirmado, e executa apenas CREATE DATABASE do nome novo e REVOKE nesse
+nome. A carga pg_restore e a comparacao conectam somente ao banco isolado.
 
 A restauracao e transacional, preservando owners e ACLs dos objetos do dump.
 Depois, uma conexao READ ONLY compara todas as tabelas e seus conteudos com o
@@ -105,3 +114,26 @@ prova de que todas essas superficies voltaram naquele boot.
 
 Referencias: [pg_dump PostgreSQL 18](https://www.postgresql.org/docs/18/app-pgdump.html),
 [pg_restore PostgreSQL 18](https://www.postgresql.org/docs/18/app-pgrestore.html).
+
+## Retomada do primeiro backup confirmado
+
+O dump `sentinel-20261217T184825621176Z.dump` foi confirmado pelo operador:
+75 tabelas, 649154 bytes. A primeira restauracao falhou sem subetapa/SQLSTATE,
+e a tarefa diaria nao foi instalada. Nao inferir senha incorreta ou causa SQL
+especifica desse retorno generico.
+
+A retomada valida novamente o manifesto e o hash do dump existente e cria
+outro destino isolado novo. Nao repete pg_dump nem compara com a producao viva.
+Em caso de sucesso, registra e testa a tarefa diaria. `-SenhaPopup` abre uma
+janela que aceita Ctrl+V; e a senha SQL de sentinel_admin, nao a senha Windows.
+Depois, o Agendador solicita separadamente a credencial Windows da conta web.
+
+```powershell
+& '.\scripts\database\install_postgresql_backup.ps1' -Instalar -SenhaPopup `
+    -RetomarBackup 'E:\Sentinel\PostgreSQL\backups\automatico\sentinel-20261217T184825621176Z.json'
+```
+
+Os erros agora identificam subetapa, tipo permitido e SQLSTATE, sem mensagem
+bruta de excecao. Se CREATE DATABASE foi tentado mas a resposta nao chegou,
+o nome reservado e informado sem afirmar criacao confirmada. Nao repetir a
+criacao automaticamente nem reutilizar um banco cujo estado e desconhecido.

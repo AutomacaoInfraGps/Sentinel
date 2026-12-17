@@ -167,7 +167,7 @@ class PostgreSQLBackupTest(unittest.TestCase):
         target = report['banco_isolado']
         self.assertRegex(target, module.RESTORE_NAME)
         self.assertNotEqual(target, 'sentinel')
-        self.assertEqual(connect.call_args_list[0].kwargs['dbname'], 'postgres')
+        self.assertEqual(connect.call_args_list[0].kwargs['dbname'], 'sentinel')
         self.assertEqual(connect.call_args_list[1].kwargs['dbname'], target)
         self.assertIn('default_transaction_read_only=on', connect.call_args_list[1].kwargs['options'])
         args = tool.call_args.args[1]
@@ -267,6 +267,62 @@ class PostgreSQLBackupTest(unittest.TestCase):
             self.assertEqual(module.main(['--preflight']), 1)
         backup.assert_not_called()
         self.assertEqual(json.loads(output.getvalue())['sequencias_sem_select'], 4)
+
+    def test_admin_connection_failure_reports_stage_and_sqlstate_without_raw_text(self):
+        path = self.pair()
+        error = RuntimeError('PASSWORD_PRIVATE HOST_PRIVATE')
+        error.sqlstate = '28P01'
+        output = StringIO()
+        with patch.object(module, 'runtime_guard'), patch.object(module, 'assert_backup_directory'), \
+                patch('getpass.getpass', return_value='SECRET_PRIVATE'), \
+                patch('psycopg.connect', side_effect=error) as connect, redirect_stdout(output):
+            self.assertEqual(module.main(['--test-restore', str(path)]), 1)
+        report = json.loads(output.getvalue())
+        self.assertEqual(report['subetapa'], 'conexao_admin')
+        self.assertEqual(report['sqlstate'], '28P01')
+        self.assertNotIn('PRIVATE', output.getvalue())
+        self.assertNotIn('banco_isolado_mantido', report)
+        self.assertEqual(connect.call_args.kwargs['dbname'], 'sentinel')
+
+    def test_uncertain_create_reports_reserved_name_without_asserting_creation(self):
+        path = self.pair()
+        admin, cursor = self.connection()
+        cursor.fetchone.return_value = None
+        def execute(statement, *args):
+            if str(statement).startswith('CREATE DATABASE'):
+                raise RuntimeError('PRIVATE')
+        cursor.execute.side_effect = execute
+        with patch.object(module, 'assert_backup_directory'), patch('getpass.getpass', return_value='PRIVATE'), \
+                patch('psycopg.connect', return_value=admin), patch.object(module, 'identity'):
+            with self.assertRaises(RuntimeError) as caught:
+                module.test_restore(path)
+        self.assertEqual(caught.exception.restore_stage, 'criacao_banco_isolado')
+        self.assertRegex(caught.exception.reserved_database, module.RESTORE_NAME)
+        self.assertFalse(hasattr(caught.exception, 'isolated_database'))
+
+    def test_gui_password_supports_paste_and_destroys_window_without_printing(self):
+        root = Mock()
+        dialog = Mock(return_value='SECRET_PRIVATE')
+        tk = SimpleNamespace(Tk=Mock(return_value=root), simpledialog=SimpleNamespace(askstring=dialog))
+        with patch.dict(sys.modules, {'tkinter': tk}), patch('getpass.getpass') as console, \
+                redirect_stdout(StringIO()) as output:
+            self.assertEqual(module.admin_password(gui=True), 'SECRET_PRIVATE')
+        self.assertEqual(dialog.call_args.kwargs['show'], '*')
+        root.destroy.assert_called_once_with()
+        console.assert_not_called()
+        self.assertEqual(output.getvalue(), '')
+
+    def test_cancelled_gui_does_not_connect_or_create_database(self):
+        path = self.pair()
+        root = Mock()
+        tk = SimpleNamespace(Tk=Mock(return_value=root), simpledialog=SimpleNamespace(askstring=Mock(return_value=None)))
+        with patch.object(module, 'assert_backup_directory'), patch.dict(sys.modules, {'tkinter': tk}), \
+                patch('psycopg.connect') as connect:
+            with self.assertRaises(module.BackupError) as caught:
+                module.test_restore(path, gui=True)
+        self.assertEqual(caught.exception.restore_stage, 'entrada_senha')
+        root.destroy.assert_called_once_with()
+        connect.assert_not_called()
 
 
 if __name__ == '__main__':
