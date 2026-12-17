@@ -74,12 +74,79 @@ redirecionado e recusado.
 
 ## Etapas seguintes
 
-Revisar o resumo real e preparar uma autoridade transacional para o snapshot
-completo, com tratamento de coletas parciais por site e concorrencia. Integrar
-as projecoes SQL existentes sem perder WLANs, RF ou dados usados pelas telas.
+O resumo real do Rigel confirmou 216 APs (206 online e 10 offline declarados),
+43 sites, 191 WLANs configuradas e 191 redes de apresentacao. Todos os APs
+possuem site_id, coleta com fuso e evidencia RF: 456 configuracoes e 437
+estatisticas de radio. Os 43 catalogos WLAN estao declarados confirmados.
+Nao houve identidades repetidas, registros invalidos ou campos desconhecidos.
+Digest: `e9f5df1364cff1a04f13d947d290f02fab57b514a5bd970766aecc3048af9ec5`.
+
+## Repositorio inativo e ensaio isolado
+
+`unifi_observation_repository.py` guarda o snapshot completo em uma linha
+versionada, com listas e textos originais preservados. O esquema 049 concede
+somente SELECT/INSERT e UPDATE dos campos necessarios ao coletor, sem DELETE
+ou acesso generico para os leitores de inventario. O codigo ainda nao e
+usado pelo coletor ou pelas telas.
+
+A inicializacao exige destino vazio e reconferencia da copia antes de commit.
+Gravacoes seguintes usam revisao esperada, bloqueio de linha e transacao.
+O repositorio exige confirmacoes e horarios com fuso para APs, sites e
+catalogos WLAN, incluindo coerencia entre quantidade de APs por site e a
+lista recebida. O auditor de fonte pode contar campos legados ausentes;
+isso nao autoriza publicar uma captura sem essas confirmacoes no repositorio.
+
+A politica inicial e conservadora: site conhecido ausente, WLAN sem
+confirmacao, AP sem confirmacao de estado, evidencia RF perdida ou tabela RF
+anteriormente presente agora indisponivel recusam a substituicao inteira.
+A ultima captura SQL permanece intacta. Isso nao e uma mesclagem parcial:
+tambem nao avanca os demais sites dessa publicacao recusada. Site presente
+com resposta nova confirmada e lista explicitamente vazia e distinto de
+site omitido. Mudanca de controladora, coleta regressiva ou conteudo
+contraditorio no mesmo instante tambem impedem a escrita.
+
+No Rigel, usando a mesma conta Windows da tarefa web:
+
+```powershell
+& {
+    $ErrorActionPreference = 'Stop'
+    if ($env:COMPUTERNAME -ne 'RIGEL') { throw 'Execute no Rigel.' }
+    Set-Location 'C:\Automacao'
+    git pull --ff-only origin main
+    if ($LASTEXITCODE -ne 0) { throw 'Atualizacao falhou.' }
+    & '.\scripts\database\rehearse_unifi_observation.ps1'
+}
+```
+
+O script cria backup atual e copia congelada restrita, mostra a captura atual
+e exige ENSAIAR antes de criar o banco isolado. O digest vivo pode mudar;
+a confirmacao usa o digest da copia congelada e nao inventa que seja igual
+a uma coleta anterior. Usa a senha administrativa existente para backup e
+restauracao, e a credencial SQL ja existente no cofre para o ensaio.
+
+Restaura o dump com donos e permissoes preservados em um banco novo restrito
+`sentinel_unifi_observation_rehearsal_<data_hora>`. Aplica 049 apenas nele.
+Inicializa a autoridade, confere o retorno e sempre executa rollback;
+recusa conexao com autocommit. Depois exige autoridade vazia e compara o
+cadastro e as tabelas existentes de APs, WLANs e radios com o estado anterior.
+Hashes internos dessas tabelas nao sao impressos.
+
+Sucesso: `ensaio_sql_revertido`, `rollback_confirmado=true`,
+`commit_executado=false` e `cadastro_e_espelhos_anteriores_preservados=true`.
+O campo `projecoes_normalizadas_gravadas_nesta_etapa=false` delimita a prova:
+este ensaio testa o snapshot completo e preservacao dos espelhos, ainda nao
+sua escrita conjunta. Nenhuma carga antiga de APs/WLANs/RF e repetida.
+
+Dump, copia e banco isolado ficam preservados. A pasta restrita e
+`E:\Sentinel\PostgreSQL\backups\unifi-observation-rehearsal-<data_hora>`.
+Web e escritores continuam funcionando, sem consultar a controladora,
+alterar arquivos de origem, selecionar backend ou aplicar 049 em producao.
+Nao existe modo de carga produtiva neste migrador.
+
+## Integracao seguinte
+
+Integrar as projecoes SQL existentes na transacao do snapshot completo,
+sem perder WLANs, RF ou dados usados pelas telas.
 Antes da ativacao, cobrir antenas, Regionais, detalhe, mapa, fluxo neural e
 exportacao com todos os backends ja ativos e caches antigos. Falha SQL deve
 ser diagnosticada, sem transformar inventario em vazio ou voltar ao JSON.
-
-Esta entrega cria apenas o auditor, seus testes e esta documentacao. Nenhuma
-migracao de esquema, carga, flag ou reinicio de producao e necessario aqui.
