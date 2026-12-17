@@ -5885,6 +5885,29 @@ def _projetar_switches_notificacoes(records):
     return projected
 
 
+def _notification_current_switches(records, available_regionals):
+    from services.switch_observation_repository import source_identity
+    groups = switch_reader.primary_regional_groups([*available_regionals, None])
+    current = [item for batch in groups.values() for item in batch]
+    previous = {}
+    for item in records:
+        try:
+            key = (source_identity(item.get('host') or item.get('nome'), item), item.get('regional'))
+        except (ValueError, AttributeError):
+            continue
+        previous[key] = item if key not in previous else None
+    for item in current:
+        key = (source_identity(item.get('host'), item), item.get('regional'))
+        old = previous.get(key)
+        # Preserve occurrence metadata only for the exact same observation.
+        # Cached membership, status and maintenance never override primary SQL.
+        if (old and old.get('status') == item.get('status')
+                and old.get('ultima_verificacao') == item.get('ultima_verificacao')
+                and isinstance(old.get('changed_at'), str)):
+            item['changed_at'] = old['changed_at']
+    return current
+
+
 @timed_stage('notification_aps')
 def _projetar_antenas_notificacoes(records):
     from copy import deepcopy
@@ -5958,6 +5981,11 @@ def _notification_payload():
             stale_groups.append(group)
     user_groups = _current_user_groups()
     available_regionals = _available_regional_codes()
+    from services import switch_observation_storage
+    primary_switches = switch_observation_storage.enabled()
+    if primary_switches:
+        records_by_group['switches'] = _notification_current_switches(
+            records_by_group.get('switches') or [], available_regionals)
     for group in notification_groups:
         records_by_group[group] = filter_records(
             records_by_group.get(group) or [],
@@ -5974,7 +6002,7 @@ def _notification_payload():
         records_by_group["vpns"] = fortimanager_vpn_reader.project_records(
             records_by_group.get("vpns") or [], audit_surface='notificacoes',
         )
-    if "switches" not in stale_groups and records_by_group.get("switches"):
+    if not primary_switches and "switches" not in stale_groups and records_by_group.get("switches"):
         records_by_group["switches"] = _projetar_switches_notificacoes(records_by_group["switches"])
     if "links" not in stale_groups and records_by_group.get("links"):
         try:

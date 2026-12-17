@@ -63,3 +63,34 @@ Publicar o codigo e reiniciar somente a web pelo `servico_web.ps1`, na conta
 operacional atual. Nenhuma carga ou reativacao SQL e necessaria. Conferir a
 acao Atualizar switches, novos totais e ausencia do botao duplicado; se houver
 falha, coletar apenas o retorno sanitizado e a linha `switch_sql_failure`.
+
+## Sino com cache operacional anterior ao inventario SQL
+
+O operador confirmou a interface da atualizacao unificada e depois reportou
+o sino em reconexao. GET `/api/notifications` respondeu HTTP 409, code conflito,
+com a mensagem de estado SQL de switches nao confirmado. A tela do sino usa
+essa mensagem generica de reconexao tanto para falha HTTP quanto timeout;
+o retorno da API identificou o dominio que estava bloqueando a resposta.
+
+O sino ainda selecionava switches do snapshot operacional e os validava contra
+o inventario primario. IDs removidos ou vinculos regionais antigos podiam
+conflitar, como ja ocorrera no mapa. No modo SQL, a composicao agora seleciona
+o inventario atual e seus vinculos SQL antes do filtro de permissoes. Nao
+adiciona registros depois do filtro e nao usa aliases do cache para vincular
+switches. Hosts sem vinculo continuam sujeitos a mesma politica de acesso.
+
+Nao reaplica o leitor de espelho por regional sobre uma lista ja obtida da
+autoridade. A leitura nativa e unica por requisicao; estado, manutencao e
+associacao atuais substituem o cache. Somente changed_at de uma observacao
+com mesma identidade, regional, status e ultima_verificacao pode ser preservado.
+Isso nao altera os criterios de frescor dos grupos nem cria coleta nova.
+
+O backend de marcas de leitura/dispensa e sua validacao continuam inalterados.
+Nao limpa o sino, escreve marcas sinteticas, modifica JSON, altera flags ou
+executa cargas. Falha real de SQL continua propagando erro tipado, em vez de
+retornar ausencia de alertas ou um inventario antigo como confirmado.
+
+Testes cobrem GET HTTP real com dados sinteticos, cache antigo ou vazio,
+permissoes, IDs removidos/movidos, manutencao, mudanca de status, metadados de
+ocorrencia e erro SQL preservado. Publicar e reiniciar somente a web; conferir
+o sino e GET `/api/notifications` na sessao autenticada.
