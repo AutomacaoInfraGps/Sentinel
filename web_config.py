@@ -101,6 +101,7 @@ from services.switch_metadata_repository import SwitchMetadataError
 from services.switch_observation_repository import SwitchObservationError
 from services.vpn_observation_repository import VPNObservationError
 from services.unifi_observation_repository import UniFiObservationError
+from services.switch_firmware_inventory_repository import FirmwareInventoryError
 from services.admin_baseline_repository import AdminBaselineError
 from services.admin_observation_repository import AdminObservationError
 from services.firewall_observation_repository import FirewallObservationError
@@ -285,6 +286,13 @@ def unifi_observation_unavailable(error):
     status = {'conflito': 409, 'dados_invalidos': 400}.get(error.code, 503)
     return jsonify({'success': False, 'code': error.code,
                     'message': 'Snapshot UniFi SQL nao confirmado. Sem fallback local; confira antes de repetir.'}), status
+
+
+@app.errorhandler(FirmwareInventoryError)
+def firmware_inventory_unavailable(error):
+    status = {'conflito': 409, 'dados_invalidos': 400}.get(error.code, 503)
+    return jsonify({'success': False, 'code': error.code,
+                    'message': 'Inventario SQL de firmware indisponivel. Nenhuma consulta foi confirmada.'}), status
 
 
 @app.errorhandler(AdminObservationError)
@@ -8491,6 +8499,8 @@ def _switch_firmware_inventory_leitura_sql(records, *, audit_surface):
     try:
         from services.switch_firmware_reader import project_records
         return project_records(records, audit_surface=audit_surface)
+    except FirmwareInventoryError:
+        raise
     except Exception:
         return records
 
@@ -8970,7 +8980,7 @@ def listar_switches():
 
         return render_template('switches.html', regionais=regionais_dados)
 
-    except (RegionalStructureError, SwitchMetadataError, SwitchObservationError):
+    except (RegionalStructureError, SwitchMetadataError, SwitchObservationError, FirmwareInventoryError):
         raise
     except Exception as e:
         flash(f'Erro ao carregar switches: {str(e)}', 'error')

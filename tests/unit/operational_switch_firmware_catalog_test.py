@@ -21,6 +21,9 @@ def build():
 
 
 class FirmwareCatalogTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch('services.switch_firmware_inventory_write_guard.require_legacy_firmware_inventory_writer'))
+
     def test_typed_projection_preserves_source_and_diagnosis_without_binding(self):
         catalog = build()
         self.assertEqual(catalog.rows[0][1:8], ('192.0.2.1', 'NAME_PRIVATE', 'REG_PRIVATE',

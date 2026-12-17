@@ -62,6 +62,11 @@ class Cursor:
         self.model.sql.append(sql)
         if sql.startswith('SET '):
             return
+        if sql == "SELECT pg_catalog.current_setting('transaction_isolation')":
+            self.result = ('read committed',)
+            return
+        if sql == 'SELECT pg_catalog.pg_advisory_xact_lock(1179995906,50)':
+            return
         if sql.startswith('SELECT current_database()'):
             self.result = self.model.identity
             return

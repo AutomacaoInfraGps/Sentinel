@@ -1315,6 +1315,19 @@ class SwitchUpdateScheduler:
         if not normalized_host or not normalized_version:
             raise ScheduleError("Host e versao sao obrigatorios para registrar o inventario.")
         checked_at = self._iso(self.now())
+        from services import switch_firmware_inventory_storage as firmware_storage
+        if firmware_storage.enabled():
+            row = firmware_storage.record({
+                'host': normalized_host[:255],
+                'switch_name': str(switch_name or '').strip()[:255],
+                'regional': str(regional or '').strip()[:255],
+                'ip_address': str(ip_address or normalized_host).strip()[:64],
+                'model': str(model or '').strip()[:64],
+                'current_version': normalized_version[:64],
+                'checked_at_utc': checked_at,
+                'source': str(source or 'webui').strip()[:32],
+            })
+            return self._public_firmware_inventory(row)
         with closing(self._connect()) as connection:
             connection.execute(
                 """
@@ -1348,6 +1361,12 @@ class SwitchUpdateScheduler:
         return self.get_firmware_identity(normalized_host)
 
     def get_firmware_identity(self, host: str) -> dict:
+        from services import switch_firmware_inventory_storage as firmware_storage
+        if firmware_storage.enabled():
+            row = firmware_storage.get(str(host or '').strip())
+            if row is None:
+                raise ScheduleError('Versao do switch ainda nao consultada.')
+            return self._public_firmware_inventory(row)
         with closing(self._connect()) as connection:
             row = connection.execute(
                 "SELECT * FROM switch_firmware_inventory WHERE host = ?",
@@ -1358,6 +1377,11 @@ class SwitchUpdateScheduler:
         return self._public_firmware_inventory(row)
 
     def list_firmware_inventory(self) -> list[dict]:
+        from services import switch_firmware_inventory_storage as firmware_storage
+        if firmware_storage.enabled():
+            rows = sorted(firmware_storage.read().payload,
+                          key=lambda row: row['checked_at_utc'], reverse=True)
+            return [self._public_firmware_inventory(row) for row in rows]
         with closing(self._connect()) as connection:
             rows = connection.execute(
                 "SELECT * FROM switch_firmware_inventory ORDER BY checked_at_utc DESC"

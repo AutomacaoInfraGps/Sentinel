@@ -97,8 +97,8 @@ fundem identidades. Erros de commit ou conferencia nao confirmam a operacao.
 
 ## Ensaio isolado com rollback obrigatorio
 
-`migrate_switch_firmware_inventory.py` oferece somente congelamento e ensaio,
-sem modo de carga produtiva. Congela apenas as oito colunas do inventario em
+O modo de ensaio de `migrate_switch_firmware_inventory.py` oferece congelamento
+e rollback isolado, separado da carga produtiva explicita. Congela apenas as oito colunas do inventario em
 JSON restrito, sem copiar o SQLite completo ou seus jobs. O leitor confere
 o digest antes de gravar e recusa sobrescrever copia existente. O ensaio usa
 a credencial SQL ja existente e aceita apenas um nome estritamente isolado
@@ -136,3 +136,86 @@ Esperado: `ensaio_sql_revertido`, `rollback_confirmado=true`,
 `espelho_gravado_nesta_etapa=false`. Se o inventario tiver mudado legitimamente
 desde a auditoria, o script bloqueia o digest divergente antes de criar o banco
 isolado; revisar a captura nova, sem forcar ou reutilizar um digest antigo.
+
+## Integracao preparada e ativacao
+
+O ensaio real foi aprovado e revertido: 140 registros, mesma assinatura da
+fonte, autoridade vazia apos rollback e espelho anterior intacto. Artefatos:
+
+- Banco `sentinel_switch_firmware_rehearsal_20261217_085837_394`.
+- Pasta `E:\Sentinel\PostgreSQL\backups\switch-firmware-rehearsal-20261217_085837_394`.
+
+As integracoes seguintes estao implementadas, mas ainda dependem de selecionar
+explicitamente o backend. `record_firmware_identity`, `get_firmware_identity`
+e `list_firmware_inventory` do scheduler usam o repositorio nativo nesse modo.
+Mantem limpeza/limites das entradas do produtor, modelo mais longo, campos
+de apresentacao em Brasilia e ordenacao textual decrescente ja usada na lista.
+As demais operacoes do scheduler continuam usando SQLite. Nao retirar esse
+arquivo, nem migrar ou executar jobs para validar o inventario.
+
+A selecao exige `instance/switch-firmware-inventory-storage.json` exatamente
+com backend postgresql e `instance/switch-firmware-inventory-sql-only.json`
+com version inteiro 1, no Rigel produtivo. Arquivos parciais/invalidos geram
+erro. Leitura ou escrita SQL falha nao volta ao inventario SQLite. O helper
+das telas confere os oito campos dos registros ja selecionados pelo chamador,
+sem substituir a lista por dados fora do escopo. A captura SQL e reutilizada
+no contexto Flask; uma escrita invalida o cache local desse contexto.
+
+No modo primario, o worker do espelho e seu leitor opcional nao sao iniciados.
+Os publicadores legados de carga/sync 023/024 usam o mesmo advisory lock da
+autoridade antes de locks de tabela e recusam escrita depois da inicializacao
+050. As tabelas antigas permanecem preservadas como espelho historico; nao
+sao uma segunda autoridade atualizada em paralelo nessa nova etapa. O status
+antigo do worker nao comprova prontidao do novo backend. A consolidacao final
+de auditorias precisa respeitar essa diferenca.
+
+`activate_switch_firmware_inventory.ps1` reutiliza o ensaio aprovado e cria
+backup PostgreSQL novo com ACL restrita. Para a web, congela somente o inventario
+nativo (nao copia o arquivo SQLite inteiro), aplica 050 em producao, exige
+destino vazio e inicializa a autoridade em uma transacao. Confere SQL contra
+a copia e reconfirma os dados atuais do inventario SQLite antes das flags.
+Depois confirma a leitura primaria, reinicia a tarefa web, espera HTTP 200
+e confere SQL novamente sem reler o SQLite. Nao afirma restauracao testada
+do dump novo apenas por ter lido seu catalogo.
+
+Exige PowerShell elevado na conta da tarefa web e outros escritores pausados.
+A parada da web exige tambem que nenhuma atualizacao de firmware esteja
+marcada como running no SQLite. O preflight abre readonly com authorizer e
+consulta apenas a coluna status de scheduled_updates, sem credenciais,
+payloads, historico ou qualquer alteracao de job. Um running ou erro de
+conferencia bloqueia antes de desabilitar/parar a web. Essa consulta de status
+e exclusiva do corte; o auditor de fonte e a conferencia SQL nao leem jobs.
+A retomada `-Retomar -BackupDirectory <pasta-do-corte>` confere os artefatos
+e a autoridade existente antes de considerar qualquer carga. Com ambas as
+flags exatas ja selecionadas e revisao posterior, confere a autoridade atual
+em vez de exigir igualdade com a captura inicial antiga. Flags parciais ou
+divergentes nao autorizam essa excecao. Nao repete carga, nao sobrescreve flags
+divergentes e nao reinicia escritores antigos depois de uma tentativa incerta
+de commit. Mantem o backend selecionado se houver falha posterior.
+
+Depois de publicar, no Rigel:
+
+```powershell
+& {
+    $ErrorActionPreference = 'Stop'
+    if ($env:COMPUTERNAME -ne 'RIGEL') { throw 'Execute no Rigel.' }
+    Set-Location 'C:\Automacao'
+    git pull --ff-only origin main
+    if ($LASTEXITCODE -ne 0) { throw 'Atualizacao falhou.' }
+    & '.\scripts\database\activate_switch_firmware_inventory.ps1' `
+        -ExpectedDigest '100156591ab5785441417a5afaa1957c8d0f724191b95afd400c3d89c628e298' `
+        -EnsaioDirectory 'E:\Sentinel\PostgreSQL\backups\switch-firmware-rehearsal-20261217_085837_394'
+}
+```
+
+O parametro identifica a copia do ensaio; o inventario atual e mostrado e
+confirmado separadamente antes da carga, podendo ter avancado legitimamente.
+As copias e o SQLite de jobs permanecem preservados. Nao repetir 023/024 ou
+o ensaio para executar esse corte. Depois conferir a tela e uma consulta real
+de firmware autorizada, sem executar atualizacao do equipamento. Conferencia
+posterior somente SQL, sem equipamento, jobs, SQLite ou cache JSON:
+
+```powershell
+$py = Join-Path 'C:\Automacao' '.venv31410\Scripts\python.exe'
+& $py -B -X utf8 'C:\Automacao\scripts\database\migrate_switch_firmware_inventory.py' --check-database
+```

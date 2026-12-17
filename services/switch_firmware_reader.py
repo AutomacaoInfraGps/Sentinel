@@ -167,6 +167,9 @@ def refresh(logger=None):
 def project_records(records, *, audit_surface):
     if audit_surface not in READ_SURFACES:
         raise ValueError('Superficie de firmware desconhecida.')
+    from services import switch_firmware_inventory_storage
+    if switch_firmware_inventory_storage.enabled():
+        return switch_firmware_inventory_storage.project(records)
     result = deepcopy(records)
     active = enabled()
     with _lock:
@@ -201,6 +204,9 @@ def project_records(records, *, audit_surface):
 def start_reader(logger=None):
     global _worker
     if not allowed_runtime():
+        return None
+    from services import switch_firmware_inventory_storage
+    if switch_firmware_inventory_storage.enabled():
         return None
     with _startup_lock:
         if _worker is not None and _worker.is_alive():

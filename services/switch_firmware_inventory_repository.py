@@ -96,6 +96,9 @@ class FirmwareInventoryRepository:
                     cursor.execute("SET LOCAL lock_timeout='2s'")
                     cursor.execute("SET LOCAL statement_timeout='5s'")
                     (self._identity_validator or _identity)(cursor)
+                    if write:
+                        from services.switch_firmware_inventory_write_guard import lock_firmware_inventory_writes
+                        lock_firmware_inventory_writes(cursor)
                     yield cursor
         except FirmwareInventoryError:
             raise
