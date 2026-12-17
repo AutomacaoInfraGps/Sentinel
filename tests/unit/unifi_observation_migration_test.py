@@ -112,13 +112,65 @@ class UniFiObservationMigrationTest(unittest.TestCase):
                 with self.assertRaises(repository.UniFiObservationError):
                     migration.rehearse(repo, Path('not-opened'), digest)
 
-    def test_cli_wrong_host_is_sanitized_and_does_not_offer_production_apply(self):
+    def test_cli_wrong_host_is_sanitized_and_apply_requires_explicit_guards(self):
         with patch.dict('os.environ', COMPUTERNAME='NOT_RIGEL'), redirect_stdout(io.StringIO()) as output:
             self.assertEqual(migration.main(['--freeze-to', 'not-created']), 1)
         self.assertEqual(json.loads(output.getvalue())['etapa'], 'validacao_contexto')
-        with redirect_stdout(io.StringIO()) as output, redirect_stderr(io.StringIO()):
-            with self.assertRaises(SystemExit):
-                migration.main(['--apply'])
+        with patch.dict('os.environ', COMPUTERNAME='RIGEL'), redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(migration.main(['--apply']), 1)
+        self.assertFalse(json.loads(output.getvalue())['resultado_de_commit_incerto_possivel'])
+
+    def test_apply_refuses_missing_confirmations_changed_source_or_running_web_before_initializing(self):
+        payload = sample()
+        digest = migration.source.simulate(payload, now=NOW)['digest_carga']
+        complete = ['--apply', '--source', 'frozen.json', '--expected-digest', digest,
+                    '--writers-stopped', '--runtime-account-confirmed']
+        cases = [(complete[:4], False, False), (complete[:-1], False, False),
+                 (complete, True, False), (complete, False, True)]
+        for arguments, enabled, running in cases:
+            repo = Mock()
+            with patch.dict('os.environ', COMPUTERNAME='RIGEL', SENTINEL_RUNTIME_MODE='production'), \
+                 patch.object(migration, 'read_bundle', return_value=payload), \
+                 patch.object(migration, 'verify_live', return_value=True), \
+                 patch.object(repository, 'UniFiObservationRepository', return_value=repo), \
+                 patch('services.unifi_observation_storage.enabled', return_value=enabled), \
+                 patch('scripts.database.migrate_vm_runtime.require_stopped_web',
+                       side_effect=RuntimeError('PRIVATE') if running else None), \
+                 redirect_stdout(io.StringIO()) as output:
+                # The first case has no digest value, so use a well-formed wrong digest.
+                if arguments == complete[:4]:
+                    arguments = complete[:4] + ['0' * 64]
+                self.assertEqual(migration.main(arguments), 1)
+            repo.initialize.assert_not_called()
+            result = json.loads(output.getvalue())
+            self.assertFalse(result['resultado_de_commit_incerto_possivel'])
+            self.assertNotIn('PRIVATE', output.getvalue())
+
+    def test_uncertain_commit_is_reported_and_check_database_never_opens_json(self):
+        payload = sample()
+        digest = migration.source.simulate(payload, now=NOW)['digest_carga']
+        repo = Mock()
+        repo.initialize.side_effect = RuntimeError('PRIVATE_SQL_ERROR')
+        repo.read_validated.return_value = repository.ObservationSnapshot(2, payload)
+        with patch.dict('os.environ', COMPUTERNAME='RIGEL', SENTINEL_RUNTIME_MODE='production'), \
+             patch.object(migration, 'read_bundle', return_value=payload) as read, \
+             patch.object(migration, 'verify_live', return_value=True), \
+             patch.object(repository, 'UniFiObservationRepository', return_value=repo), \
+             patch('services.unifi_observation_storage.enabled', return_value=False), \
+             patch('scripts.database.migrate_vm_runtime.require_stopped_web'):
+            with redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(migration.main(['--apply', '--source', 'frozen.json', '--expected-digest', digest,
+                    '--writers-stopped', '--runtime-account-confirmed']), 1)
+            self.assertTrue(json.loads(output.getvalue())['resultado_de_commit_incerto_possivel'])
+            self.assertNotIn('PRIVATE', output.getvalue())
+            read.reset_mock()
+            with redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(migration.main(['--check-database']), 0)
+            read.assert_not_called()
+            result = json.loads(output.getvalue())
+            self.assertEqual(result['revisao'], 2)
+            self.assertFalse(result['cadastro_json_lido'])
+            self.assertTrue(result['projecoes_normalizadas_conferidas'])
 
 
 if __name__ == '__main__':

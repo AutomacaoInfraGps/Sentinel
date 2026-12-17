@@ -180,6 +180,14 @@ class UniFiObservationRepository:
             result = ObservationSnapshot(result.revision, result.payload, row[3])
         return result
 
+    def read_validated(self):
+        from services.unifi_observation_projection import verify
+        with self._cursor() as cursor:
+            cursor.execute(READ_SQL)
+            result = _decode(cursor.fetchone())
+            verify(cursor, result.payload)
+        return result
+
     def read_projection(self):
         """Read the primary document and its SQL site bindings in one short snapshot."""
         from scripts.database.import_ap_catalog import CONTROLLER_ID

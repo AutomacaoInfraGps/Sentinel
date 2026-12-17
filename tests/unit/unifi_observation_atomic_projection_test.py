@@ -1,8 +1,12 @@
 """Run the real three mirror writers and primary repository in one modeled transaction."""
 from contextlib import contextmanager
+from contextlib import redirect_stdout
 from copy import deepcopy
 from datetime import timedelta
 import json
+import io
+from pathlib import Path
+import tempfile
 import re
 import unittest
 from unittest.mock import patch
@@ -113,7 +117,7 @@ class Cursor:
                 or sql.startswith('SELECT pg_catalog.') or 'operacional.unifi_observation_runtime' in sql):
             self.use_native = True
             return self.native.execute(sql, params)
-        if sql == REGIONAL_SQL + ' FOR SHARE':
+        if sql in (REGIONAL_SQL, REGIONAL_SQL + ' FOR SHARE'):
             self.answer = [(1, 12, deepcopy(self.db.regions))]
             return
         if sql.startswith('LOCK TABLE '):
@@ -196,6 +200,50 @@ class UniFiObservationAtomicProjectionTest(unittest.TestCase):
         self.assertEqual(self.db.payload, payload)
         self.assertEqual(sum(sql.startswith('SET TRANSACTION ') for sql in self.db.sql), 1)
 
+    def test_primary_readonly_audit_checks_all_three_mirrors_without_locks_or_writes(self):
+        self.initialize()
+        before = self.db.state()
+        self.db.sql.clear()
+        result = self.repo.read_validated()
+        self.assertEqual(result.payload, self.db.payload)
+        self.assertEqual(self.db.state(), before)
+        self.assertIn('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY', self.db.sql)
+        self.assertFalse(any('FOR SHARE' in sql or sql.startswith(('INSERT ', 'UPDATE ', 'LOCK TABLE '))
+                             for sql in self.db.sql))
+        original = deepcopy(self.db.tables)
+        for table, field, value in (('aps_unifi', 'status', 'offline'),
+                ('wlans_unifi', 'nome', 'PRIVATE_CORRUPT'),
+                ('configuracoes_radios_unifi', 'canal_valor', 99)):
+            self.db.tables = deepcopy(original)
+            self.db.tables[table][0][field] = value
+            with self.assertRaises(repository.UniFiObservationError):
+                self.repo.read_validated()
+        self.db.tables = original
+        self.assertEqual(self.db.state(), before)
+
+    def test_production_cli_load_and_readonly_verification_use_real_atomic_pipeline(self):
+        from scripts.database import migrate_unifi_observation as migration
+        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parents[2]) as directory:
+            live, frozen = Path(directory) / 'live.json', Path(directory) / 'frozen.json'
+            live.write_text(json.dumps(self.db.payload), encoding='utf-8')
+            frozen.write_bytes(live.read_bytes())
+            digest = migration.source.simulate(self.db.payload, now=NOW)['digest_carga']
+            with patch.dict('os.environ', COMPUTERNAME='RIGEL', SENTINEL_RUNTIME_MODE='production'), \
+                 patch.object(migration.source, 'SOURCE_PATH', live), \
+                 patch.object(repository, 'UniFiObservationRepository', return_value=self.repo), \
+                 patch('services.unifi_observation_storage.enabled', return_value=False), \
+                 patch('scripts.database.migrate_vm_runtime.require_stopped_web'):
+                with redirect_stdout(io.StringIO()) as output:
+                    status = migration.main(['--apply', '--source', str(frozen), '--expected-digest', digest,
+                        '--writers-stopped', '--runtime-account-confirmed'])
+                self.assertEqual(status, 0, output.getvalue())
+                self.assertTrue(json.loads(output.getvalue())['commit_executado'])
+                before = self.db.state()
+                with redirect_stdout(io.StringIO()) as output:
+                    status = migration.main(['--check-database', '--verify-source', '--source', str(frozen)])
+                self.assertEqual(status, 0, output.getvalue())
+                self.assertTrue(json.loads(output.getvalue())['projecoes_normalizadas_conferidas'])
+                self.assertEqual(self.db.state(), before)
     def test_failure_at_any_domain_verification_or_commit_rolls_back_everything(self):
         for failure in ('aps_unifi', 'wlans_unifi', 'configuracoes_radios_unifi', 'source', 'commit'):
             with self.subTest(failure=failure):

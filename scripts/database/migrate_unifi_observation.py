@@ -1,4 +1,4 @@
-"""Freeze and rehearse the full UniFi snapshot; production activation is not implemented."""
+"""Freeze, rehearse, inspect or explicitly initialize the full UniFi SQL snapshot."""
 
 import argparse
 from contextlib import contextmanager
@@ -99,6 +99,31 @@ def require_empty(repo):
     raise repository.UniFiObservationError('conflito')
 
 
+def verify_live(path, payload):
+    if read_bundle(path) != payload or source.load(source.read(source.SOURCE_PATH)) != payload:
+        raise repository.UniFiObservationError('conflito')
+    return True
+
+
+def inspect_database(repo, *, expected=None):
+    try:
+        snapshot = repo.read_validated()
+    except repository.UniFiObservationError as error:
+        if error.code != 'nao_inicializado' or expected is not None:
+            raise
+        return {'autoridade_inicializada': False, 'destino_vazio': True, 'cadastro_json_lido': False}
+    if expected is not None and snapshot.payload != expected:
+        raise repository.UniFiObservationError('conflito')
+    report = source.simulate(snapshot.payload, now=datetime.now(timezone.utc))
+    report.pop('cofre_acessado', None)
+    return {**report, 'modo': 'conferencia_sql_somente_leitura', 'postgresql_acessado': True,
+            'revisao': snapshot.revision, 'autoridade_inicializada': True,
+            'relatorio_sql_validado': True, 'projecoes_normalizadas_conferidas': True,
+            'catalogo_regional_acessado': True, 'cadastro_json_lido': expected is not None,
+            'cadastro_regional_acessado': True,
+            'conteudo_integral_confere_com_origem': True if expected is not None else None}
+
+
 def rehearse(repo, path, expected_digest):
     payload = read_bundle(path)
     report = source.simulate(payload, now=datetime.now(timezone.utc))
@@ -118,38 +143,92 @@ def rehearse(repo, path, expected_digest):
             'rollback_confirmado': True, 'commit_executado': False,
             'cadastro_e_espelhos_anteriores_preservados': True,
             'arquivo_origem_modificado': False, 'projecoes_normalizadas_conferidas': True,
-            'catalogo_regional_acessado': True}
+            'catalogo_regional_acessado': True, 'cadastro_regional_acessado': True}
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    modes = parser.add_mutually_exclusive_group(required=True)
+    modes = parser.add_mutually_exclusive_group()
     modes.add_argument('--freeze-to', type=Path)
     modes.add_argument('--rehearse-db')
+    modes.add_argument('--check-database', action='store_true')
+    modes.add_argument('--check-source', action='store_true')
+    modes.add_argument('--apply', action='store_true')
     parser.add_argument('--source', type=Path)
     parser.add_argument('--expected-digest')
+    parser.add_argument('--verify-source', action='store_true')
+    parser.add_argument('--writers-stopped', action='store_true')
+    parser.add_argument('--runtime-account-confirmed', action='store_true')
     args = parser.parse_args(argv)
     stage = 'validacao_contexto'
+    commit_possible = False
     try:
         if (os.environ.get('COMPUTERNAME', '').upper() != 'RIGEL'
                 or os.environ.get('SENTINEL_RUNTIME_MODE', 'production').strip().lower() != 'production'):
+            raise ValueError()
+        if args.verify_source and not args.check_database:
+            raise ValueError()
+        if (args.writers_stopped or args.runtime_account_confirmed) and not args.apply:
             raise ValueError()
         if args.freeze_to is not None:
             if args.source is not None or args.expected_digest is not None:
                 raise ValueError()
             stage = 'copia_restrita_snapshot_unifi'
             report = freeze(args.freeze_to)
-        else:
+        elif args.rehearse_db is not None:
             if (args.source is None or not isinstance(args.expected_digest, str)
                     or not re.fullmatch('[0-9a-f]{64}', args.expected_digest)):
                 raise ValueError()
             repo = rehearsal_repository(args.rehearse_db)
             stage = 'ensaio_sql_isolado'
             report = rehearse(repo, args.source, args.expected_digest)
+        elif args.check_database:
+            if args.source is not None and not args.verify_source:
+                raise ValueError()
+            expected = read_bundle(args.source) if args.verify_source and args.source is not None else None
+            if args.verify_source and expected is None:
+                raise ValueError()
+            stage = 'conferencia_sql'
+            report = inspect_database(repository.UniFiObservationRepository(), expected=expected)
+        else:
+            if args.source is None:
+                raise ValueError()
+            stage = 'leitura_snapshot_congelado'
+            payload = read_bundle(args.source)
+            report = source.simulate(payload, now=datetime.now(timezone.utc))
+            if args.check_source:
+                verify_live(args.source, payload)
+                report.update(snapshot_atual_confere=True)
+            if args.apply:
+                from services import unifi_observation_storage as storage
+                stage = 'validacao_confirmacoes'
+                if (args.expected_digest != report['digest_carga'] or not args.writers_stopped
+                        or not args.runtime_account_confirmed or storage.enabled()):
+                    raise repository.UniFiObservationError('conflito')
+                stage = 'verificacao_web_parada'
+                from scripts.database.migrate_vm_runtime import require_stopped_web
+                require_stopped_web()
+                def verify():
+                    if storage.enabled():
+                        raise repository.UniFiObservationError('conflito')
+                    return verify_live(args.source, payload)
+                verify()
+                stage = 'inicializacao_sql'
+                commit_possible = True
+                saved = repository.UniFiObservationRepository().initialize(payload, verify_source=verify)
+                if saved.revision != 1 or saved.payload != payload:
+                    raise repository.UniFiObservationError('conflito')
+                report.pop('cofre_acessado', None)
+                report.update(modo='carga_sql_confirmada', postgresql_acessado=True, revisao=1,
+                    commit_executado=True, rollback_confirmado=False, projecoes_normalizadas_conferidas=True,
+                    catalogo_regional_acessado=True, cadastro_regional_acessado=True,
+                    credencial_sql_existente_utilizada=True)
     except Exception as error:
         print(json.dumps({'modo': 'operacao_nao_confirmada', 'etapa': stage,
-            'codigo': error.code if isinstance(error, repository.UniFiObservationError) else 'indisponivel',
-            'backend_alterado': False, 'commit_executado': False, 'dados_sensiveis_exportados': False}))
+                          'backend_alterado': False, 'commit_executado': False,
+                          'codigo': error.code if isinstance(error, repository.UniFiObservationError) else 'indisponivel',
+                          'resultado_de_commit_incerto_possivel': commit_possible,
+                          'dados_sensiveis_exportados': False}))
         return 1
     print(json.dumps(report, ensure_ascii=True, indent=2))
     return 0

@@ -17,10 +17,10 @@ def _require(condition):
         raise UniFiObservationError('conflito')
 
 
-def prepare(cursor, payload):
-    cursor.execute(READ_SQL + ' FOR SHARE')
+def prepare(cursor, payload, *, read_only=False, published=None):
+    cursor.execute(READ_SQL if read_only else READ_SQL + ' FOR SHARE')
     regions = _decode(cursor.fetchone()).payload
-    published = datetime.now(timezone.utc)
+    published = published or datetime.now(timezone.utc)
     ap_snapshot = aps.prepare_ap_snapshot(payload, regions, published)
     wlan_snapshot = wlans.prepare_wlan_snapshot(payload, regions, published)
     # This is an in-memory canonical artifact, not a claim to hash live-file bytes.
@@ -65,4 +65,16 @@ def project(cursor, payload, *, bootstrap):
     verify_wlans(cursor, wlan_snapshot)
     report = rf_sync._report(rf_sync._state(cursor), radio_catalog,
                             rf_capture.destination_status(cursor, radio_catalog.payload))
+    _require(report['conteudo_ja_sincronizado'] and report['destino_compativel'])
+
+
+def verify(cursor, payload):
+    """Check every mirror in the caller's read-only SQL snapshot, without writes."""
+    state = rf_sync._state(cursor)
+    _require(state[1] is not None)
+    ap_snapshot, wlan_snapshot, radio_catalog = prepare(cursor, payload,
+        read_only=True, published=state[1][0])
+    verify_aps(cursor, ap_snapshot)
+    verify_wlans(cursor, wlan_snapshot)
+    report = rf_sync._report(state, radio_catalog, rf_capture.destination_status(cursor, radio_catalog.payload))
     _require(report['conteudo_ja_sincronizado'] and report['destino_compativel'])

@@ -9,8 +9,8 @@ Digest da copia: `37359b6b8aa2fe591b128ba72e3cab5671192fdb1f5887f6bd5375a87273a2
 O procedimento de ensaio abaixo registra etapas anteriores; nao precisa ser repetido.
 
 A integracao do coletor e dos consumidores esta implementada, ainda sem
-selecionar o backend em producao. O proximo passo operacional e preparar a
-ativacao controlada com backup atual, pausa dos escritores e conferencia SQL.
+selecionar o backend em producao. O proximo passo operacional e executar a
+ativacao controlada preparada, com backup atual, pausa dos escritores e conferencia SQL.
 Nao criar flags manualmente nem retirar `data/unifi.json` nesta etapa.
 
 ## Estado e fronteira
@@ -154,7 +154,7 @@ Dump, copia e banco isolado ficam preservados. A pasta restrita e
 `E:\Sentinel\PostgreSQL\backups\unifi-observation-rehearsal-<data_hora>`.
 Web e escritores continuam funcionando, sem consultar a controladora,
 alterar arquivos de origem, selecionar backend ou aplicar 049 em producao.
-Nao existe modo de carga produtiva neste migrador.
+A ativacao produtiva descrita ao final usa um modo explicito separado deste ensaio.
 
 ## Integracao seguinte
 
@@ -255,3 +255,67 @@ Falhas primarias propagam erro tipado, incluindo os cards de Regionais e as
 validacoes WLAN/RF, em vez de inventario vazio. O consolidado tambem recusa
 fallback HTML quando a leitura primaria falha. Isso nao substitui a conferencia
 produtiva do navegador e de uma coleta apos a futura ativacao.
+
+## Ativacao controlada e retomada
+
+`activate_unifi_observation.ps1` exige Rigel produtivo, PowerShell elevado na
+mesma conta Windows da tarefa web, ensaio ja aprovado e outros escritores
+pausados. Confere a copia do ensaio pelo digest revisado, valida a instancia
+Sentinel da porta 5433 e cria backup novo em pasta com ACL restrita. Nao repete
+restauracao nem altera o PostgreSQL do Aegis.
+
+Depois desabilita a tarefa web, para e confirma ausencia do listener, preserva
+o JSON original e congela a captura atual. A captura atual pode diferir do
+ensaio; suas contagens e digest sao mostrados antes da confirmacao da carga.
+Aplica apenas 049, exige autoridade vazia, fonte estavel, web parada e a conta
+confirmada, e inicializa snapshot, APs, WLANs e RF na mesma transacao.
+
+Antes de selecionar o backend, relê a autoridade e todas as projecoes em uma
+transacao REPEATABLE READ READ ONLY. Usa o horario do marcador RF efetivamente
+gravado para reconstruir a comparacao; nao inventa uma captura com a hora da
+auditoria. A consulta regional nao usa FOR SHARE nem provoca escrita. Exige
+revisao 1 e igualdade integral com a captura congelada antes de criar as flags.
+Confirma a leitura primaria com os vinculos SQL, inicia a web, espera HTTP 200
+e repete a conferencia SQL. Isso ainda nao comprova o uso no navegador ou uma
+coleta real posterior.
+
+Com esta entrega publicada, no Rigel:
+
+```powershell
+& {
+    $ErrorActionPreference = 'Stop'
+    if ($env:COMPUTERNAME -ne 'RIGEL') { throw 'Execute no Rigel.' }
+    Set-Location 'C:\Automacao'
+    git pull --ff-only origin main
+    if ($LASTEXITCODE -ne 0) { throw 'Atualizacao falhou.' }
+    & '.\scripts\database\activate_unifi_observation.ps1' `
+        -ExpectedDigest '37359b6b8aa2fe591b128ba72e3cab5671192fdb1f5887f6bd5375a87273a28c' `
+        -EnsaioDirectory 'E:\Sentinel\PostgreSQL\backups\unifi-observation-rehearsal-20261217_072645_074'
+}
+```
+
+O JSON permanece como copia legada, fora da leitura/escrita operacional apos
+a selecao SQL. Nao existe retorno automatico ao JSON. Nenhuma carga anterior
+de APs, WLANs ou RF e repetida como carga historica; os espelhos sao conferidos
+e atualizados pela transacao conjunta da nova autoridade.
+
+Se interromper, envie a etapa e o retorno sanitizado. Preserve a pasta nova
+`unifi-observation-cutover-<data_hora>`. A retomada explicita usa `-Retomar`,
+o mesmo `-ExpectedDigest` e `-BackupDirectory` com essa pasta. Confere contexto,
+hash da copia, fonte atual e SQL antes de qualquer inicializacao; autoridade
+ja presente nao e carregada de novo. Revisao posterior a 1 ou conteudo
+divergente bloqueia essa retomada inicial. Flags parciais podem ser completadas
+somente depois da conferencia; flags divergentes nao sao sobrescritas.
+
+Antes de tentativa de carga, uma falha permite solicitar reinicio do backend
+anterior. A partir da tentativa de commit, o script nao reinicia escritores
+legados nem afirma que houve rollback: mantem o estado para conferencia. Se
+SQL ja foi selecionado, preserva essa selecao mesmo se o healthcheck falhar.
+O novo dump tem o catalogo conferido; restauracao desse dump novo nao e afirmada.
+
+Conferencia posterior, sem JSON, gravacao ou coleta:
+
+```powershell
+$py = Join-Path 'C:\Automacao' '.venv31410\Scripts\python.exe'
+& $py -B -X utf8 'C:\Automacao\scripts\database\migrate_unifi_observation.py' --check-database
+```
