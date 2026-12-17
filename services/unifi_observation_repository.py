@@ -152,6 +152,9 @@ class UniFiObservationRepository:
                     cursor.execute("SET LOCAL lock_timeout='2s'")
                     cursor.execute("SET LOCAL statement_timeout='5s'")
                     (self._identity_validator or _identity)(cursor)
+                    if write:
+                        from services.unifi_observation_write_guard import lock_unifi_writes
+                        lock_unifi_writes(cursor)
                     yield cursor
         except UniFiObservationError:
             raise
@@ -176,6 +179,35 @@ class UniFiObservationRepository:
             result = _decode(row[:3])
             result = ObservationSnapshot(result.revision, result.payload, row[3])
         return result
+
+    def read_projection(self):
+        """Read the primary document and its SQL site bindings in one short snapshot."""
+        from scripts.database.import_ap_catalog import CONTROLLER_ID
+        with self._cursor() as cursor:
+            cursor.execute(PUBLISHED_SQL)
+            row = cursor.fetchone()
+            if row is None:
+                raise UniFiObservationError('nao_inicializado')
+            if len(row) != 4 or not isinstance(row[3], datetime) or row[3].utcoffset() is None:
+                raise UniFiObservationError()
+            result = _decode(row[:3])
+            result = ObservationSnapshot(result.revision, result.payload, row[3])
+            endpoint = _controller({'host': result.payload['controller']['ip'],
+                                    'porta': result.payload['controller']['porta']})
+            cursor.execute('SELECT host,porta FROM operacional.controladoras_unifi WHERE id=%s', (CONTROLLER_ID,))
+            if cursor.fetchone() != (endpoint['host'], endpoint['porta']):
+                raise UniFiObservationError('conflito')
+            expected = {site['id']: site['nome'] for site in result.payload['sites']}
+            cursor.execute('SELECT id_origem,nome,codigo_regional FROM operacional.sites_unifi '
+                           'WHERE controladora_id=%s AND id_origem=ANY(%s)', (CONTROLLER_ID, list(expected)))
+            bindings = {}
+            for identity, name, code in cursor.fetchall():
+                if identity in bindings or identity not in expected or expected[identity] != name:
+                    raise UniFiObservationError('conflito')
+                bindings[identity] = code
+            if set(bindings) != set(expected):
+                raise UniFiObservationError('conflito')
+        return result, bindings
 
     def initialize(self, payload, *, verify_source):
         payload = validate_snapshot(payload)

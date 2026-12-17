@@ -43,6 +43,9 @@ def connection(ones, lists=()):
 
 
 class ApShadowTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch('services.unifi_observation_write_guard.require_legacy_unifi_writer'))
+
     def test_native_radio_extension_does_not_change_current_sql_projection(self):
         from services.unifi_radio_collection import ap_radio_evidence
         native = payload()

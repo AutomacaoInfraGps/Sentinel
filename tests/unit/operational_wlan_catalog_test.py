@@ -52,6 +52,9 @@ def parent_rows():
 
 
 class WlanCatalogTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch('services.unifi_observation_write_guard.require_legacy_unifi_writer'))
+
     def test_safe_projection_is_immutable_and_only_configuration_is_imported(self):
         payload = source()
         before = deepcopy(payload)

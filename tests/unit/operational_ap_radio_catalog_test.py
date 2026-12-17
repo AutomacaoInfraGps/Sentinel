@@ -31,6 +31,7 @@ def connection(catalog, *, writing=False, counts=(0, 0, 0, 0), endpoint=('192.0.
 
 class ApRadioCatalogTests(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch('services.unifi_observation_write_guard.require_legacy_unifi_writer'))
         clock = patch.object(module, 'datetime', wraps=datetime)
         self.clock = clock.start()
         self.clock.now.return_value = NOW + timedelta(days=1)

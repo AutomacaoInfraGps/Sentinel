@@ -318,6 +318,10 @@ def project_records(records, *, controller, regional, audit_surface='antenas', m
         raise ValueError('Superficie de leitura desconhecida.')
     if type(maintenance_overlay) is not bool:
         raise ValueError('Origem de manutencao invalida.')
+    from services import unifi_observation_storage
+    if unifi_observation_storage.enabled():
+        return unifi_observation_storage.project_aps(records, controller=controller, regional=regional,
+                                                    maintenance_overlay=maintenance_overlay)
     records = list(records)
     if not records:
         return []
@@ -360,6 +364,9 @@ def project_records(records, *, controller, regional, audit_surface='antenas', m
 def start_reader(logger=None):
     global _worker
     if not allowed_runtime():
+        return None
+    from services import unifi_observation_storage
+    if unifi_observation_storage.enabled():
         return None
     with _startup_lock:
         if _worker is not None and _worker.is_alive():

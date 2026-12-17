@@ -100,6 +100,7 @@ from services.regional_structure_storage import RegionalStructureError
 from services.switch_metadata_repository import SwitchMetadataError
 from services.switch_observation_repository import SwitchObservationError
 from services.vpn_observation_repository import VPNObservationError
+from services.unifi_observation_repository import UniFiObservationError
 from services.admin_baseline_repository import AdminBaselineError
 from services.admin_observation_repository import AdminObservationError
 from services.firewall_observation_repository import FirewallObservationError
@@ -277,6 +278,13 @@ def vpn_observation_unavailable(error):
     status = {'conflito': 409, 'dados_invalidos': 400}.get(error.code, 503)
     return jsonify({'success': False, 'code': error.code,
                     'message': 'Estado SQL de VPNs nao confirmado. Sem fallback local; confira antes de repetir.'}), status
+
+
+@app.errorhandler(UniFiObservationError)
+def unifi_observation_unavailable(error):
+    status = {'conflito': 409, 'dados_invalidos': 400}.get(error.code, 503)
+    return jsonify({'success': False, 'code': error.code,
+                    'message': 'Snapshot UniFi SQL nao confirmado. Sem fallback local; confira antes de repetir.'}), status
 
 
 @app.errorhandler(AdminObservationError)
@@ -4617,6 +4625,9 @@ def _mapa_normalizar_site_unifi(nome):
 
 
 def _mapa_encontrar_regional_unifi(regionais, nome):
+    from services import unifi_observation_storage
+    if unifi_observation_storage.display_enabled():
+        return unifi_observation_storage.resolve_site(regionais, nome)
     alvo = _mapa_normalizar_site_unifi(nome)
     if not alvo:
         return None
@@ -4638,6 +4649,9 @@ def _mapa_encontrar_regional_unifi(regionais, nome):
 
 def _agrupar_antenas_unifi_por_regional(regionais, unifi_data):
     """Agrupa o inventario UniFi usando o mesmo vinculo regional do mapa."""
+    from services import unifi_observation_storage
+    primary_unifi = unifi_observation_storage.display_enabled()
+    bindings = unifi_observation_storage.read_projection()[1] if primary_unifi else {}
     agrupadas = {codigo: [] for codigo in regionais}
     for ap_original in (unifi_data or {}).get("aps") or []:
         ap = normalizar_modelo_ap(ap_original)
@@ -4646,8 +4660,8 @@ def _agrupar_antenas_unifi_por_regional(regionais, unifi_data):
         except (TypeError, ValueError):
             clientes = 0
         referencia = ap.get("site") or ap.get("regional") or ap.get("nome")
-        codigo = _mapa_encontrar_regional_unifi(regionais, referencia)
-        if not codigo or codigo not in agrupadas:
+        codigo = bindings.get(ap.get('site_id')) if primary_unifi else _mapa_encontrar_regional_unifi(regionais, referencia)
+        if not primary_unifi and (not codigo or codigo not in agrupadas):
             codigo = _mapa_encontrar_regional_por_nome(regionais, referencia)
         if not codigo or codigo not in agrupadas:
             continue
@@ -5354,6 +5368,9 @@ def _mapa_projetar_firewalls_leitura(payload, *, audit_surface):
 
 
 def _mapa_projetar_antenas_leitura(payload, *, audit_surface):
+    from services import unifi_observation_storage
+    if unifi_observation_storage.display_enabled():
+        return unifi_observation_storage.replace_map(payload)
     from services.ap_reader import enabled, project_records
     from services.ap_operational import prepare_observations, reconcile_records
 
@@ -5572,7 +5589,7 @@ def api_mapa_dados():
         dados["cache_status"] = "fresh"
         dados["cache_idade_segundos"] = 0
         return jsonify(_mapa_filtrar_payload_leitura(dados))
-    except (AdminObservationError, FirewallObservationError, SwitchObservationError, ServerObservationError, VPNObservationError):
+    except (AdminObservationError, FirewallObservationError, SwitchObservationError, ServerObservationError, VPNObservationError, UniFiObservationError):
         raise
     except Exception as exc:
         current_app.logger.exception("Falha ao montar dados do mapa")
@@ -5673,6 +5690,13 @@ def api_operational_state():
     primary_admins = (admin_observation_storage.read(PROJECT_ROOT / 'output/dashboard_admins_cache.json').payload
                       if admin_observation_storage.enabled() else None)
     payload = load_operational_state()
+    from services import unifi_observation_storage
+    if unifi_observation_storage.display_enabled():
+        payload.setdefault('groups', {})['aps'] = {'records': unifi_observation_storage.operational_records(),
+                                                  'fonte': 'postgresql_exclusivo'}
+        response_map = {'regionais': payload.get('regionals') or []}
+        unifi_observation_storage.replace_map(response_map)
+        payload['regionals'] = response_map['regionais']
     from services import vpn_observation_storage
     if vpn_observation_storage.enabled():
         payload.setdefault('groups', {})['vpns'] = vpn_observation_storage.read().payload
@@ -5782,12 +5806,16 @@ def _fresh_operational_records(
 ):
     from services import vpn_observation_storage
     primary_vpns = group == 'vpns' and vpn_observation_storage.enabled()
-    if primary_vpns:
+    from services import unifi_observation_storage
+    primary_unifi = group == 'aps' and unifi_observation_storage.display_enabled()
+    if primary_unifi:
+        group_data = {'records': unifi_observation_storage.operational_records()}
+    elif primary_vpns:
         group_data = vpn_observation_storage.read().payload
     else:
         state = state if state is not None else load_operational_state()
         group_data = (state.get("groups") or {}).get(group) or {}
-    if not primary_vpns and not snapshot_is_fresh(group_data.get("updated_at")):
+    if not primary_vpns and not primary_unifi and not snapshot_is_fresh(group_data.get("updated_at")):
         return []
     records = [dict(item) for item in (group_data.get("records") or [])]
     if group == 'servidores':
@@ -6516,6 +6544,8 @@ def listar_regionais():
                 regionais_map,
                 unifi_data,
             )
+        except UniFiObservationError:
+            raise
         except Exception as exc:
             current_app.logger.warning(
                 "Falha ao carregar antenas UniFi nos cards regionais: %s",
@@ -6649,7 +6679,7 @@ def listar_regionais():
         log_stage("template")
         return response
         
-    except (RegionalStructureError, SwitchObservationError, ServerObservationError, VPNObservationError):
+    except (RegionalStructureError, SwitchObservationError, ServerObservationError, VPNObservationError, UniFiObservationError):
         raise
     except Exception as e:
         flash(f'Erro ao carregar regionais: {str(e)}', 'error')
@@ -6999,6 +7029,8 @@ def detalhar_regional(codigo_regional):
                 regionais_map,
                 unifi_data,
             ).get(codigo_regional, [])
+        except UniFiObservationError:
+            raise
         except Exception as exc:
             current_app.logger.warning(
                 "Erro ao carregar antenas UniFi da regional %s: %s",
@@ -7058,7 +7090,7 @@ def detalhar_regional(codigo_regional):
         log_stage("template")
         return response
 
-    except (RegionalStructureError, SwitchObservationError, ServerObservationError, VPNObservationError):
+    except (RegionalStructureError, SwitchObservationError, ServerObservationError, VPNObservationError, UniFiObservationError):
         raise
     except Exception as e:
         flash(f'Erro ao carregar regional: {str(e)}', 'error')
@@ -11966,6 +11998,9 @@ def _filtrar_antenas_unifi_ocultas(unifi_data):
 
 def _filtrar_unifi_por_escopo_regional(unifi_data, regionais, pode_acessar):
     """Aplica o mesmo escopo regional ao inventario e aos dados derivados UniFi."""
+    from services import unifi_observation_storage
+    if unifi_observation_storage.display_enabled():
+        return unifi_observation_storage.filter_payload(unifi_data, regionais, pode_acessar)
     dados = dict(unifi_data or {})
     regionais = dict(regionais or {})
     cache_sites = {}
@@ -12078,15 +12113,21 @@ def _projetar_antenas_pagina(unifi_data, regionais_map, *, audit_surface='antena
             from services.wlan_reader import validate_catalog
             scoped = {code: info for code, info in regionais_map.items() if scopes is None or code in scopes}
             validate_catalog(original, scoped, _mapa_encontrar_regional_unifi, audit_surface=audit_surface)
+        except UniFiObservationError:
+            raise
         except Exception:
             pass
         try:
             from services.ap_radio_reader import validate_catalog as validate_radios
             scoped = {code: info for code, info in regionais_map.items() if scopes is None or code in scopes}
             validate_radios(original, scoped, _mapa_encontrar_regional_unifi, audit_surface=audit_surface)
+        except UniFiObservationError:
+            raise
         except Exception:
             pass
         return original
+    except UniFiObservationError:
+        raise
     except Exception:
         return deepcopy(unifi_data)
 

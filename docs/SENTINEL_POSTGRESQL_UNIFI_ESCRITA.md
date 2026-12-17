@@ -1,5 +1,18 @@
 # UniFi: persistencia principal do snapshot completo
 
+## Situacao atual
+
+O ensaio conjunto no Rigel foi aprovado: 216 APs, 43 sites, 191 WLANs,
+456 configuracoes e 437 estatisticas RF. As tres projecoes foram conferidas;
+rollback confirmado, sem commit, com cadastro e espelhos anteriores preservados.
+Digest da copia: `37359b6b8aa2fe591b128ba72e3cab5671192fdb1f5887f6bd5375a87273a28c`.
+O procedimento de ensaio abaixo registra etapas anteriores; nao precisa ser repetido.
+
+A integracao do coletor e dos consumidores esta implementada, ainda sem
+selecionar o backend em producao. O proximo passo operacional e preparar a
+ativacao controlada com backup atual, pausa dos escritores e conferencia SQL.
+Nao criar flags manualmente nem retirar `data/unifi.json` nesta etapa.
+
 ## Estado e fronteira
 
 APs, radios nativos e WLANs configuradas ja possuem espelhos e leitores SQL.
@@ -86,8 +99,8 @@ Digest: `e9f5df1364cff1a04f13d947d290f02fab57b514a5bd970766aecc3048af9ec5`.
 `unifi_observation_repository.py` guarda o snapshot completo em uma linha
 versionada, com listas e textos originais preservados. O esquema 049 concede
 somente SELECT/INSERT e UPDATE dos campos necessarios ao coletor, sem DELETE
-ou acesso generico para os leitores de inventario. O codigo ainda nao e
-usado pelo coletor ou pelas telas.
+ou acesso generico para os leitores de inventario. A integracao e opt-in;
+sem a configuracao completa, o fluxo produtivo continua usando sua fonte atual.
 
 A inicializacao exige destino vazio e reconferencia da copia antes de commit.
 Gravacoes seguintes usam revisao esperada, bloqueio de linha e transacao.
@@ -160,7 +173,8 @@ sem criar arquivos de publicacao. Usa o cadastro regional SQL lido e bloqueado
 na mesma transacao, sem consultar o cadastro JSON aposentado ou o cofre de
 equipamentos. Os escritores existentes ganham funcoes internas que usam o
 cursor do chamador, sem abrir conexao, redefinir isolamento ou executar commit.
-Seus pontos de entrada legados continuam com o comportamento anterior.
+Seus pontos de entrada legados continuam disponiveis enquanto a autoridade
+principal ainda nao foi inicializada; depois passam a recusar publicacoes.
 
 A projecao de APs atualiza sites antes da projecao WLAN e da evidencia RF.
 Depois, sao relidos sites, APs, WLANs, seus marcadores e as tabelas RF, conferindo
@@ -201,8 +215,43 @@ autoridade vazia antes e depois do rollback. A prova aprovada acrescenta
 com `rollback_confirmado=true`, `commit_executado=false` e os espelhos anteriores
 novamente iguais ao estado inicial.
 
-Esta etapa permanece inativa em producao. Ainda falta integrar os coletores,
-leitores e a protecao contra publicadores legados antes de qualquer ativacao.
-Antes da ativacao, cobrir antenas, Regionais, detalhe, mapa, fluxo neural e
-exportacao com todos os backends ja ativos e caches antigos. Falha SQL deve
-ser diagnosticada, sem transformar inventario em vazio ou voltar ao JSON.
+### Coletor e consumidores preparados
+
+`Unifi.Py` captura a revisao antes da primeira requisicao HTTP. A publicacao
+usa esse token uma unica vez e exige a mesma revisao SQL; conflito ou coleta
+incompleta preservam a captura anterior inteira. `data_store` publica pelo
+repositorio sem gravar JSON nem acionar os publicadores paralelos no modo SQL.
+A copia antiga `scripts/Unifi.py`, que nao produz o catalogo WLAN completo,
+e bloqueada antes de consultar a controladora quando esse modo esta ativo.
+
+A selecao exige os dois arquivos locais exatos, na conta e ambiente produtivos
+do Rigel: `instance/unifi-observation-storage.json` com backend `postgresql`
+e `instance/unifi-observation-sql-only.json` com version inteiro 1. Configuracao
+parcial ou invalida gera erro; nao autoriza fallback. Esses arquivos ainda nao
+sao criados por esta entrega.
+
+Antenas, Regionais, detalhe, estado operacional, mapa, fluxo neural,
+exportacao e consolidado usam o snapshot principal por essa fronteira.
+Snapshot, endpoint e vinculos SQL de sites sao lidos na mesma transacao curta,
+em lote. O contexto Flask reutiliza a captura, sem consulta por AP. Os leitores
+paralelos de APs, WLANs e RF nao iniciam seus workers nesse modo.
+
+O mapa substitui o inventario antigo de APs pelo inventario SQL atual antes
+da filtragem final de permissoes. MAC, site e vinculo regional identificam o AP;
+nome parecido ou IP compartilhado nao criam associacao. Manutencao independente
+so e preservada para a mesma identidade, site, regional e IP. Dados nao
+autorizados nao sao reinseridos no payload da tela de antenas.
+
+Escritores primarios e os seis pontos de escrita legados de APs/WLANs/RF
+compartilham advisory lock transacional antes dos locks de tabelas. Quando a
+autoridade 049 existe, esses publicadores antigos recusam a escrita. A protecao
+depende de processos com codigo atualizado; a ativacao ainda precisa pausar
+todos os escritores anteriores.
+
+Testes executam o coletor real com transporte simulado, `data_store`, os
+escritores legados, o template real de Regionais e os caminhos de mapa/fluxo/
+XLSX com UniFi, switches e VPNs SQL selecionados juntos e cache antigo.
+Falhas primarias propagam erro tipado, incluindo os cards de Regionais e as
+validacoes WLAN/RF, em vez de inventario vazio. O consolidado tambem recusa
+fallback HTML quando a leitura primaria falha. Isso nao substitui a conferencia
+produtiva do navegador e de uma coleta apos a futura ativacao.

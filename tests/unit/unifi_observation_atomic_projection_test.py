@@ -110,7 +110,7 @@ class Cursor:
         self.db.sql.append(sql)
         self.use_native = False
         if (sql.startswith('SET ') or sql.startswith('SELECT current_database()')
-                or 'operacional.unifi_observation_runtime' in sql):
+                or sql.startswith('SELECT pg_catalog.') or 'operacional.unifi_observation_runtime' in sql):
             self.use_native = True
             return self.native.execute(sql, params)
         if sql == REGIONAL_SQL + ' FOR SHARE':
@@ -230,6 +230,14 @@ class UniFiObservationAtomicProjectionTest(unittest.TestCase):
         with self.assertRaises(repository.UniFiObservationError):
             self.repo.save(self.db.payload, expected_revision=1)
         self.assertEqual(self.db.state(), before)
+
+    def test_primary_view_reads_bindings_and_source_in_four_queries_without_per_ap_sql(self):
+        self.initialize()
+        self.db.sql.clear()
+        snapshot, bindings = self.repo.read_projection()
+        self.assertEqual(snapshot.payload, self.db.payload)
+        self.assertEqual(bindings, {'site_1': 'REG_PRIVATE'})
+        self.assertLessEqual(sum(sql.startswith('SELECT ') for sql in self.db.sql), 4)
 
     def test_mirror_newer_than_incoming_cannot_be_silently_skipped_by_primary_load(self):
         for table in ('aps_unifi', 'wlans_unifi'):

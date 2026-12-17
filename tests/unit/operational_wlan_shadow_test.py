@@ -44,6 +44,9 @@ def connection(rows):
 
 
 class WlanShadowTest(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch('services.unifi_observation_write_guard.require_legacy_unifi_writer'))
+
     def test_projection_does_not_mutate_or_leak_secrets(self):
         native = payload()
         before = deepcopy(native)

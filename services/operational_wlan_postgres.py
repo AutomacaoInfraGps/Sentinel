@@ -155,6 +155,8 @@ def write_wlan_snapshot(connection, snapshot):
         cursor.execute("SET LOCAL lock_timeout='1s'")
         cursor.execute("SET LOCAL statement_timeout='10s'")
         _identity(cursor)
+        from services.unifi_observation_write_guard import require_legacy_unifi_writer
+        require_legacy_unifi_writer(cursor)
         return write_wlan_snapshot_in_transaction(cursor, snapshot)
 
 
