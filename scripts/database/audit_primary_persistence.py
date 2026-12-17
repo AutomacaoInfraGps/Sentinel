@@ -132,10 +132,15 @@ def audit():
                             'migracao_para_autoridade_sql_prevista': False,
                             'planilha_consultada_nesta_auditoria': False,
                             'integracao_com_outro_projeto_validada_nesta_auditoria': False},
-            'jobs_e_historico_firmware': {'fonte_preservada': 'sqlite', 'consultados': False},
             'credenciais_e_referencias_dpapi': {'migradas_para_postgresql': False,
                                               'segredos_de_equipamentos_decifrados': False},
         },
+        'pendencias_migracao_fora_dos_14_dominios': {
+            'jobs_tentativas_rascunhos_firmware': {'fonte_atual': 'sqlite', 'migracao_pendente': True},
+            'revisao_acessos_alertad_sofia_permissoes_e_demais_fluxos': {
+                'levantamento_integral_pendente': True, 'uso_ativo_no_rigel_conferido': False},
+        },
+        'somente_sla_e_credenciais_sao_excecoes_autorizadas': True,
         'postgresql_acesso_tentado': any(item['postgresql_acesso_tentado'] for item in domains.values()),
         'postgresql_acessado': any(item['postgresql_acessado'] is True for item in domains.values()),
         'snapshot_atomico_entre_dominios': False,

@@ -95,6 +95,9 @@ class PrimaryPersistenceAuditTest(unittest.TestCase):
         self.assertNotIn('contatos_sla', report['persistencias'])
         self.assertFalse(report['todos_dominios_do_escopo_confirmados'])
         self.assertEqual(report['excecoes_de_escopo']['contatos_sla']['fonte_principal'], 'excel_compartilhado')
+        self.assertEqual(set(report['excecoes_de_escopo']), {'contatos_sla', 'credenciais_e_referencias_dpapi'})
+        self.assertTrue(report['pendencias_migracao_fora_dos_14_dominios']['jobs_tentativas_rascunhos_firmware']['migracao_pendente'])
+        self.assertTrue(report['somente_sla_e_credenciais_sao_excecoes_autorizadas'])
         self.assertFalse(report['snapshot_atomico_entre_dominios'])
 
     def test_runtime_guard_precedes_imports_and_sql(self):

@@ -1,0 +1,97 @@
+# Escopo integral de persistencia do Sentinel
+
+## Decisao do responsavel em 17/12/2026
+
+As unicas excecoes autorizadas sao contatos SLA na planilha Excel compartilhada
+e credenciais protegidas pelo DPAPI. Manter agendamentos/historico de firmware
+no SQLite foi uma limitacao da etapa 050, nao uma decisao do responsavel.
+Esses dados continuam pendentes de migracao. O mesmo criterio vale para outros
+registros operacionais ainda mantidos em SQLite ou JSON.
+
+As 14 autoridades confirmadas no Rigel continuam aprovadas. A auditoria
+`audit_primary_persistence.py` confere esse conjunto, nao o aplicativo inteiro.
+Seu sucesso nao encerra as pendencias abaixo. Ela agora diferencia excecoes
+autorizadas de persistencias fora dos 14 dominios que ainda precisam migrar.
+
+## Matriz unica das pendencias identificadas no codigo
+
+| Grupo | Evidencia atual | Proxima conferencia | Contratos a preservar |
+| --- | --- | --- | --- |
+| Agendamentos e historico de firmware | scheduler.py: scheduled_updates, switch_update_attempts e firmware_drafts em SQLite | Contagens, estados ativos, vinculos, datas e presenca de blobs DPAPI no Rigel | Nao repetir flash; exclusao mutua entre workers; reivindicacao atomica; limites de tentativas; janela por regional/CORE; cancelamento; revisao manual; retencao de logs; exclusao de credencial ao finalizar |
+| Revisao de Acessos | persistence.py: queue.sqlite3; notifications.py: executions.sqlite3; manutencao e documentos | Caminhos efetivos, uso das filas, execucoes e indices de documentos | Admissao multiprocesso, prioridade mensal, cancelamento, autoria, evidencias, autorizacao de downloads e limpeza consistente |
+| AlertAD V1 | persistence.py e leitores usam SQLite | Identificar instancia ativa e estado de eventos/entregas | Bookmarks, deduplicacao, concorrencia, limites de retentativas e continuidade sem reenviar alertas |
+| AlertAD V2 | database.py e leitores usam SQLite | Identificar journal ativo e fronteira com V1; nao confundir snapshots/HML com producao | Captura, correlacao, cursor, journal, recuperacao de falhas e leituras consistentes |
+| SofIA dentro do Sentinel | chat_requests.py e service_auth.py usam SQLite; audit.py grava arquivo | Configuracao efetiva de requisicoes, nonces, cursores e auditoria | Titularidade de requisicao, cancelamento, TTL, idempotencia e protecao antirreplay HMAC |
+| Permissoes regionais | regional_access.py: mappings/discovered/audit JSON | Fonte efetiva e volume em producao | AD, aprovacoes, autoria, auditoria e escopo por regional; indisponibilidade nunca pode ampliar acesso |
+| Demais configuracoes, fluxos e relatorios | Escritores de arquivos no codigo e armazenamento do navegador | Classificar dados mestres, historicos, cache, logs, exportacoes e bootstrap | Preservar integracoes, autoria, rotas, semantica de datas e recuperacao; nao promover cache antigo a fonte |
+
+Essa matriz e um registro vivo. Os grupos foram identificados no codigo, mas
+seu uso ativo e o volume no Rigel ainda precisam de conferencia. AlertAD V1/V2
+nao sao presumidos simultaneamente ativos. Bancos PostgreSQL proprios da SofIA
+e integracoes externas precisam ser identificados, nao duplicados ou movidos
+sem conferir seus contratos. Isso nao cria uma nova excecao de persistencia.
+
+Artefatos e configuracoes tambem entram no levantamento. Diferenciar arquivos
+de distribuicao/exportacao de registros que sustentam o aplicativo; nenhum
+registro e considerado dispensado da migracao simplesmente por estar em um
+arquivo. O tratamento so fica encerrado com leitores/escritores e recuperacao
+conferidos. Credenciais nao devem ser copiadas em claro para o PostgreSQL.
+
+## Levantamento sem executar o aplicativo
+
+`audit_remaining_persistence.py` examina fontes Python/JS rastreadas pelo Git.
+Identifica candidatos por chamadas SQLite, escritores JSON/arquivos e storage
+do navegador, agrupados por modulo. Nao importa o aplicativo, inicializa banco,
+le configuracoes/credenciais ou abre dados de producao. Le apenas codigo.
+
+O levantamento local inicial examinou 343 arquivos selecionados, sem falhas de
+leitura/parse. Ocorrencia de I/O nao comprova uso ativo: inclui leitores SQLite,
+legados com backend SQL selecionado, caches e artefatos. Ausencia de ocorrencia
+tambem nao comprova completude; chamadas indiretas, integracoes e fluxos exigem
+revisao. Nao tratar a contagem de chamadas como quantidade de bancos ou pendencias.
+
+```powershell
+Set-Location 'C:\Automacao'
+$py = Join-Path (Get-Location).Path '.venv31410\Scripts\python.exe'
+& $py -B -X utf8 scripts/database/audit_remaining_persistence.py
+& $py -B -X utf8 scripts/database/audit_switch_update_jobs_source.py
+```
+
+O segundo comando abre somente o SQLite existente dos agendamentos, em modo
+ro/query_only e com authorizer. Usa o schema real esperado, agregado por estado,
+vinculos de tentativas e formatos de datas. Blobs sao contados por presenca e
+tamanho positivo dentro do SQLite: seus bytes nao sao retornados ao Python,
+decifrados ou exportados. Nao le host, URL, usuario, mensagens, arquivos de
+firmware ou logs. Nao importa o scheduler nem executa equipamentos.
+
+SQLite pode utilizar bookkeeping WAL/SHM mesmo na leitura. Nao usar immutable=1
+porque ocultaria publicacoes ainda em WAL. Um snapshot do auditor nao pausa o
+worker; running=0 nao e suficiente para autorizar corte posterior.
+
+## Ordem e criterios de ativacao
+
+1. Consolidar os resultados do Rigel e atualizar a matriz, inclusive os demais
+   candidatos. Nao deixar a lista depender apenas dos 14 dominios anteriores.
+2. Para cada fronteira, preservar identidades, dados, datas, vinculos e regras;
+   separar referencias operacionais SQL de segredos DPAPI. O firmware atual
+   usa protecao de maquina e aceita blobs antigos de usuario: nao trocar essa
+   semantica silenciosamente nem exigir redigitar credenciais existentes.
+3. Testar repositorio e estados com dados sinteticos, concorrencia e falhas;
+   conferir telas, APIs, jobs e integracoes. Testes nunca executam flash real.
+4. Ensaiar copia congelada em banco isolado com contagens e comparacao integral;
+   nao executar worker/coletores contra a copia e nao alterar o banco real.
+5. Na ativacao, conferir backup e escritores pausados numa fronteira segura.
+   Nao cortar com transferencias/flash em andamento nem reenfileirar jobs de
+   resultado incerto. Inicializar uma vez, validar, selecionar SQL e reiniciar
+   somente os processos necessarios. Nao perder o estado ao recuperar o worker.
+6. Validar publicacao nova, uso nas telas e rotina de backup; manter originais
+   e evidencia do corte. Reversao exige reconciliar escritas posteriores, nao
+   simplesmente voltar uma flag para SQLite antigo.
+
+## Criterio de encerramento
+
+So afirmar persistencia integral quando toda fronteira operacional levantada
+tiver seu destino e seus fluxos ativos conferidos no Rigel, com as duas excecoes
+autorizadas. Manter testes de regressao e verificacao de backup/restauracao.
+Nenhum conjunto finito de testes garante ausencia absoluta de defeitos; cada
+resultado deve dizer exatamente quais comportamentos foram conferidos.

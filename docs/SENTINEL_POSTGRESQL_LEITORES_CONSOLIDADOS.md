@@ -172,8 +172,10 @@ Nao exporta hashes de conteudo, identidades, mensagens de excecao ou valores
 de credenciais. Usa a conexao SQL existente; nao resolve segredos de equipamentos.
 Nao abre os cadastros JSON, SQLite, planilha, coletores ou aplicativo web.
 
-Excecoes preservadas: contatos SLA no Excel compartilhado por decisao do
-responsavel; jobs/historico de firmware no SQLite; segredos continuam no DPAPI.
+Excecoes autorizadas: contatos SLA no Excel compartilhado e segredos no DPAPI.
+Jobs/historico de firmware no SQLite sao uma pendencia de migracao, nao uma
+excecao autorizada. O levantamento das demais persistencias segue a matriz
+[de escopo integral](SENTINEL_POSTGRESQL_ESCOPO_INTEGRAL.md).
 Os espelhos antigos nao sao promovidos a fonte nem removidos por este comando.
 
 No Rigel, sem parar o Sentinel:
