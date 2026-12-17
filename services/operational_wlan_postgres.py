@@ -150,53 +150,57 @@ def inspect_wlan_snapshot(connection, snapshot):
 
 
 def write_wlan_snapshot(connection, snapshot):
-    changed = False
     with connection.cursor() as cursor:
         cursor.execute('SET TRANSACTION ISOLATION LEVEL READ COMMITTED')
         cursor.execute("SET LOCAL lock_timeout='1s'")
         cursor.execute("SET LOCAL statement_timeout='10s'")
         _identity(cursor)
-        for table in ('regionais', 'controladoras_unifi', 'sites_unifi', 'wlans_unifi', 'sincronizacoes_wlans'):
-            cursor.execute('LOCK TABLE operacional.' + table + ' IN SHARE ROW EXCLUSIVE MODE')
-        parents = _inspect_parents(cursor, snapshot.catalog)
-        if not parents['controladora_compativel'] or any(value for key, value in parents.items() if key != 'controladora_compativel'):
-            raise SnapshotError('Controladora, sites ou vinculos divergentes. Sincronizacao bloqueada.')
-        for row in snapshot.catalog.rows:
-            digest = _row_digest(snapshot, row)
-            cursor.execute(MARKER_SQL, row[:3])
-            marker = cursor.fetchone()
-            if marker and (marker[1] == digest or marker[0] > row[7]):
-                continue
-            if marker and marker[0] == row[7]:
-                raise SnapshotError('WLAN com conteudo conflitante no mesmo horario.')
-            cursor.execute('SELECT ' + ','.join(COLUMNS) + ' FROM operacional.wlans_unifi '
-                           'WHERE controladora_id=%s AND site_id=%s AND id_origem=%s', row[:3])
-            existing = cursor.fetchone()
-            if existing:
-                existing = (*existing[:6], tuple(existing[6]), *existing[7:])
-                if existing[7] > row[7]:
-                    continue
-                if existing[7] == row[7] and existing != row:
-                    raise SnapshotError('WLAN cadastrada com conteudo conflitante no mesmo horario.')
-            values = (*row[:6], list(row[6]), *row[7:])
-            updates = ','.join(name + '=EXCLUDED.' + name for name in COLUMNS[3:])
-            cursor.execute('INSERT INTO operacional.wlans_unifi AS w (' + ','.join(COLUMNS)
-                           + ',atualizado_no_banco_em) VALUES (' + ','.join(['%s'] * len(COLUMNS))
-                           + ',CURRENT_TIMESTAMP) ON CONFLICT(controladora_id,site_id,id_origem) DO UPDATE SET '
-                           + updates + ',arquivo_origem_sha256=NULL,catalogo_regionais_sha256=NULL,'
-                           'atualizado_no_banco_em=CURRENT_TIMESTAMP WHERE EXCLUDED.coletado_em>=w.coletado_em', values)
-            cursor.execute('SELECT count(*) FROM operacional.wlans_unifi WHERE '
-                           'controladora_id=%s AND site_id=%s AND id_origem=%s AND coletado_em=%s', (*row[:3], row[7]))
-            if cursor.fetchone() != (1,):
-                raise SnapshotError('WLAN nao confirmada apos gravacao. Transacao cancelada.')
-            cursor.execute('INSERT INTO operacional.sincronizacoes_wlans '
-                           '(controladora_id,site_id,id_origem,coletado_em,conteudo_sha256) VALUES (%s,%s,%s,%s,%s) '
-                           'ON CONFLICT(controladora_id,site_id,id_origem) DO UPDATE SET '
-                           'coletado_em=EXCLUDED.coletado_em,conteudo_sha256=EXCLUDED.conteudo_sha256,'
-                           'sincronizado_em=CURRENT_TIMESTAMP', (*row[:3], row[7], digest))
-            changed = True
-    return 'sincronizado' if changed else 'sem_alteracoes'
+        return write_wlan_snapshot_in_transaction(cursor, snapshot)
 
+
+def write_wlan_snapshot_in_transaction(cursor, snapshot):
+    """Use the caller's transaction; do not connect, set isolation or commit."""
+    changed = False
+    for table in ('regionais', 'controladoras_unifi', 'sites_unifi', 'wlans_unifi', 'sincronizacoes_wlans'):
+        cursor.execute('LOCK TABLE operacional.' + table + ' IN SHARE ROW EXCLUSIVE MODE')
+    parents = _inspect_parents(cursor, snapshot.catalog)
+    if not parents['controladora_compativel'] or any(value for key, value in parents.items() if key != 'controladora_compativel'):
+        raise SnapshotError('Controladora, sites ou vinculos divergentes. Sincronizacao bloqueada.')
+    for row in snapshot.catalog.rows:
+        digest = _row_digest(snapshot, row)
+        cursor.execute(MARKER_SQL, row[:3])
+        marker = cursor.fetchone()
+        if marker and (marker[1] == digest or marker[0] > row[7]):
+            continue
+        if marker and marker[0] == row[7]:
+            raise SnapshotError('WLAN com conteudo conflitante no mesmo horario.')
+        cursor.execute('SELECT ' + ','.join(COLUMNS) + ' FROM operacional.wlans_unifi '
+                       'WHERE controladora_id=%s AND site_id=%s AND id_origem=%s', row[:3])
+        existing = cursor.fetchone()
+        if existing:
+            existing = (*existing[:6], tuple(existing[6]), *existing[7:])
+            if existing[7] > row[7]:
+                continue
+            if existing[7] == row[7] and existing != row:
+                raise SnapshotError('WLAN cadastrada com conteudo conflitante no mesmo horario.')
+        values = (*row[:6], list(row[6]), *row[7:])
+        updates = ','.join(name + '=EXCLUDED.' + name for name in COLUMNS[3:])
+        cursor.execute('INSERT INTO operacional.wlans_unifi AS w (' + ','.join(COLUMNS)
+                       + ',atualizado_no_banco_em) VALUES (' + ','.join(['%s'] * len(COLUMNS))
+                       + ',CURRENT_TIMESTAMP) ON CONFLICT(controladora_id,site_id,id_origem) DO UPDATE SET '
+                       + updates + ',arquivo_origem_sha256=NULL,catalogo_regionais_sha256=NULL,'
+                       'atualizado_no_banco_em=CURRENT_TIMESTAMP WHERE EXCLUDED.coletado_em>=w.coletado_em', values)
+        cursor.execute('SELECT count(*) FROM operacional.wlans_unifi WHERE '
+                       'controladora_id=%s AND site_id=%s AND id_origem=%s AND coletado_em=%s', (*row[:3], row[7]))
+        if cursor.fetchone() != (1,):
+            raise SnapshotError('WLAN nao confirmada apos gravacao. Transacao cancelada.')
+        cursor.execute('INSERT INTO operacional.sincronizacoes_wlans '
+                       '(controladora_id,site_id,id_origem,coletado_em,conteudo_sha256) VALUES (%s,%s,%s,%s,%s) '
+                       'ON CONFLICT(controladora_id,site_id,id_origem) DO UPDATE SET '
+                       'coletado_em=EXCLUDED.coletado_em,conteudo_sha256=EXCLUDED.conteudo_sha256,'
+                       'sincronizado_em=CURRENT_TIMESTAMP', (*row[:3], row[7], digest))
+        changed = True
+    return 'sincronizado' if changed else 'sem_alteracoes'
 
 def publish_wlan_catalog(payload, source_path, logger):
     if Path(source_path).resolve() != SOURCE_PATH.resolve():

@@ -109,7 +109,8 @@ def two_sites():
 class UniFiObservationRepositoryTest(unittest.TestCase):
     def setUp(self):
         self.db = Model()
-        self.repo = repository.UniFiObservationRepository(connection_factory=self.db.connection)
+        self.repo = repository.UniFiObservationRepository(connection_factory=self.db.connection,
+            projection_writer=lambda *_args, **_kw: None)
 
     def initialize(self, payload=None, verify=lambda: True):
         return self.repo.initialize(sample() if payload is None else payload, verify_source=verify)

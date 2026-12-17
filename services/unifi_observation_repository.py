@@ -136,9 +136,10 @@ def _default_connection(*, read_only=False):
 
 
 class UniFiObservationRepository:
-    def __init__(self, *, connection_factory=None, identity_validator=None):
+    def __init__(self, *, connection_factory=None, identity_validator=None, projection_writer=None):
         self._connection_factory = connection_factory or _default_connection
         self._identity_validator = identity_validator
+        self._projection_writer = projection_writer or _project_normalized
 
     @contextmanager
     def _cursor(self, *, write=False):
@@ -188,6 +189,7 @@ class UniFiObservationRepository:
             result = _decode(cursor.fetchone())
             if result.revision != 1 or result.payload != payload:
                 raise UniFiObservationError('conflito')
+            self._projection_writer(cursor, payload, bootstrap=True)
             if verify_source() is not True:
                 raise UniFiObservationError('conflito')
         return result
@@ -213,4 +215,10 @@ class UniFiObservationRepository:
             result = _decode(cursor.fetchone())
             if result.revision != expected_revision + 1 or result.payload != payload:
                 raise UniFiObservationError('conflito')
+            self._projection_writer(cursor, payload, bootstrap=False)
         return result
+
+
+def _project_normalized(cursor, payload, *, bootstrap):
+    from services.unifi_observation_projection import project
+    project(cursor, payload, bootstrap=bootstrap)

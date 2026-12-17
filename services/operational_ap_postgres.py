@@ -171,73 +171,77 @@ def inspect_ap_snapshot(connection, snapshot):
 
 
 def write_ap_snapshot(connection, snapshot):
-    changed = False
     with connection.cursor() as cursor:
         cursor.execute('SET TRANSACTION ISOLATION LEVEL READ COMMITTED')
         cursor.execute("SET LOCAL lock_timeout='1s'")
         cursor.execute("SET LOCAL statement_timeout='10s'")
         _identity(cursor)
-        for table in ('regionais', 'controladoras_unifi', 'sites_unifi', 'aps_unifi', 'sincronizacoes_aps'):
-            cursor.execute('LOCK TABLE operacional.' + table + ' IN SHARE ROW EXCLUSIVE MODE')
-        cursor.execute('SELECT host,porta FROM operacional.controladoras_unifi WHERE id=%s', (snapshot.catalog.controller[0],))
-        if cursor.fetchone() != snapshot.catalog.controller[1:3]:
-            raise SnapshotError('Controladora SQL ausente ou endpoint divergente. Carga bloqueada.')
-        cursor.execute('SELECT codigo FROM operacional.regionais WHERE codigo=ANY(%s)', (list(snapshot.catalog.regional_codes),))
-        if {row[0] for row in cursor.fetchall()} != set(snapshot.catalog.regional_codes):
-            raise SnapshotError('Catalogo regional divergente do banco.')
-        for site in snapshot.sites:
-            cursor.execute('SELECT nome,codigo_regional,vinculo_regional,coletado_em '
-                           'FROM operacional.sites_unifi WHERE controladora_id=%s AND id_origem=%s', site[:2])
-            current = cursor.fetchone()
-            if current and current[3] is not None:
-                if current[3] == site[5] and current != site[2:]:
-                    raise SnapshotError('Site com conteudo conflitante no mesmo horario.')
-                if current[3] >= site[5]:
-                    continue
-            columns = (*SITE_COLUMNS, 'coletado_em')
-            cursor.execute('INSERT INTO operacional.sites_unifi AS s (' + ','.join(columns) + ',atualizado_no_banco_em) '
-                           'VALUES (%s,%s,%s,%s,%s,%s,CURRENT_TIMESTAMP) '
-                           'ON CONFLICT(controladora_id,id_origem) DO UPDATE SET '
-                           'nome=EXCLUDED.nome,codigo_regional=EXCLUDED.codigo_regional,'
-                           'vinculo_regional=EXCLUDED.vinculo_regional,coletado_em=EXCLUDED.coletado_em,'
-                           'atualizado_no_banco_em=CURRENT_TIMESTAMP '
-                           'WHERE s.coletado_em IS NULL OR EXCLUDED.coletado_em>s.coletado_em', site)
-            changed = True
-        for row in snapshot.catalog.aps:
-            cursor.execute(MARKER_SQL, row[:2])
-            current = cursor.fetchone()
-            digest = _row_digest(snapshot, row)
-            if current and (current[1] == digest or current[0] > row[11]):
-                continue
-            if current and current[0] == row[11]:
-                raise SnapshotError('AP com conteudo conflitante no mesmo horario.')
-            cursor.execute('SELECT coletado_em FROM operacional.aps_unifi WHERE controladora_id=%s AND mac=%s', row[:2])
-            existing = cursor.fetchone()
-            if existing and existing[0] is not None and existing[0] > row[11]:
-                continue
-            columns = ','.join(AP_COLUMNS)
-            updates = ','.join(name + '=EXCLUDED.' + name for name in AP_COLUMNS[2:])
-            cursor.execute('INSERT INTO operacional.aps_unifi AS a (' + columns + ',atualizado_no_banco_em) VALUES ('
-                           + ','.join(['%s'] * len(AP_COLUMNS)) + ',CURRENT_TIMESTAMP) '
-                           'ON CONFLICT(controladora_id,mac) DO UPDATE SET ' + updates + ',atualizado_no_banco_em=CURRENT_TIMESTAMP '
-                           'WHERE a.coletado_em IS NULL OR EXCLUDED.coletado_em>=a.coletado_em', row)
-            cursor.execute('SELECT count(*) FROM operacional.aps_unifi WHERE controladora_id=%s AND mac=%s AND coletado_em=%s',
-                           (*row[:2], row[11]))
-            if cursor.fetchone() != (1,):
-                raise SnapshotError('AP nao confirmado apos gravacao. Transacao cancelada.')
-            cursor.execute('INSERT INTO operacional.sincronizacoes_aps (controladora_id,mac,coletado_em,conteudo_sha256) '
-                           'VALUES (%s,%s,%s,%s) ON CONFLICT(controladora_id,mac) DO UPDATE SET '
-                           'coletado_em=EXCLUDED.coletado_em,conteudo_sha256=EXCLUDED.conteudo_sha256,'
-                           'sincronizado_em=CURRENT_TIMESTAMP', (*row[:2], row[11], digest))
-            changed = True
-        if changed:
-            cursor.execute('UPDATE operacional.controladoras_unifi SET '
-                           'publicacao_fonte_em=GREATEST(publicacao_fonte_em,%s),publicacao_sem_fuso_na_origem=false,'
-                           'arquivo_origem_sha256=NULL,catalogo_regionais_sha256=NULL,fuso_publicacao_legada=\'UTC\','
-                           'atualizado_no_banco_em=CURRENT_TIMESTAMP WHERE id=%s',
-                           (snapshot.captured_at, snapshot.catalog.controller[0]))
-    return 'sincronizado' if changed else 'sem_alteracoes'
+        return write_ap_snapshot_in_transaction(cursor, snapshot)
 
+
+def write_ap_snapshot_in_transaction(cursor, snapshot):
+    """Use the caller's transaction; do not connect, set isolation or commit."""
+    changed = False
+    for table in ('regionais', 'controladoras_unifi', 'sites_unifi', 'aps_unifi', 'sincronizacoes_aps'):
+        cursor.execute('LOCK TABLE operacional.' + table + ' IN SHARE ROW EXCLUSIVE MODE')
+    cursor.execute('SELECT host,porta FROM operacional.controladoras_unifi WHERE id=%s', (snapshot.catalog.controller[0],))
+    if cursor.fetchone() != snapshot.catalog.controller[1:3]:
+        raise SnapshotError('Controladora SQL ausente ou endpoint divergente. Carga bloqueada.')
+    cursor.execute('SELECT codigo FROM operacional.regionais WHERE codigo=ANY(%s)', (list(snapshot.catalog.regional_codes),))
+    if {row[0] for row in cursor.fetchall()} != set(snapshot.catalog.regional_codes):
+        raise SnapshotError('Catalogo regional divergente do banco.')
+    for site in snapshot.sites:
+        cursor.execute('SELECT nome,codigo_regional,vinculo_regional,coletado_em '
+                       'FROM operacional.sites_unifi WHERE controladora_id=%s AND id_origem=%s', site[:2])
+        current = cursor.fetchone()
+        if current and current[3] is not None:
+            if current[3] == site[5] and current != site[2:]:
+                raise SnapshotError('Site com conteudo conflitante no mesmo horario.')
+            if current[3] >= site[5]:
+                continue
+        columns = (*SITE_COLUMNS, 'coletado_em')
+        cursor.execute('INSERT INTO operacional.sites_unifi AS s (' + ','.join(columns) + ',atualizado_no_banco_em) '
+                       'VALUES (%s,%s,%s,%s,%s,%s,CURRENT_TIMESTAMP) '
+                       'ON CONFLICT(controladora_id,id_origem) DO UPDATE SET '
+                       'nome=EXCLUDED.nome,codigo_regional=EXCLUDED.codigo_regional,'
+                       'vinculo_regional=EXCLUDED.vinculo_regional,coletado_em=EXCLUDED.coletado_em,'
+                       'atualizado_no_banco_em=CURRENT_TIMESTAMP '
+                       'WHERE s.coletado_em IS NULL OR EXCLUDED.coletado_em>s.coletado_em', site)
+        changed = True
+    for row in snapshot.catalog.aps:
+        cursor.execute(MARKER_SQL, row[:2])
+        current = cursor.fetchone()
+        digest = _row_digest(snapshot, row)
+        if current and (current[1] == digest or current[0] > row[11]):
+            continue
+        if current and current[0] == row[11]:
+            raise SnapshotError('AP com conteudo conflitante no mesmo horario.')
+        cursor.execute('SELECT coletado_em FROM operacional.aps_unifi WHERE controladora_id=%s AND mac=%s', row[:2])
+        existing = cursor.fetchone()
+        if existing and existing[0] is not None and existing[0] > row[11]:
+            continue
+        columns = ','.join(AP_COLUMNS)
+        updates = ','.join(name + '=EXCLUDED.' + name for name in AP_COLUMNS[2:])
+        cursor.execute('INSERT INTO operacional.aps_unifi AS a (' + columns + ',atualizado_no_banco_em) VALUES ('
+                       + ','.join(['%s'] * len(AP_COLUMNS)) + ',CURRENT_TIMESTAMP) '
+                       'ON CONFLICT(controladora_id,mac) DO UPDATE SET ' + updates + ',atualizado_no_banco_em=CURRENT_TIMESTAMP '
+                       'WHERE a.coletado_em IS NULL OR EXCLUDED.coletado_em>=a.coletado_em', row)
+        cursor.execute('SELECT count(*) FROM operacional.aps_unifi WHERE controladora_id=%s AND mac=%s AND coletado_em=%s',
+                       (*row[:2], row[11]))
+        if cursor.fetchone() != (1,):
+            raise SnapshotError('AP nao confirmado apos gravacao. Transacao cancelada.')
+        cursor.execute('INSERT INTO operacional.sincronizacoes_aps (controladora_id,mac,coletado_em,conteudo_sha256) '
+                       'VALUES (%s,%s,%s,%s) ON CONFLICT(controladora_id,mac) DO UPDATE SET '
+                       'coletado_em=EXCLUDED.coletado_em,conteudo_sha256=EXCLUDED.conteudo_sha256,'
+                       'sincronizado_em=CURRENT_TIMESTAMP', (*row[:2], row[11], digest))
+        changed = True
+    if changed:
+        cursor.execute('UPDATE operacional.controladoras_unifi SET '
+                       'publicacao_fonte_em=GREATEST(publicacao_fonte_em,%s),publicacao_sem_fuso_na_origem=false,'
+                       'arquivo_origem_sha256=NULL,catalogo_regionais_sha256=NULL,fuso_publicacao_legada=\'UTC\','
+                       'atualizado_no_banco_em=CURRENT_TIMESTAMP WHERE id=%s',
+                       (snapshot.captured_at, snapshot.catalog.controller[0]))
+    return 'sincronizado' if changed else 'sem_alteracoes'
 
 def publish_ap_catalog(payload, source_path, logger):
     if Path(source_path).resolve() != SOURCE_PATH.resolve():

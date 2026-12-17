@@ -117,7 +117,8 @@ def rehearse(repo, path, expected_digest):
             'credencial_sql_existente_utilizada': True, 'revisao': 1,
             'rollback_confirmado': True, 'commit_executado': False,
             'cadastro_e_espelhos_anteriores_preservados': True,
-            'arquivo_origem_modificado': False, 'projecoes_normalizadas_gravadas_nesta_etapa': False}
+            'arquivo_origem_modificado': False, 'projecoes_normalizadas_conferidas': True,
+            'catalogo_regional_acessado': True}
 
 
 def main(argv=None):

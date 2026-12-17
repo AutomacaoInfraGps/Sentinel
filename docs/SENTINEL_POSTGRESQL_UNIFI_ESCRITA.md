@@ -145,8 +145,64 @@ Nao existe modo de carga produtiva neste migrador.
 
 ## Integracao seguinte
 
-Integrar as projecoes SQL existentes na transacao do snapshot completo,
-sem perder WLANs, RF ou dados usados pelas telas.
+O primeiro ensaio completo no Rigel foi aprovado e revertido, com 216 APs,
+43 sites, 191 WLANs, 456 configuracoes RF e 437 estatisticas RF. Cadastro e
+espelhos anteriores permaneceram intactos. Artefatos preservados:
+
+- Banco: `sentinel_unifi_observation_rehearsal_20261217_072645_074`.
+- Pasta: `E:\Sentinel\PostgreSQL\backups\unifi-observation-rehearsal-20261217_072645_074`.
+- Digest: `37359b6b8aa2fe591b128ba72e3cab5671192fdb1f5887f6bd5375a87273a28c`.
+
+### Transacao conjunta de APs, WLANs e radios
+
+Agora o repositorio grava o snapshot e suas tres projecoes na mesma conexao,
+sem criar arquivos de publicacao. Usa o cadastro regional SQL lido e bloqueado
+na mesma transacao, sem consultar o cadastro JSON aposentado ou o cofre de
+equipamentos. Os escritores existentes ganham funcoes internas que usam o
+cursor do chamador, sem abrir conexao, redefinir isolamento ou executar commit.
+Seus pontos de entrada legados continuam com o comportamento anterior.
+
+A projecao de APs atualiza sites antes da projecao WLAN e da evidencia RF.
+Depois, sao relidos sites, APs, WLANs, seus marcadores e as tabelas RF, conferindo
+valores e horarios. Uma linha mais nova no espelho nao pode ser apenas pulada
+e confirmar um snapshot anterior: a divergencia cancela a transacao inteira.
+Falha em qualquer dominio, no callback de origem ou no commit preserva tudo.
+Os instantes normalizados continuam em UTC; o snapshot completo conserva os
+textos originais. Os hashes dos artefatos montados em memoria nao afirmam
+representar os bytes do arquivo vivo.
+
+O primeiro marcador RF pode ser inicializado junto da autoridade usando uma
+captura nova compativel, sem repetir a carga historica de RF. A fonte inicial
+imutavel continua preservada. Contexto, publicacao ou recebimento regressivos
+e evidencia contraditoria no mesmo recebimento continuam bloqueados. Linhas
+historicas dos espelhos nao sao convertidas em offline pela ausencia.
+
+Com a nova versao publicada, reutilize a copia e o banco isolado existentes:
+
+```powershell
+& {
+    $ErrorActionPreference = 'Stop'
+    if ($env:COMPUTERNAME -ne 'RIGEL') { throw 'Execute no Rigel.' }
+    Set-Location 'C:\Automacao'
+    git pull --ff-only origin main
+    if ($LASTEXITCODE -ne 0) { throw 'Atualizacao falhou.' }
+    $py = Join-Path (Get-Location).Path '.venv31410\Scripts\python.exe'
+    & $py -B -X utf8 scripts/database/migrate_unifi_observation.py `
+        --source 'E:\Sentinel\PostgreSQL\backups\unifi-observation-rehearsal-20261217_072645_074\observacoes-unifi.json' `
+        --rehearse-db sentinel_unifi_observation_rehearsal_20261217_072645_074 `
+        --expected-digest 37359b6b8aa2fe591b128ba72e3cab5671192fdb1f5887f6bd5375a87273a28c
+    if ($LASTEXITCODE -ne 0) { throw 'Ensaio conjunto UniFi nao confirmado. Envie o retorno.' }
+}
+```
+
+Nao repete backup ou restauracao e usa a credencial SQL ja existente. Exige
+autoridade vazia antes e depois do rollback. A prova aprovada acrescenta
+`projecoes_normalizadas_conferidas=true` e `catalogo_regional_acessado=true`,
+com `rollback_confirmado=true`, `commit_executado=false` e os espelhos anteriores
+novamente iguais ao estado inicial.
+
+Esta etapa permanece inativa em producao. Ainda falta integrar os coletores,
+leitores e a protecao contra publicadores legados antes de qualquer ativacao.
 Antes da ativacao, cobrir antenas, Regionais, detalhe, mapa, fluxo neural e
 exportacao com todos os backends ja ativos e caches antigos. Falha SQL deve
 ser diagnosticada, sem transformar inventario em vazio ou voltar ao JSON.

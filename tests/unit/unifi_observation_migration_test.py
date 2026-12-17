@@ -68,7 +68,7 @@ class UniFiObservationMigrationTest(unittest.TestCase):
             with self.assertRaises(repository.UniFiObservationError):
                 repo._identity_validator(cursor)
 
-    def test_actual_repository_initialize_is_reverted_and_result_never_claims_normalized_writes(self):
+    def test_repository_initialize_is_reverted_with_projection_boundary_isolated(self):
         db = Model()
         db.identity = (DATABASE, 'sentinel_collector', 5433)
         connections = []
@@ -85,6 +85,7 @@ class UniFiObservationMigrationTest(unittest.TestCase):
             def close(self):
                 self.closed = True
         repo = migration.rehearsal_repository(DATABASE, connection_factory=Connection)
+        repo._projection_writer = Mock()
         payload = sample()
         digest = migration.source.simulate(payload, now=NOW)['digest_carga']
         with patch.object(migration, 'read_bundle', return_value=payload), patch.object(
@@ -92,7 +93,7 @@ class UniFiObservationMigrationTest(unittest.TestCase):
             result = migration.rehearse(repo, Path('not-opened'), digest)
         self.assertTrue(result['rollback_confirmado'])
         self.assertFalse(result['commit_executado'])
-        self.assertFalse(result['projecoes_normalizadas_gravadas_nesta_etapa'])
+        self.assertTrue(result['projecoes_normalizadas_conferidas'])
         self.assertIsNone(db.row)
         self.assertTrue(all(connection.rolled_back and connection.closed for connection in connections))
         self.assertNotIn('PRIVATE', json.dumps(result))

@@ -109,62 +109,68 @@ def inspect_catalog(connection, catalog):
 
 def write_catalog(connection, catalog, *, progress=None):
     progress = progress or DatabaseProgress()
+    progress.phase = 'validacao_destino'
     with connection.cursor() as cursor:
-        progress.phase = 'validacao_destino'
         cursor.execute('SET TRANSACTION ISOLATION LEVEL READ COMMITTED')
         cursor.execute("SET LOCAL lock_timeout='5s'")
         cursor.execute("SET LOCAL statement_timeout='30s'")
         _identity(cursor)
-        cursor.execute('SELECT pg_try_advisory_xact_lock(%s,%s)', LOCK)
-        if cursor.fetchone() != (True,):
-            raise ImportErrorSafe('Outra carga ou sincronizacao RF em andamento.')
-        for table in ('controladoras_unifi', 'sites_unifi', 'aps_unifi'):
-            cursor.execute('LOCK TABLE operacional.' + table + ' IN SHARE MODE')
-        for table in (*RF_TABLES, 'sincronizacoes_radios_unifi'):
-            cursor.execute('LOCK TABLE operacional.' + table + ' IN ROW EXCLUSIVE MODE')
-        state = _state(cursor)
-        destination = destination_status(cursor, catalog.payload)
-        report = _report(state, catalog, destination)
-        if not report['destino_compativel'] or not report['fonte_inicial_compativel']:
-            raise ImportErrorSafe('Destino RF divergente. Fonte inicial e vinculos existentes preservados.')
-        if report['inicializacao_exige_captura_inicial']:
-            raise ImportErrorSafe('Primeira sincronizacao exige a captura congelada da carga inicial conferida.')
-        blocked = ('base_inicial_divergente', 'captura_mais_antiga', 'conflito_mesmo_horario',
-                   'fuso_declarado_incompativel', 'publicacao_mais_antiga', 'conflito_mesma_publicacao',
-                   'aps_com_recebimento_mais_antigo', 'aps_com_conflito_no_mesmo_recebimento')
-        if any(report[key] for key in blocked):
-            raise ImportErrorSafe('Captura/publicacao/recebimento antigo, conflitante ou base divergente. Banco preservado.')
-        if _marker(catalog)[0] > datetime.now(timezone.utc):
-            raise ImportErrorSafe('Captura RF com horario futuro.')
-        if report['conteudo_ja_sincronizado']:
-            return 'ja_sincronizado'
-        progress.phase = 'sincronizacao_rf'
-        if not report['conteudo_atual_confere']:
-            for table in RF_TABLES:
-                cursor.execute('UPDATE operacional.' + table + ' SET presente_na_captura=false, '
-                               'atualizado_em=CURRENT_TIMESTAMP WHERE fonte_id=%s AND presente_na_captura', (SOURCE,))
-            for table in RF_TABLES:
-                columns = TABLE_COLUMNS[table]
-                key_size = 3 if table == RF_TABLES[0] else 4
-                placeholders = ','.join('%s::jsonb' if column == 'canal_valor' else '%s' for column in columns)
-                assignments = ','.join(column + '=EXCLUDED.' + column for column in columns[key_size:])
-                sql = ('INSERT INTO operacional.' + table + ' (' + ','.join(columns) + ',presente_na_captura,atualizado_em) '
-                       'VALUES (' + placeholders + ',true,CURRENT_TIMESTAMP) ON CONFLICT (' + ','.join(columns[:key_size]) +
-                       ') DO UPDATE SET ' + assignments + ',presente_na_captura=true,atualizado_em=CURRENT_TIMESTAMP')
-                for row in catalog.rows[table]:
-                    params = tuple(json.dumps(value) if column == 'canal_valor' and value is not None else value
-                                   for column, value in zip(columns, row))
-                    cursor.execute(sql, params)
-        cursor.execute('INSERT INTO operacional.sincronizacoes_radios_unifi (fonte_id,' + ','.join(MARKER_COLUMNS) + ') '
-                       'VALUES (' + ','.join(['%s'] * (len(MARKER_COLUMNS) + 1)) + ') '
-                       'ON CONFLICT (fonte_id) DO UPDATE SET ' +
-                       ','.join(column + '=EXCLUDED.' + column for column in MARKER_COLUMNS) + ',sincronizado_em=CURRENT_TIMESTAMP',
-                       (SOURCE, *_marker(catalog)))
-        progress.phase = 'conferencia_final'
-        if not _report(_state(cursor), catalog, destination)['conteudo_ja_sincronizado']:
-            raise ImportErrorSafe('Conferencia final RF divergente. Transacao cancelada.')
-        return 'sincronizado'
+        return write_catalog_in_transaction(cursor, catalog, progress=progress)
 
+
+def write_catalog_in_transaction(cursor, catalog, *, progress=None, primary_bootstrap=False):
+    """Use the already validated caller transaction; never connect or commit."""
+    progress = progress or DatabaseProgress()
+    progress.phase = 'validacao_destino'
+    cursor.execute('SELECT pg_try_advisory_xact_lock(%s,%s)', LOCK)
+    if cursor.fetchone() != (True,):
+        raise ImportErrorSafe('Outra carga ou sincronizacao RF em andamento.')
+    for table in ('controladoras_unifi', 'sites_unifi', 'aps_unifi'):
+        cursor.execute('LOCK TABLE operacional.' + table + ' IN SHARE MODE')
+    for table in (*RF_TABLES, 'sincronizacoes_radios_unifi'):
+        cursor.execute('LOCK TABLE operacional.' + table + ' IN ROW EXCLUSIVE MODE')
+    state = _state(cursor)
+    destination = destination_status(cursor, catalog.payload)
+    report = _report(state, catalog, destination)
+    if not report['destino_compativel'] or not report['fonte_inicial_compativel']:
+        raise ImportErrorSafe('Destino RF divergente. Fonte inicial e vinculos existentes preservados.')
+    if report['inicializacao_exige_captura_inicial'] and not primary_bootstrap:
+        raise ImportErrorSafe('Primeira sincronizacao exige a captura congelada da carga inicial conferida.')
+    blocked = ('base_inicial_divergente', 'captura_mais_antiga', 'conflito_mesmo_horario',
+               'fuso_declarado_incompativel', 'publicacao_mais_antiga', 'conflito_mesma_publicacao',
+               'aps_com_recebimento_mais_antigo', 'aps_com_conflito_no_mesmo_recebimento')
+    if any(report[key] for key in blocked if not (primary_bootstrap and key == 'base_inicial_divergente')):
+        raise ImportErrorSafe('Captura/publicacao/recebimento antigo, conflitante ou base divergente. Banco preservado.')
+    if _marker(catalog)[0] > datetime.now(timezone.utc):
+        raise ImportErrorSafe('Captura RF com horario futuro.')
+    if report['conteudo_ja_sincronizado']:
+        return 'ja_sincronizado'
+    progress.phase = 'sincronizacao_rf'
+    if not report['conteudo_atual_confere']:
+        for table in RF_TABLES:
+            cursor.execute('UPDATE operacional.' + table + ' SET presente_na_captura=false, '
+                           'atualizado_em=CURRENT_TIMESTAMP WHERE fonte_id=%s AND presente_na_captura', (SOURCE,))
+        for table in RF_TABLES:
+            columns = TABLE_COLUMNS[table]
+            key_size = 3 if table == RF_TABLES[0] else 4
+            placeholders = ','.join('%s::jsonb' if column == 'canal_valor' else '%s' for column in columns)
+            assignments = ','.join(column + '=EXCLUDED.' + column for column in columns[key_size:])
+            sql = ('INSERT INTO operacional.' + table + ' (' + ','.join(columns) + ',presente_na_captura,atualizado_em) '
+                   'VALUES (' + placeholders + ',true,CURRENT_TIMESTAMP) ON CONFLICT (' + ','.join(columns[:key_size]) +
+                   ') DO UPDATE SET ' + assignments + ',presente_na_captura=true,atualizado_em=CURRENT_TIMESTAMP')
+            for row in catalog.rows[table]:
+                params = tuple(json.dumps(value) if column == 'canal_valor' and value is not None else value
+                               for column, value in zip(columns, row))
+                cursor.execute(sql, params)
+    cursor.execute('INSERT INTO operacional.sincronizacoes_radios_unifi (fonte_id,' + ','.join(MARKER_COLUMNS) + ') '
+                   'VALUES (' + ','.join(['%s'] * (len(MARKER_COLUMNS) + 1)) + ') '
+                   'ON CONFLICT (fonte_id) DO UPDATE SET ' +
+                   ','.join(column + '=EXCLUDED.' + column for column in MARKER_COLUMNS) + ',sincronizado_em=CURRENT_TIMESTAMP',
+                   (SOURCE, *_marker(catalog)))
+    progress.phase = 'conferencia_final'
+    if not _report(_state(cursor), catalog, destination)['conteudo_ja_sincronizado']:
+        raise ImportErrorSafe('Conferencia final RF divergente. Transacao cancelada.')
+    return 'sincronizado'
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
