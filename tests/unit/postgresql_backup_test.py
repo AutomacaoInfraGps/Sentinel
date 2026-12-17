@@ -1,0 +1,273 @@
+from contextlib import ExitStack, nullcontext, redirect_stdout
+from io import StringIO
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import sys
+from types import SimpleNamespace
+import unittest
+from unittest.mock import MagicMock, Mock, patch
+
+from scripts.database import postgresql_backup as module
+
+
+class SQL(str):
+    """Minimal driver stand-in; tests exercise orchestration without a PostgreSQL installation."""
+    def format(self, *args):
+        return SQL(str.format(self, *args))
+
+
+class PostgreSQLBackupTest(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        root_patch = patch.object(module, 'BACKUP_ROOT', self.root)
+        root_patch.start()
+        self.addCleanup(root_patch.stop)
+        self.tables = [{'schema': 'operacional', 'table': 'fixture', 'rows': 2, 'sha256': 'a' * 64}]
+        driver = SimpleNamespace(connect=Mock(), sql=SimpleNamespace(
+            SQL=SQL, Identifier=lambda text: '"' + text.replace('"', '""') + '"'))
+        driver_patch = patch.dict(sys.modules, {'psycopg': driver})
+        driver_patch.start()
+        self.addCleanup(driver_patch.stop)
+
+    def pair(self):
+        dump = self.root / 'sentinel-20261217T180000000000Z.dump'
+        dump.write_bytes(b'PRIVATE_DUMP')
+        path = dump.with_suffix('.json')
+        path.write_text(json.dumps({'version': 1, 'database': 'sentinel', 'tables': self.tables,
+                                    'dump_sha256': module.file_hash(dump)}), encoding='utf-8')
+        return path
+
+    def connection(self):
+        connection, cursor = MagicMock(), MagicMock()
+        connection.__enter__.return_value = connection
+        connection.cursor.return_value.__enter__.return_value = cursor
+        return connection, cursor
+
+    def test_runtime_and_ambient_libpq_options_are_guarded(self):
+        with patch.dict(os.environ, {'COMPUTERNAME': 'DEV'}, clear=True):
+            with self.assertRaises(module.BackupError):
+                module.runtime_guard()
+        with patch.dict(os.environ, {'COMPUTERNAME': 'RIGEL', 'PGHOSTADDR': 'PRIVATE'}, clear=True), \
+                patch.object(module.os, 'name', 'nt'):
+            with self.assertRaisesRegex(module.BackupError, 'ambiente_libpq'):
+                module.runtime_guard()
+
+    def test_child_process_never_gets_password_on_command_line_or_inherited_routing(self):
+        with patch.dict(os.environ, {'PGHOSTADDR': 'PRIVATE', 'PGSERVICE': 'PRIVATE',
+                                     'PGOPTIONS': 'PRIVATE'}), \
+                patch.object(module.subprocess, 'run', return_value=SimpleNamespace(returncode=0)) as run:
+            module.invoke_pg('pg_dump.exe', module.connection_args('sentinel_collector', 'sentinel'),
+                             password='SECRET_PRIVATE')
+            args, kwargs = run.call_args
+            self.assertNotIn('SECRET_PRIVATE', repr(args))
+            # Capture values while subprocess.run is active: invoke_pg clears its local env afterward.
+            self.assertEqual(kwargs['stdin'], subprocess.DEVNULL)
+            self.assertEqual(kwargs['stderr'], subprocess.DEVNULL)
+        env = module.child_environment('SECRET_PRIVATE', read_only=True)
+        self.assertNotIn('PGHOSTADDR', env)
+        self.assertNotIn('PGSERVICE', env)
+        self.assertIn('default_transaction_read_only=on', env['PGOPTIONS'])
+        self.assertEqual(env['PGPASSWORD'], 'SECRET_PRIVATE')
+
+    def test_nonzero_exit_is_sanitized(self):
+        with patch.object(module.subprocess, 'run', return_value=SimpleNamespace(returncode=1)):
+            with self.assertRaisesRegex(module.BackupError, '^ferramenta_postgresql_falhou$'):
+                module.invoke_pg('pg_dump.exe', [])
+
+    def test_preflight_counts_permission_gaps_without_names_or_grants(self):
+        cursor = Mock()
+        cursor.fetchall.return_value = [('r', 50, 0, 0), ('S', 4, 2, 0)]
+        cursor.fetchone.return_value = (0,)
+        report = module.privileges(cursor)
+        self.assertEqual(report['objetos_sem_select'], 2)
+        self.assertFalse(report['backup_com_credencial_existente_permitido'])
+        self.assertTrue(all(call.args[0].startswith('SELECT') for call in cursor.execute.call_args_list))
+        cursor.fetchall.return_value = [('r', 50, 0, 0), ('S', 4, 0, 0)]
+        self.assertTrue(module.privileges(cursor)['backup_com_credencial_existente_permitido'])
+        for rows in ([('r', 50, 0, 1)], [('r', 50, 0, 0), ('f', 1, 0, 0)]):
+            cursor.fetchall.return_value = rows
+            self.assertFalse(module.privileges(cursor)['backup_com_credencial_existente_permitido'])
+
+    def test_fingerprints_ignore_row_order_but_detect_changes_and_duplicates(self):
+        def run(rows):
+            cursor = MagicMock()
+            cursor.fetchall.return_value = [('operacional', 'fixture')]
+            cursor.__iter__.side_effect = lambda: iter((row,) for row in rows)
+            return module.table_fingerprints(cursor)
+        self.assertEqual(run(['{"a":1}', '{"a":2}']), run(['{"a":2}', '{"a":1}']))
+        self.assertNotEqual(run(['{"a":1}', '{"a":2}']), run(['{"a":1}', '{"a":1}']))
+        self.assertNotIn('PRIVATE', json.dumps(run(['{"secret":"PRIVATE"}'])))
+
+    def test_atomic_status_can_replace_previous_status_without_fixed_partial_name(self):
+        path = self.root / 'status.json'
+        module.atomic_json(path, {'value': 1})
+        module.atomic_json(path, {'value': 2})
+        self.assertEqual(json.loads(path.read_text()), {'value': 2})
+        self.assertEqual(list(self.root.iterdir()), [path])
+
+    def test_manifest_rejects_arbitrary_path_wrong_database_and_corrupted_dump(self):
+        path = self.pair()
+        self.assertEqual(module.load_manifest(path)[1]['tables'], self.tables)
+        with self.assertRaises(module.BackupError):
+            module.load_manifest(self.root / 'ultimo-backup.json')
+        dump = path.with_suffix('.dump')
+        dump.write_bytes(b'CORRUPTED')
+        with self.assertRaisesRegex(module.BackupError, 'integridade_backup'):
+            module.load_manifest(path)
+
+    def test_backup_keeps_exported_snapshot_open_and_publishes_only_after_dump_check(self):
+        connection, cursor = self.connection()
+        cursor.fetchone.side_effect = [(1000,), ('SNAPSHOT',)]
+        events = []
+        def tool(name, args, **kwargs):
+            events.append(name)
+            connection.__exit__.assert_not_called() if name == 'pg_dump.exe' else None
+            if name == 'pg_dump.exe':
+                self.assertIn('--snapshot=SNAPSHOT', args)
+                self.assertIn('--dbname=sentinel', args)
+                file = next(arg.split('=', 1)[1] for arg in args if arg.startswith('--file='))
+                Path(file).write_bytes(b'VALID_PRIVATE_DUMP')
+            else:
+                self.assertFalse(list(self.root.glob('*.json')))
+        with patch.object(module, 'assert_backup_directory'), \
+                patch.object(module.shutil, 'disk_usage', return_value=SimpleNamespace(free=50 * 1024**3)), \
+                patch('core.secret_store._InterprocessFileLock', return_value=nullcontext()), \
+                patch('core.secret_store.JsonSecretStore') as vault, \
+                patch('services.operational_postgres.connect_collector', return_value=connection) as connect, \
+                patch.object(module, 'begin_read'), patch.object(module, 'identity'), \
+                patch.object(module, 'privileges', return_value={'backup_com_credencial_existente_permitido': True}), \
+                patch.object(module, 'table_fingerprints', return_value=self.tables), \
+                patch.object(module, 'invoke_pg', side_effect=tool):
+            vault.return_value.get.return_value = 'SECRET_PRIVATE'
+            result = module.backup()
+        connect.assert_called_once_with(read_only=True)
+        self.assertTrue(result['backup_confirmado'])
+        self.assertEqual(events, ['pg_dump.exe', 'pg_restore.exe'])
+        self.assertNotIn('PRIVATE', json.dumps(result))
+        path = (self.root / result['arquivo']).with_suffix('.json')
+        self.assertEqual(module.load_manifest(path)[1]['tables'], self.tables)
+
+    def test_restore_creates_only_new_database_and_compares_to_saved_snapshot(self):
+        path = self.pair()
+        admin, admin_cursor = self.connection()
+        restored, restored_cursor = self.connection()
+        admin_cursor.fetchone.return_value = None
+        with patch.object(module, 'assert_backup_directory'), \
+                patch('getpass.getpass', return_value='SECRET_PRIVATE'), \
+                patch('psycopg.connect', side_effect=[admin, restored]) as connect, \
+                patch.object(module, 'identity'), patch.object(module, 'begin_read'), \
+                patch.object(module, 'table_fingerprints', return_value=self.tables), \
+                patch.object(module, 'invoke_pg') as tool:
+            report = module.test_restore(path)
+        target = report['banco_isolado']
+        self.assertRegex(target, module.RESTORE_NAME)
+        self.assertNotEqual(target, 'sentinel')
+        self.assertEqual(connect.call_args_list[0].kwargs['dbname'], 'postgres')
+        self.assertEqual(connect.call_args_list[1].kwargs['dbname'], target)
+        self.assertIn('default_transaction_read_only=on', connect.call_args_list[1].kwargs['options'])
+        args = tool.call_args.args[1]
+        self.assertIn('--dbname=' + target, args)
+        self.assertIn('--single-transaction', args)
+        self.assertNotIn('--clean', args)
+        self.assertNotIn('--create', args)
+        ddl = [str(call.args[0]) for call in admin_cursor.execute.call_args_list]
+        self.assertTrue(any('REVOKE ALL ON DATABASE' in sql for sql in ddl))
+        self.assertTrue(report['dados_conferem_com_snapshot_backup'])
+        self.assertNotIn('PRIVATE', json.dumps(report))
+
+    def test_corrupted_backup_blocks_restore_before_password_or_sql(self):
+        path = self.pair()
+        path.with_suffix('.dump').write_bytes(b'BAD')
+        with patch.object(module, 'assert_backup_directory'), \
+                patch('psycopg.connect') as connect, patch('getpass.getpass') as password:
+            with self.assertRaises(module.BackupError):
+                module.test_restore(path)
+        connect.assert_not_called()
+        password.assert_not_called()
+
+    def test_mismatch_does_not_publish_restore_receipt_and_retains_target_diagnostic(self):
+        path = self.pair()
+        admin, admin_cursor = self.connection()
+        restored, _ = self.connection()
+        admin_cursor.fetchone.return_value = None
+        with patch.object(module, 'assert_backup_directory'), patch('getpass.getpass', return_value='PRIVATE'), \
+                patch('psycopg.connect', side_effect=[admin, restored]), \
+                patch.object(module, 'identity'), patch.object(module, 'begin_read'), \
+                patch.object(module, 'table_fingerprints', return_value=[]), patch.object(module, 'invoke_pg'):
+            with self.assertRaises(module.BackupError) as caught:
+                module.test_restore(path)
+        self.assertRegex(caught.exception.isolated_database, module.RESTORE_NAME)
+        self.assertFalse(list(self.root.glob('*.restauracao.json')))
+
+    def test_cli_outputs_no_raw_exception_or_password(self):
+        output = StringIO()
+        with patch.object(module, 'runtime_guard'), \
+                patch.object(module, 'backup', side_effect=RuntimeError('SECRET_PRIVATE')), redirect_stdout(output):
+            self.assertEqual(module.main(['--backup']), 1)
+        self.assertNotIn('PRIVATE', output.getvalue())
+        self.assertEqual(json.loads(output.getvalue())['codigo'], 'indisponivel')
+
+    def test_backup_failure_never_publishes_completion_or_uses_another_role(self):
+        for failure in ('permissions', 'disk', 'dump'):
+            with self.subTest(failure=failure), ExitStack() as stack:
+                connection, cursor = self.connection()
+                cursor.fetchone.side_effect = [(1000,), ('SNAPSHOT',)]
+                stack.enter_context(patch.object(module, 'assert_backup_directory'))
+                stack.enter_context(patch.object(module.shutil, 'disk_usage', return_value=SimpleNamespace(
+                    free=1 if failure == 'disk' else 50 * 1024**3)))
+                stack.enter_context(patch('core.secret_store._InterprocessFileLock', return_value=nullcontext()))
+                stack.enter_context(patch('core.secret_store.JsonSecretStore'))
+                connect = stack.enter_context(patch('services.operational_postgres.connect_collector', return_value=connection))
+                stack.enter_context(patch.object(module, 'identity'))
+                stack.enter_context(patch.object(module, 'begin_read'))
+                stack.enter_context(patch.object(module, 'privileges', return_value={
+                    'backup_com_credencial_existente_permitido': failure != 'permissions'}))
+                stack.enter_context(patch.object(module, 'table_fingerprints', return_value=self.tables))
+                tool = stack.enter_context(patch.object(module, 'invoke_pg', side_effect=module.BackupError('dump_falhou')))
+                with self.assertRaises(module.BackupError):
+                    module.backup()
+                self.assertFalse(list(self.root.glob('*.json')))
+                if failure == 'disk':
+                    connect.assert_not_called()
+                else:
+                    connect.assert_called_once_with(read_only=True)
+                if failure != 'dump':
+                    tool.assert_not_called()
+
+    def test_read_transaction_is_explicit_and_identity_rejects_aegis_port(self):
+        cursor = Mock()
+        module.begin_read(cursor)
+        self.assertIn('READ ONLY', cursor.execute.call_args_list[0].args[0])
+        cursor.fetchone.return_value = ('sentinel', 'sentinel_collector', 5432, 'sentinel_owner')
+        with self.assertRaisesRegex(module.BackupError, 'instancia_divergente'):
+            module.identity(cursor, database='sentinel', user='sentinel_collector')
+
+    def test_existing_restore_database_is_not_reused_or_overwritten(self):
+        path = self.pair()
+        admin, cursor = self.connection()
+        cursor.fetchone.return_value = (1,)
+        with patch.object(module, 'assert_backup_directory'), patch('getpass.getpass', return_value='PRIVATE'), \
+                patch('psycopg.connect', return_value=admin), patch.object(module, 'identity'), \
+                patch.object(module, 'invoke_pg') as tool:
+            with self.assertRaisesRegex(module.BackupError, 'destino_ja_existe'):
+                module.test_restore(path)
+        tool.assert_not_called()
+        self.assertTrue(all(call.args[0].startswith('SELECT') for call in cursor.execute.call_args_list))
+
+    def test_preflight_cli_returns_failure_when_existing_role_cannot_back_up(self):
+        report = {'backup_com_credencial_existente_permitido': False, 'sequencias_sem_select': 4}
+        output = StringIO()
+        with patch.object(module, 'runtime_guard'), patch.object(module, 'preflight', return_value=report), \
+                patch.object(module, 'backup') as backup, redirect_stdout(output):
+            self.assertEqual(module.main(['--preflight']), 1)
+        backup.assert_not_called()
+        self.assertEqual(json.loads(output.getvalue())['sequencias_sem_select'], 4)
+
+
+if __name__ == '__main__':
+    unittest.main()
