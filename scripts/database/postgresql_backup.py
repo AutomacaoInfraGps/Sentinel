@@ -251,6 +251,30 @@ def load_manifest(path):
     return dump, payload
 
 
+def check_restore_receipt(path):
+    """Validate the completed local restore receipt, without another restore or SQL connection."""
+    assert_backup_directory()
+    _, manifest = load_manifest(path)
+    receipt_path = path.with_suffix('.restauracao.json')
+    info = receipt_path.stat()
+    if not stat.S_ISREG(info.st_mode) or getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+        raise BackupError('recibo_redirecionado')
+    receipt = json.loads(receipt_path.read_text(encoding='utf-8'))
+    target = receipt.get('banco_isolado')
+    if (receipt.get('restauracao_isolada_confirmada') is not True
+            or receipt.get('dados_conferem_com_snapshot_backup') is not True
+            or type(receipt.get('tabelas_conferidas')) is not int
+            or receipt['tabelas_conferidas'] != len(manifest['tables'])
+            or not isinstance(target, str) or not RESTORE_NAME.fullmatch(target)
+            or ('dump_sha256' in receipt and receipt['dump_sha256'] != manifest['dump_sha256'])):
+        raise BackupError('recibo_restauracao_nao_confirmado')
+    # Older receipts are bound by their unique filename in the protected folder.
+    return {'recibo_restauracao_validado': True, 'restauracao_isolada_confirmada': True,
+            'banco_isolado': target, 'tabelas_conferidas': receipt['tabelas_conferidas'],
+            'dump_integridade_confirmada': True, 'nova_restauracao_executada': False,
+            'postgresql_acessado': False}
+
+
 def admin_password(*, gui=False):
     if not gui:
         return getpass.getpass('Senha SQL de sentinel_admin (somente teste isolado): ')
@@ -320,7 +344,7 @@ def test_restore(path, *, gui=False):
                   'producao_alterada': False, 'banco_isolado_mantido': True,
                   'roles_globais_restauradas': False, 'dpapi_recuperado_em_outra_conta': False}
         phase = 'recibo'
-        atomic_json(path.with_suffix('.restauracao.json'), result)
+        atomic_json(path.with_suffix('.restauracao.json'), {**result, 'dump_sha256': manifest['dump_sha256']})
         return result
     except Exception as error:
         error.restore_stage = phase
@@ -339,15 +363,20 @@ def main(argv=None):
     action.add_argument('--preflight', action='store_true')
     action.add_argument('--backup', action='store_true')
     action.add_argument('--test-restore', type=Path)
+    action.add_argument('--check-restore-receipt', type=Path)
     parser.add_argument('--password-gui', action='store_true', help='Janela com suporte a colar a senha SQL.')
     args = parser.parse_args(argv)
     if args.password_gui and not args.test_restore:
         parser.error('--password-gui exige --test-restore.')
-    stage = 'preflight' if args.preflight else 'backup' if args.backup else 'restauracao_isolada'
+    stage = ('conferencia_recibo' if args.check_restore_receipt else
+             'preflight' if args.preflight else 'backup' if args.backup else 'restauracao_isolada')
     try:
         runtime_guard()
-        result = preflight() if args.preflight else backup() if args.backup else test_restore(
-            args.test_restore, gui=args.password_gui)
+        if args.check_restore_receipt:
+            result = check_restore_receipt(args.check_restore_receipt)
+        else:
+            result = preflight() if args.preflight else backup() if args.backup else test_restore(
+                args.test_restore, gui=args.password_gui)
         print(json.dumps(result, ensure_ascii=True))
         return 0 if not args.preflight or result['backup_com_credencial_existente_permitido'] else 1
     except Exception as error:

@@ -137,3 +137,28 @@ Os erros agora identificam subetapa, tipo permitido e SQLSTATE, sem mensagem
 bruta de excecao. Se CREATE DATABASE foi tentado mas a resposta nao chegou,
 o nome reservado e informado sem afirmar criacao confirmada. Nao repetir a
 criacao automaticamente nem reutilizar um banco cujo estado e desconhecido.
+
+## Restauracao confirmada; retomada somente do agendamento
+
+O operador confirmou restauracao das 75 tabelas e igualdade com o snapshot do
+backup em `sentinel_restorecheck_20261217_185606010571`, com producao preservada.
+O cadastro da tarefa Windows falhou com 0x8007052e (usuario/senha rejeitados).
+Isso nao invalida o backup ou o teste de restauracao ja concluido.
+
+`-SomenteAgendar` exige `-Instalar -RetomarBackup`. Valida ACL, integridade do
+dump e recibo `.restauracao.json` existente; nao pede senha SQL, nao cria outro
+banco nem repete a restauracao. Recibos novos incluem o hash do dump; recibos
+anteriores sao aceitos pelo nome unico na pasta protegida, com flags, nome de
+banco e quantidade de tabelas conferidos. Nao e uma nova verificacao SQL dos
+dados do banco isolado, que pode ter mudado depois do ensaio.
+
+```powershell
+& '.\scripts\database\install_postgresql_backup.ps1' -Instalar -SomenteAgendar `
+    -RetomarBackup 'E:\Sentinel\PostgreSQL\backups\automatico\sentinel-20261217T184825621176Z.json'
+```
+
+Nesta retomada, a janela solicita apenas a senha WINDOWS da conta exibida (a
+mesma SID da tarefa web), nao a senha SQL nem PIN. O registro usa o nome Windows
+canonico dessa conta. Register-ScheduledTask agora usa ErrorAction Stop e
+verifica retorno nao nulo. Uma falha impede consultar LastRunTime ou acionar
+uma tarefa inexistente. Backup/recibo sao preservados para nova tentativa.

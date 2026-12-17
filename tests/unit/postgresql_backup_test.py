@@ -3,6 +3,7 @@ from io import StringIO
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import sys
@@ -323,6 +324,96 @@ class PostgreSQLBackupTest(unittest.TestCase):
         self.assertEqual(caught.exception.restore_stage, 'entrada_senha')
         root.destroy.assert_called_once_with()
         connect.assert_not_called()
+
+    def receipt(self, path, **changes):
+        receipt = {'restauracao_isolada_confirmada': True,
+                   'dados_conferem_com_snapshot_backup': True,
+                   'tabelas_conferidas': len(self.tables),
+                   'banco_isolado': 'sentinel_restorecheck_20261217_185606010571', **changes}
+        path.with_suffix('.restauracao.json').write_text(json.dumps(receipt), encoding='utf-8')
+
+    def test_registration_resume_validates_old_receipt_without_sql_password_or_new_restore(self):
+        path = self.pair()
+        self.receipt(path)
+        with patch.object(module, 'assert_backup_directory'), patch('psycopg.connect') as connect, \
+                patch.object(module, 'admin_password') as password, patch.object(module, 'invoke_pg') as tool:
+            report = module.check_restore_receipt(path)
+        self.assertTrue(report['recibo_restauracao_validado'])
+        self.assertFalse(report['nova_restauracao_executada'])
+        connect.assert_not_called()
+        password.assert_not_called()
+        tool.assert_not_called()
+
+    def test_registration_resume_rejects_missing_mismatched_or_invalid_receipt(self):
+        path = self.pair()
+        with patch.object(module, 'assert_backup_directory'):
+            with self.assertRaises(FileNotFoundError):
+                module.check_restore_receipt(path)
+            for changes in ({'tabelas_conferidas': True}, {'tabelas_conferidas': 9},
+                            {'dump_sha256': '0' * 64}, {'banco_isolado': 'sentinel'},
+                            {'dados_conferem_com_snapshot_backup': False}):
+                self.receipt(path, **changes)
+                with self.assertRaises(module.BackupError):
+                    module.check_restore_receipt(path)
+
+    def test_registration_resume_cli_never_calls_backup_or_restore(self):
+        path = self.pair()
+        self.receipt(path)
+        with patch.object(module, 'runtime_guard'), patch.object(module, 'assert_backup_directory'), \
+                patch.object(module, 'backup') as backup, patch.object(module, 'test_restore') as restore, \
+                redirect_stdout(StringIO()) as output:
+            self.assertEqual(module.main(['--check-restore-receipt', str(path)]), 0)
+        backup.assert_not_called()
+        restore.assert_not_called()
+        self.assertTrue(json.loads(output.getvalue())['recibo_restauracao_validado'])
+
+    @unittest.skipUnless(shutil.which('powershell.exe'), 'Windows PowerShell unavailable')
+    def test_task_registration_stops_immediately_on_failure_with_no_raw_password_output(self):
+        script = str(Path(module.__file__).with_name('install_postgresql_backup.ps1')).replace("'", "''")
+        for mode in ('success', 'failure', 'empty'):
+            with self.subTest(mode=mode):
+                # Extract only the registration function; never execute installer top-level actions.
+                probe = r'''
+$ErrorActionPreference='Stop'
+$tokens=$null; $errors=$null
+$ast=[System.Management.Automation.Language.Parser]::ParseFile('__SCRIPT__',[ref]$tokens,[ref]$errors)
+if ($errors.Count) { exit 1 }
+$f=$ast.Find({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Register-BackupTask'},$true)
+. ([scriptblock]::Create($f.Extent.Text))
+$global:calls=0
+$global:explicitStop=$false
+$global:canonicalUser=$false
+function Register-ScheduledTask {
+    [CmdletBinding()]
+    param($TaskName,$Action,$Trigger,$Settings,$User,$Password,$RunLevel,$Description)
+    $global:calls++
+    $global:explicitStop=([string]$PSBoundParameters['ErrorAction'] -eq 'Stop')
+    $global:canonicalUser=($User -eq 'DOMAIN\synthetic')
+    if ('__MODE__' -eq 'failure') { throw 'SECRET_PRIVATE' }
+    if ('__MODE__' -eq 'success') { [pscustomobject]@{TaskName=$TaskName} }
+}
+$secure=ConvertTo-SecureString 'SYNTHETIC_PASSWORD' -AsPlainText -Force
+$credential=[PSCredential]::new('DOMAIN\synthetic',$secure)
+$continued=$false
+$caught=$false
+$message=''
+try {
+    Register-BackupTask -TaskName 'SYNTHETIC' -Action @{} -Trigger @{} -Settings @{} -Credential $credential -UserName 'DOMAIN\synthetic'
+    $continued=$true
+} catch { $caught=$true; $message=$_.Exception.Message }
+[ordered]@{continued=$continued;caught=$caught;calls=$global:calls;explicitStop=$global:explicitStop;canonicalUser=$global:canonicalUser;message=$message} | ConvertTo-Json -Compress
+'''.replace('__SCRIPT__', script).replace('__MODE__', mode)
+                result = subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', probe],
+                                        capture_output=True, text=True, timeout=30)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertNotIn('SECRET_PRIVATE', result.stdout)
+                self.assertNotIn('SYNTHETIC_PASSWORD', result.stdout)
+                report = json.loads(result.stdout)
+                self.assertEqual(report['calls'], 1)
+                self.assertTrue(report['explicitStop'])
+                self.assertTrue(report['canonicalUser'])
+                self.assertEqual(report['continued'], mode == 'success')
+                self.assertEqual(report['caught'], mode != 'success')
 
 
 if __name__ == '__main__':

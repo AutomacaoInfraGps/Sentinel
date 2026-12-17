@@ -1,5 +1,6 @@
 [CmdletBinding()]
-param([switch]$Instalar, [switch]$SomentePlano, [string]$RetomarBackup, [switch]$SenhaPopup)
+param([switch]$Instalar, [switch]$SomentePlano, [string]$RetomarBackup, [switch]$SenhaPopup,
+      [switch]$SomenteAgendar)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -9,7 +10,29 @@ if ($SomentePlano) {
     Write-Output 'Depois registra backup diario as 02:30 na mesma conta Windows da tarefa web.'
     Write-Output 'Sem parar producao, reiniciar servidor, remover arquivos ou criar roles SQL.'
     Write-Output '-RetomarBackup reutiliza manifesto/dump existentes; -SenhaPopup permite colar a senha SQL.'
+    Write-Output '-SomenteAgendar valida recibo de restauracao existente e retoma apenas a tarefa Windows.'
     return
+}
+if ($SomenteAgendar -and (-not $Instalar -or -not $RetomarBackup)) {
+    throw '-SomenteAgendar exige -Instalar e -RetomarBackup.'
+}
+
+function Register-BackupTask {
+    param([string]$TaskName, $Action, $Trigger, $Settings,
+          [PSCredential]$Credential, [string]$UserName)
+    $password = $null
+    try {
+        $password = $Credential.GetNetworkCredential().Password
+        $registered = Register-ScheduledTask -TaskName $TaskName -Action $Action -Trigger $Trigger `
+            -Settings $Settings -User $UserName -Password $password -RunLevel Highest `
+            -Description 'Backup logico PostgreSQL Sentinel; DPAPI da conta web; sem exclusao automatica.' `
+            -ErrorAction Stop
+        if ($null -eq $registered) { throw 'Tarefa nao retornada pelo agendador.' }
+    } catch {
+        $code = $_.Exception.HResult.ToString('X8')
+        throw ('Cadastro da tarefa nao confirmado. Codigo Windows: ' + $code +
+            '. Use a senha WINDOWS da conta exibida, nao senha SQL nem PIN. Backup e restauracao preservados.')
+    } finally { $password = $null }
 }
 if ($env:COMPUTERNAME -ne 'RIGEL' -or
     ($env:SENTINEL_RUNTIME_MODE -and $env:SENTINEL_RUNTIME_MODE -ne 'production')) {
@@ -83,8 +106,12 @@ try {
         }
         $manifest = Join-Path $folder ([IO.Path]::ChangeExtension($backup.arquivo, '.json'))
     }
-    $restoreArguments = @('--test-restore', $manifest)
-    if ($SenhaPopup) { $restoreArguments += '--password-gui' }
+    if ($SomenteAgendar) {
+        $restoreArguments = @('--check-restore-receipt', $manifest)
+    } else {
+        $restoreArguments = @('--test-restore', $manifest)
+        if ($SenhaPopup) { $restoreArguments += '--password-gui' }
+    }
     $raw = & $python -B -X utf8 $script @restoreArguments
     $raw | Write-Output
     if ($LASTEXITCODE -ne 0) { throw 'Restauracao nao confirmada. Tarefa nao instalada; preserve o backup e o banco isolado.' }
@@ -92,7 +119,7 @@ try {
     if ($restore.restauracao_isolada_confirmada -ne $true) { throw 'Conferencia da restauracao nao confirmada.' }
 
     # Password logon is intentional: S4U does not provide the same DPAPI context.
-    $credential = Get-Credential -UserName $identity.Name -Message 'Senha Windows da conta atual para executar o backup diario com DPAPI.'
+    $credential = Get-Credential -UserName $identity.Name -Message 'SENHA WINDOWS desta conta (nao senha SQL nem PIN), para o backup diario com DPAPI.' -ErrorAction Stop
     if ($null -eq $credential) { throw 'Cadastro da tarefa cancelado. Backup e ensaio foram preservados.' }
     $credentialSid = ([Security.Principal.NTAccount]::new($credential.UserName)).Translate(
         [Security.Principal.SecurityIdentifier]).Value
@@ -103,23 +130,20 @@ try {
     $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -MultipleInstances IgnoreNew `
         -ExecutionTimeLimit (New-TimeSpan -Minutes 30) -RestartCount 3 `
         -RestartInterval (New-TimeSpan -Minutes 5)
-    $password = $null
     try {
-        $password = $credential.GetNetworkCredential().Password
-        Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger `
-            -Settings $settings -User $credential.UserName -Password $password -RunLevel Highest `
-            -Description 'Backup logico PostgreSQL Sentinel; DPAPI da conta web; sem exclusao automatica.' | Out-Null
-    } finally { $password = $null; $credential = $null }
-    $installed = Get-ScheduledTask -TaskName $taskName
-    $info = $installed | Get-ScheduledTaskInfo
+        Register-BackupTask -TaskName $taskName -Action $action -Trigger $trigger `
+            -Settings $settings -Credential $credential -UserName $identity.Name
+    } finally { $credential = $null }
+    $installed = Get-ScheduledTask -TaskName $taskName -ErrorAction Stop
+    $info = $installed | Get-ScheduledTaskInfo -ErrorAction Stop
     $before = $info.LastRunTime
-    Start-ScheduledTask -TaskName $taskName
+    Start-ScheduledTask -TaskName $taskName -ErrorAction Stop
     $deadline = (Get-Date).AddSeconds(60)
     $completed = $false
     do {
         Start-Sleep -Seconds 1
-        $installed = Get-ScheduledTask -TaskName $taskName
-        $info = $installed | Get-ScheduledTaskInfo
+        $installed = Get-ScheduledTask -TaskName $taskName -ErrorAction Stop
+        $info = $installed | Get-ScheduledTaskInfo -ErrorAction Stop
         if ($info.LastRunTime -gt $before -and $installed.State -ne 'Running') {
             if ($info.LastTaskResult -ne 0) {
                 throw 'Tarefa instalada, mas a execucao agendada falhou. Nao reinstale; envie o ultimo codigo da tarefa.'
