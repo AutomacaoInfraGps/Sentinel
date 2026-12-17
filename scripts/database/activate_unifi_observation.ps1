@@ -305,11 +305,35 @@ COMMIT;
         }
     } else { $loadAttempted = $true }
     $stage = 'conferencia_sql'
-    $checked = Invoke-Migration @('--check-database', '--verify-source', '--source', $frozen)
-    if ($checked.revisao -ne 1 -or $checked.digest_carga -cne $loadDigest -or
-        -not $checked.conteudo_integral_confere_com_origem -or
-        -not $checked.relatorio_sql_validado -or -not $checked.projecoes_normalizadas_conferidas) { throw 'Conteudo SQL divergente.' }
-    $null = Invoke-Migration @('--check-source', '--source', $frozen)
+    $alreadySelected = $false
+    if ($Retomar -and (Test-Path -LiteralPath $required) -and (Test-Path -LiteralPath $config)) {
+        Assert-File $required
+        Assert-File $config
+        if ([IO.File]::ReadAllText($required) -cne '{"version":1}' -or
+            [IO.File]::ReadAllText($config) -cne '{"backend":"postgresql"}') {
+            throw 'Flags existentes divergentes. Nao sobrescrever.'
+        }
+        $alreadySelected = $true
+    }
+    if ($alreadySelected -and $destination.autoridade_inicializada -and $destination.revisao -gt 1) {
+        if (-not $destination.relatorio_sql_validado -or -not $destination.projecoes_normalizadas_conferidas) {
+            throw 'Estado SQL atual nao confirmado.'
+        }
+        # The selected primary has already accepted newer collections. Never
+        # replace it with the old frozen bootstrap document or repeat its load.
+        $checked = Invoke-Migration @('--check-database')
+        if (-not $checked.autoridade_inicializada -or $checked.revisao -lt $destination.revisao -or
+            -not $checked.relatorio_sql_validado -or -not $checked.projecoes_normalizadas_conferidas) {
+            throw 'Conferencia da autoridade atual nao confirmada.'
+        }
+        Write-Output 'SQL ja selecionado com publicacao posterior; estado atual conferido sem repetir carga.'
+    } else {
+        $checked = Invoke-Migration @('--check-database', '--verify-source', '--source', $frozen)
+        if ($checked.revisao -ne 1 -or $checked.digest_carga -cne $loadDigest -or
+            -not $checked.conteudo_integral_confere_com_origem -or
+            -not $checked.relatorio_sql_validado -or -not $checked.projecoes_normalizadas_conferidas) { throw 'Conteudo SQL divergente.' }
+        $null = Invoke-Migration @('--check-source', '--source', $frozen)
+    }
 
     $stage = 'selecao_backend'
     Ensure-Flag $required '{"version":1}'

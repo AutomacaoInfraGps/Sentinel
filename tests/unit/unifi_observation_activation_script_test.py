@@ -46,7 +46,7 @@ class UniFiObservationActivationPowerShellTest(unittest.TestCase):
     def workflow(self, *, empty=False, fail_load=False, retired=False, partial=False,
                  bad_flag=False, fail_health=False, fail_stop=False, changed_source=False,
                  fresh=False, bad_context=False, revision=1, bad_projection=False, schema_absent=False,
-                 bad_digest=False, bad_final=False):
+                 bad_digest=False, bad_final=False, selected=False):
         source = SCRIPT.read_text(encoding='utf-8')
         # Execute the actual workflow, replacing all production boundaries with local fakes.
         body = source[source.index("$stage = 'preparacao'"):]
@@ -69,9 +69,9 @@ class UniFiObservationActivationPowerShellTest(unittest.TestCase):
                 original.write_bytes(b'concurrent change')
             required = root / 'required.json'
             config = root / 'config.json'
-            if partial or retired:
+            if partial or retired or selected:
                 required.write_text('{"version":1}')
-            if retired:
+            if retired or selected:
                 config.write_text('{"backend":"postgresql"}')
             if bad_flag:
                 required.write_text('{"version":2}')
@@ -154,7 +154,7 @@ function Invoke-Migration {
     if ($Arguments -contains '--verify-source') {
         return [pscustomobject]@{revisao=$revision;digest_carga=$loadDigest;conteudo_integral_confere_com_origem=$true;relatorio_sql_validado=(-not $badProjection);projecoes_normalizadas_conferidas=(-not $badProjection)}
     }
-    return [pscustomobject]@{autoridade_inicializada=$script:initialized;destino_vazio=(-not $script:initialized);relatorio_sql_validado=($script:initialized -and -not $badFinal);projecoes_normalizadas_conferidas=(-not $badFinal)}
+    return [pscustomobject]@{autoridade_inicializada=$script:initialized;destino_vazio=(-not $script:initialized);revisao=$revision;relatorio_sql_validado=($script:initialized -and -not $badFinal -and -not $badProjection);projecoes_normalizadas_conferidas=(-not $badFinal -and -not $badProjection)}
 }
 '''
             # pg_restore --list is a native boundary; intercept its exact executable path.
@@ -252,6 +252,25 @@ function Invoke-Migration {
             self.assertNotEqual(result.returncode, 0)
             self.assertIsNone(state['config'])
             self.assertNotIn('task:enable', calls)
+
+    def test_already_selected_primary_with_new_collection_resumes_without_initial_snapshot_comparison(self):
+        result, calls, state = self.workflow(selected=True, revision=2)
+        self.assertEqual(result.returncode, 0, result.stderr.decode(errors='replace'))
+        self.assertFalse(any('--apply' in call or '--verify-source' in call for call in calls))
+        self.assertIn('web:start', calls)
+        self.assertEqual(state['config'], '{"backend":"postgresql"}')
+        for options in ({'bad_projection': True}, {'bad_final': True}, {'bad_flag': True}):
+            result, calls, state = self.workflow(selected=True, revision=2, **options)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertNotIn('web:start', calls)
+            self.assertFalse(any('--apply' in call for call in calls))
+
+    def test_partial_selection_cannot_authorize_a_newer_revision_as_completed_cutover(self):
+        result, calls, state = self.workflow(partial=True, revision=2)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn('web:start', calls)
+        self.assertFalse(any('--apply' in call for call in calls))
+        self.assertIsNone(state['config'])
 
     def test_health_or_final_validation_failure_preserves_selected_sql(self):
         for options in ({'fail_health': True}, {'bad_final': True}):

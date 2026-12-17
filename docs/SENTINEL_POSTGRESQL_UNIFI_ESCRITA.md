@@ -303,8 +303,8 @@ Se interromper, envie a etapa e o retorno sanitizado. Preserve a pasta nova
 `unifi-observation-cutover-<data_hora>`. A retomada explicita usa `-Retomar`,
 o mesmo `-ExpectedDigest` e `-BackupDirectory` com essa pasta. Confere contexto,
 hash da copia, fonte atual e SQL antes de qualquer inicializacao; autoridade
-ja presente nao e carregada de novo. Revisao posterior a 1 ou conteudo
-divergente bloqueia essa retomada inicial. Flags parciais podem ser completadas
+ja presente nao e carregada de novo. Na retomada inicial, revisao posterior
+a 1 ou conteudo divergente bloqueia a selecao ainda incompleta. Flags parciais podem ser completadas
 somente depois da conferencia; flags divergentes nao sao sobrescritas.
 
 Antes de tentativa de carga, uma falha permite solicitar reinicio do backend
@@ -338,3 +338,12 @@ Publicar a correcao e retomar com `-Retomar`, a pasta acima e o digest do ensaio
 `37359b6b8aa2fe591b128ba72e3cab5671192fdb1f5887f6bd5375a87273a28c`.
 Esse parametro identifica o ensaio aprovado; o digest da carga atual e
 reconferido pelo contexto preservado. Nao executar novamente uma ativacao nova.
+
+Uma publicacao posterior avancou a autoridade para revisao 2, com o snapshot
+e as tres projecoes SQL conferidos. Quando a retomada encontra ambas as flags
+exatas ja selecionadas, autoridade inicializada e revisao maior que 1, confere
+o estado SQL atual novamente em vez de compara-lo com a captura inicial antiga.
+Exige projecoes validas e revisao nao regressiva. Continua conferindo contexto,
+backup e copia congelada do corte; nao executa carga nem substitui o estado novo.
+Flags ausentes, parciais ou divergentes nao autorizam essa excecao. A leitura
+primaria ainda e confirmada antes do reinicio da web.
