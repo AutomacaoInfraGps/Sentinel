@@ -287,6 +287,26 @@ class UniFiObservationAtomicProjectionTest(unittest.TestCase):
         self.assertEqual(bindings, {'site_1': 'REG_PRIVATE'})
         self.assertLessEqual(sum(sql.startswith('SELECT ') for sql in self.db.sql), 4)
 
+    def test_primary_read_accepts_writer_trimmed_name_without_modifying_native_snapshot_or_binding(self):
+        self.db.payload['sites'][0]['nome'] = '  PRIVATE_SITE  '
+        self.db.payload['aps'][0]['site'] = '  PRIVATE_SITE  '
+        self.initialize()
+        before = self.db.state()
+        self.assertEqual(self.db.tables['sites_unifi'][0]['nome'], 'PRIVATE_SITE')
+        self.db.sql.clear()
+        snapshot, bindings = self.repo.read_projection()
+        self.assertEqual(snapshot.payload['sites'][0]['nome'], '  PRIVATE_SITE  ')
+        self.assertEqual(bindings, {'site_1': 'REG_PRIVATE'})
+        self.assertEqual(self.db.state(), before)
+        self.assertFalse(any(sql.startswith(('INSERT ', 'UPDATE ')) for sql in self.db.sql))
+        self.db.tables['sites_unifi'][0]['nome'] = 'OTHER_SITE'
+        with self.assertRaises(repository.UniFiObservationError):
+            self.repo.read_projection()
+        self.db.tables['sites_unifi'][0]['nome'] = 'PRIVATE_SITE'
+        self.db.tables['sites_unifi'][0]['id_origem'] = 'OTHER_ID'
+        with self.assertRaises(repository.UniFiObservationError):
+            self.repo.read_projection()
+
     def test_mirror_newer_than_incoming_cannot_be_silently_skipped_by_primary_load(self):
         for table in ('aps_unifi', 'wlans_unifi'):
             with self.subTest(table=table):

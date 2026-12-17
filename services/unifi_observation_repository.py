@@ -190,7 +190,7 @@ class UniFiObservationRepository:
 
     def read_projection(self):
         """Read the primary document and its SQL site bindings in one short snapshot."""
-        from scripts.database.import_ap_catalog import CONTROLLER_ID
+        from scripts.database.import_ap_catalog import CONTROLLER_ID, _text
         with self._cursor() as cursor:
             cursor.execute(PUBLISHED_SQL)
             row = cursor.fetchone()
@@ -205,7 +205,9 @@ class UniFiObservationRepository:
             cursor.execute('SELECT host,porta FROM operacional.controladoras_unifi WHERE id=%s', (CONTROLLER_ID,))
             if cursor.fetchone() != (endpoint['host'], endpoint['porta']):
                 raise UniFiObservationError('conflito')
-            expected = {site['id']: site['nome'] for site in result.payload['sites']}
+            # Compare the SQL projection using the writer's text rule. The native
+            # snapshot keeps its original spelling; site IDs remain the identity.
+            expected = {site['id']: _text(site['nome'], required=True) for site in result.payload['sites']}
             cursor.execute('SELECT id_origem,nome,codigo_regional FROM operacional.sites_unifi '
                            'WHERE controladora_id=%s AND id_origem=ANY(%s)', (CONTROLLER_ID, list(expected)))
             bindings = {}

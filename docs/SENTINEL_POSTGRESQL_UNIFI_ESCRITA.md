@@ -319,3 +319,22 @@ Conferencia posterior, sem JSON, gravacao ou coleta:
 $py = Join-Path 'C:\Automacao' '.venv31410\Scripts\python.exe'
 & $py -B -X utf8 'C:\Automacao\scripts\database\migrate_unifi_observation.py' --check-database
 ```
+
+### Retomada do corte de 17/12/2026
+
+A carga produtiva foi confirmada na revisao 1 com digest
+`266b2f01c47ce2cb5bfd9f4de586a7bf6def2231030f49ec6b46c57f9a34559a`.
+APs, WLANs e RF conferiram integralmente com a captura congelada. O corte
+parou em `selecao_backend`, com as flags ja selecionadas e web ainda parada.
+Pasta: `E:\Sentinel\PostgreSQL\backups\unifi-observation-cutover-20261217_082244_995`.
+
+O diagnostico somente leitura confirmou endpoint, 43 IDs de sites e um nome
+com espacos externos no snapshot nativo. A projecao SQL ja usa `_text` do
+escritor para retirar esses espacos. A leitura passa a aplicar exatamente essa
+regra ao nome esperado, sem alterar snapshot, revisao, SQL ou vinculos por ID.
+Nomes realmente diferentes e IDs ausentes continuam bloqueando a leitura.
+
+Publicar a correcao e retomar com `-Retomar`, a pasta acima e o digest do ensaio
+`37359b6b8aa2fe591b128ba72e3cab5671192fdb1f5887f6bd5375a87273a28c`.
+Esse parametro identifica o ensaio aprovado; o digest da carga atual e
+reconferido pelo contexto preservado. Nao executar novamente uma ativacao nova.
