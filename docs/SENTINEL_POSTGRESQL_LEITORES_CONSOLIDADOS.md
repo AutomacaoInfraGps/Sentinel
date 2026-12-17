@@ -142,3 +142,51 @@ SQLite ou jobs. `audit_switch_reader.py --check-database` confere explicitamente
 a autoridade sem exigir cache nativo. Status antigo/de espelho ou contagens
 desconhecidas nao confirmam prontidao primaria. Essa prontidao nao comprova nova
 coleta, vinculos manuais revisados, CRUD pelo navegador ou migracao integral.
+
+## Conferencia consolidada das autoridades SQL em 17/12/2026
+
+`audit_primary_persistence.py --check-database` complementa a auditoria de
+telemetria acima. Consulta as 14 autoridades migradas diretamente, sem depender
+de arquivos de status de workers antigos e sem repetir cargas:
+
+- Cadastro regional, servidores e links (039), incluindo os metadados descritivos
+  ja armazenados no agregado. A cobertura dos campos continua disponivel em
+  `sync_regional_metadata_catalog.py --current`; a descricao vazia preservada
+  nao exige nova migracao nem equivalencia com o espelho 025/026.
+- Metadados manuais de switches (040), baseline aprovada de admins (041).
+- Certificados (042), replicacao AD (043), observacoes de admins (044).
+- Observacoes de firewalls (045), switches (046), conectividade de servidores (047).
+- VPNs (048), UniFi com APs/WLANs/radios (049), inventario de firmware (050).
+- Cadastro de VMs (036-038) e marcas de notificacoes por usuario (035).
+
+Cada dominio exige seu backend primario selecionado e consulta usando os
+validadores de leitura existentes. VPNs, UniFi, cadastro regional e conectividade
+usam tambem as conferencias de projecao oferecidas por seus auditores. Switches
+conferem as identidades presentes e os vinculos publicados, sem afirmar
+equivalencia integral dos demais campos de sua projecao. Cada consulta tem seu
+snapshot; nao ha snapshot atomico entre os 14 dominios. Falha em um dominio nao
+impede conferir os seguintes. O codigo de saida e 1 se qualquer dominio falhar.
+
+A saida contem somente contagens, revisoes, verificacoes e diagnosticos fixos.
+Nao exporta hashes de conteudo, identidades, mensagens de excecao ou valores
+de credenciais. Usa a conexao SQL existente; nao resolve segredos de equipamentos.
+Nao abre os cadastros JSON, SQLite, planilha, coletores ou aplicativo web.
+
+Excecoes preservadas: contatos SLA no Excel compartilhado por decisao do
+responsavel; jobs/historico de firmware no SQLite; segredos continuam no DPAPI.
+Os espelhos antigos nao sao promovidos a fonte nem removidos por este comando.
+
+No Rigel, sem parar o Sentinel:
+
+```powershell
+Set-Location 'C:\Automacao'
+$py = Join-Path (Get-Location).Path '.venv31410\Scripts\python.exe'
+& $py -B -X utf8 scripts/database/audit_primary_persistence.py --check-database
+```
+
+`todos_dominios_do_escopo_confirmados` confirma apenas as persistencias listadas
+naquele momento. Nao prova saude dos equipamentos, nova coleta, uso nas telas,
+CRUD, restauracao de backup ou retorno apos reinicio. A auditoria nao altera
+flags, dados, servicos, tarefas ou arquivos. A conferencia operacional de backup,
+restauracao e inicializacao continua separada; nenhum arquivo antigo deve ser
+removido com base somente neste resultado.
