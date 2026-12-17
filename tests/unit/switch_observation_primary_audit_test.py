@@ -144,8 +144,11 @@ class SwitchPrimaryAuditTest(unittest.TestCase):
     def test_reload_job_really_collects_after_sql_only_startup_and_failures_never_complete(self):
         from flask import current_app
         ns = {'app': self.app, 'GerenciadorSwitches': Mock(return_value=self.manager),
+              '_novo_manager_atualizacao_switches': Mock(return_value=self.manager),
               '_update_background_job': Mock(), '_publicar_switches_atualizados': Mock(),
               '_complete_background_job': Mock(), '_fail_background_job': Mock(), 'current_app': current_app}
+        self.route('_atualizar_switches_zabbix', ns)
+        self.route('_build_switches_resumo', ns)
         execute = self.route('_execute_switches_job', ns)
         self.manager._carregar_switches_api = Mock(wraps=self.manager._carregar_switches_api_unlocked)
         with self.app.app_context(), redirect_stdout(io.StringIO()):

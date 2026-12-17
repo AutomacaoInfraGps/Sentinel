@@ -901,31 +901,41 @@ def _run_switches_job(job_id, mode='all', regional=None, host=None):
         _execute_switches_job(job_id, mode=mode, regional=regional, host=host)
 
 
+def _novo_manager_atualizacao_switches():
+    from services.switch_refresh import ZabbixSwitchRefresh
+    return ZabbixSwitchRefresh()
+
+
+def _atualizar_switches_zabbix(manager):
+    from services.switch_observation_repository import SwitchObservationError
+    if not manager._carregar_switches_api():
+        raise SwitchObservationError()
+    fields = ('status', 'ultima_verificacao', 'status_reason', 'status_details',
+              'warning_problemas', 'warning_resumo', 'em_manutencao')
+    return {item['host']: {key: item.get(key) for key in fields}
+            for item in manager.switches if item.get('host')}
+
+
 def _execute_switches_job(job_id, mode='all', regional=None, host=None):
     try:
+        if mode in {'all', 'reload'}:
+            _update_background_job(job_id, message='Atualizando switches pelo Zabbix...',
+                detail='Consultando inventario, host groups, estados, manutencoes e alertas em lote.')
+            manager = _novo_manager_atualizacao_switches()
+            resultados = _atualizar_switches_zabbix(manager)
+            _publicar_switches_atualizados(manager)
+            _update_background_job(job_id, completed=len(resultados), total=len(resultados),
+                patch_results=resultados, message='Atualizacao dos switches confirmada.')
+            _complete_background_job(job_id, result={'success': True, 'resultados': resultados,
+                'resumo': _build_switches_resumo(resultados), 'total': len(resultados),
+                'regionais': len(manager.regionais), 'inventario_atualizado': True},
+                message='Switches atualizados pelo Zabbix.',
+                detail='Inventario e estados publicados; recarregando a tela com os dados atuais.')
+            return
         manager = GerenciadorSwitches()
         from services import switch_observation_storage
         if switch_observation_storage.enabled():
-            if mode == 'reload':
-                if not manager._carregar_switches_api():
-                    from services.switch_observation_repository import SwitchObservationError
-                    raise SwitchObservationError()
-            else:
-                manager._carregar_switches_sql()
-        if mode == 'reload':
-            _update_background_job(
-                job_id,
-                total=len(manager.switches),
-                message='Publicando inventário do Zabbix...',
-                detail='Atualizando hosts, IPs e host groups na base compartilhada.',
-            )
-            _publicar_switches_atualizados(manager)
-            _complete_background_job(job_id, result={
-                'success': True,
-                'total': len(manager.switches),
-                'regionais': len(manager.regionais),
-            }, message='Inventário recarregado do Zabbix.', detail='Host groups e regionais atualizados no Sentinel.')
-            return
+            manager._carregar_switches_sql()
 
         _update_background_job(job_id, message='Autenticando no Zabbix...', detail='Iniciando verificação dos switches.')
 
@@ -997,34 +1007,7 @@ def _execute_switches_job(job_id, mode='all', regional=None, host=None):
             }, message='Verificação da regional concluída.', detail=f'Regional {regional} processada com sucesso.')
             return
 
-        switches_desconhecidos = [s for s in manager.switches if s.get('status') == 'desconhecido']
-        switches_conhecidos = [s for s in manager.switches if s.get('status') != 'desconhecido']
-        total_switches = len(switches_desconhecidos + switches_conhecidos)
-        _update_background_job(
-            job_id,
-            total=total_switches,
-            message='Consultando switches no Zabbix...',
-            detail='Iniciando verificação de todos os switches cadastrados.'
-        )
-
-        def all_progress(done, total, host_name, resultado):
-            _update_background_job(
-                job_id,
-                completed=done,
-                total=total,
-                current_item=host_name,
-                message=f'Verificando {done} de {total} switches cadastrados',
-                detail=f'Último switch processado: {host_name}',
-                patch_results={host_name: resultado}
-            )
-
-        resultados = manager.verificar_todos_switches(progress_callback=all_progress)
-        _publicar_switches_atualizados(manager)
-        _complete_background_job(job_id, result={
-            'success': True,
-            'resultados': resultados,
-            'resumo': _build_switches_resumo(resultados)
-        }, message='Verificação de switches concluída.', detail='Todos os switches foram processados.')
+        raise ValueError('Modo de atualizacao de switches desconhecido.')
 
     except Exception as exc:
         app.logger.exception('Erro no job de switches %s', job_id)
@@ -9047,13 +9030,10 @@ def api_verificar_switches():
             )
             return jsonify({'success': True, 'job_id': job_id})
 
-        # Autentica no Zabbix
-        if not gerenciador_switches.autenticar():
-            return jsonify({'success': False, 'message': 'Falha na autenticação com o Zabbix'})
-        
-        # Verifica todos os switches sem limite
-        resultados = gerenciador_switches.verificar_todos_switches()
-        
+        manager = _novo_manager_atualizacao_switches()
+        resultados = _atualizar_switches_zabbix(manager)
+        _publicar_switches_atualizados(manager)
+
         # Conta por status
         total = len(resultados)
         online = sum(1 for r in resultados.values() if r.get('status') == 'online')
