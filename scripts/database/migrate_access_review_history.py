@@ -198,6 +198,8 @@ def main(argv=None):
     mode.add_argument('--freeze-to', type=Path)
     mode.add_argument('--prepare-schema', action='store_true')
     mode.add_argument('--apply', action='store_true')
+    mode.add_argument('--check-backup', type=Path)
+    mode.add_argument('--probe-primary', action='store_true')
     parser.add_argument('--source', type=Path)
     parser.add_argument('--verify-source', action='store_true')
     parser.add_argument('--external-writers-paused', action='store_true')
@@ -225,11 +227,26 @@ def main(argv=None):
                 raise repository.AccessReviewHistoryError('dados_invalidos')
             recovery.assert_backup_directory()
             recovery.load_manifest(args.backup_manifest)
-        if args.check_database:
+        if args.check_backup:
+            stage = 'integridade_backup'
+            recovery.assert_backup_directory()
+            dump, _ = recovery.load_manifest(args.check_backup)
+            report = {'backup_confirmado': True, 'arquivo': dump.name, 'backend_alterado': False}
+        elif args.probe_primary:
+            stage = 'selecao_sql'
+            if storage.enabled() is not True:
+                raise repository.AccessReviewHistoryError('conflito')
+            report = check(repository.AccessReviewHistoryRepository())
+            if not report['autoridade_inicializada']:
+                raise repository.AccessReviewHistoryError('nao_inicializado')
+            report.update(backend='postgresql_exclusivo', fallback_sqlite_permitido=False)
+        elif args.check_database:
             stage = 'conferencia_sql'
             prepared = simulation.read_history(frozen_root(args.source)) if args.verify_source and args.source else None
             if args.verify_source and prepared is None:
                 raise repository.AccessReviewHistoryError('dados_invalidos')
+            if prepared is not None and simulation.read_history().source_fingerprint != prepared.source_fingerprint:
+                raise repository.AccessReviewHistoryError('conflito')
             report = check(repository.AccessReviewHistoryRepository(), prepared=prepared)
         elif args.prepare_schema:
             stage = 'schema_052'
