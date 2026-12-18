@@ -40,5 +40,7 @@ REVOKE ALL ON operacional.access_review_history_runtime, operacional.access_revi
     operacional.access_review_executions FROM PUBLIC, sentinel_reader, sentinel_api;
 GRANT SELECT, INSERT ON operacional.access_review_history_runtime, operacional.access_review_jobs,
     operacional.access_review_executions TO sentinel_collector;
--- Runtime mutation/deletion privileges are intentionally not granted yet.
+GRANT UPDATE (revisao,last_admission_order) ON operacional.access_review_history_runtime TO sentinel_collector;
+GRANT UPDATE (state,payload) ON operacional.access_review_jobs TO sentinel_collector;
+GRANT DELETE ON operacional.access_review_jobs, operacional.access_review_executions TO sentinel_collector;
 COMMIT;

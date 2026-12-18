@@ -103,13 +103,16 @@ sozinho nao comprova equivalencia integral.
 
 O repositorio permite inicializacao somente com destino vazio, jobs encerrados,
 verificacao das fontes antes/depois e releitura integral na mesma transacao SQL.
-Essa API nao e exposta pela simulacao. A DDL concede somente SELECT/INSERT ao
-collector; operacoes de runtime e retencao ainda precisam de implementacao.
+Essa API nao e exposta pela simulacao. A DDL concede SELECT/INSERT e, na preparacao
+do adaptador de runtime, UPDATE limitado a estado/payload/revisao/contador e
+DELETE das duas tabelas de registros ao collector. A integracao da retencao com
+os arquivos ainda precisa de implementacao.
 Nenhuma DDL ou carga deve ser executada em producao nesta etapa.
 
 Os 25 testes locais cobrem leitura SQLite/WAL, preservacao integral, bloqueio de
 fontes ativas/alteradas, dados e marcadores invalidos, repeticao/autoridade parcial
-e rollback do modelo de repositorio. O SQL nativo ainda aguarda ensaio isolado.
+e rollback do modelo de repositorio. O primeiro ensaio SQL nativo foi confirmado
+no retorno descrito abaixo.
 Este passo nao encerra manifests/documentos, arquivos de controle, agenda,
 executor e retencao. A matriz integral continua registrando AlertAD, SofIA,
 permissoes e demais fronteiras pendentes.
@@ -145,6 +148,52 @@ nao restaura backup, consulta equipamentos, inicia jobs/PAD ou altera tarefas,
 backend, documentos e manifests. Fontes SQLite continuam somente leitura.
 
 Oito testes adicionais exercitam o fluxo, a recusa de destino arbitrario,
-rollback em erro, conferencia final e diagnostico sanitizado. A confirmacao do
-PostgreSQL nativo depende do retorno desse comando no Rigel. Mesmo com sucesso,
-integracao do runtime, manutencao e corte de producao continuam pendentes.
+rollback em erro, conferencia final e diagnostico sanitizado. O Rigel confirmou
+o ensaio no banco `sentinel_access_review_rehearsal_20261218_172653_669`:
+payloads integrais conferem, permissoes collector exercitadas, rollback confirmado
+e autoridade vazia. Nenhum dado real foi confirmado por commit. Nao repetir esse
+ensaio: a etapa seguinte testa operacoes de runtime com registros sinteticos.
+
+## Adaptador de runtime, ainda sem selecao em producao
+
+`services/access_review_history_session.py` aceita apenas as consultas existentes
+explicitamente enumeradas para JobStore, calendario e registros de execucao.
+Valores seguem como parametros. O helper `sql_job_store` reutiliza as regras
+atuais de admissao, prioridade mensal e reconciliacao, mudando somente a conexao.
+Nao ha importacao desse adaptador pelos consumidores nem flag de ativacao nesta
+etapa. Leitores e escritores de producao continuam no backend anterior.
+
+Cada sessao usa transacao READ COMMITTED com advisory lock 052, conferindo
+identidade e autoridade inicializada. O contador transacional de admissao substitui
+rowid para desempate FIFO. Save preserva created e ordem originais; payloads novos
+passam pelo mesmo validador de marcadores de acesso. Close sem commit reverte;
+falha de commit e sinalizada como resultado incerto, sem repeticao automatica.
+As sessoes sao curtas e incluem leituras sob a mesma cerca; impacto de contencao
+precisa ser observado antes de uma futura ativacao.
+
+O ensaio seguinte cria OUTRO banco novo restrito com a DDL atualizada, inicializa
+uma autoridade vazia e confirma dados exclusivamente sinteticos:
+
+```powershell
+Set-Location 'C:\Automacao'
+$py = Join-Path (Get-Location).Path '.venv31410\Scripts\python.exe'
+& $py -B -X utf8 scripts/database/rehearse_access_review_runtime.py
+if ($LASTEXITCODE -ne 0) { throw 'Ensaio de runtime nao confirmado. Envie o retorno.' }
+```
+
+Exercita rollback/counter, disputa entre conexoes nativas, FIFO com created igual,
+capacidade/exclusividade, janela mensal, preservacao PAD sem prova de termino,
+cancelamento antes do consumo PAD, recuperacao de job interno, registro
+idempotente e adaptacao ao sino. O leitor de resultado de parada e substituido
+somente no ensaio por um resultado sintetico, sem criar flags de cancelamento
+de producao. As funcoes
+originais de notificacao recebem a sessao SQL somente por substituicao restrita
+ao ensaio. Nenhum handler de revisao, PAD ou worker e iniciado, e nenhum processo
+real e consultado. Tabelas e dois registros sinteticos finais ficam no isolado.
+SQLite de producao, documentos, manifests e configuracao nao sao acessados.
+
+Nove testes adicionais verificam a sessao e os fluxos existentes usando um driver
+local substituto; esse driver nao comprova semantica PostgreSQL. A bateria de
+75 testes locais passou com um teste ignorado; o comando acima e a verificacao
+nativa complementar. Retencao fisica/documental, roteamento dos consumidores,
+recuperacao completa, auditoria do executor e corte continuam pendentes.
