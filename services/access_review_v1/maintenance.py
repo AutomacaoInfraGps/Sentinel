@@ -1,6 +1,6 @@
 """Manutenção diária: migração confirmada e retenção física/lógica apenas das manuais."""
 from datetime import datetime, timezone
-from contextlib import closing
+from contextlib import closing, nullcontext
 import json
 import logging
 from pathlib import Path
@@ -12,6 +12,8 @@ from uuid import UUID
 from filelock import FileLock, Timeout
 from .settings import DATA_ROOT
 from .storage import inside, manifests, document_directory
+from services import access_review_history_storage as history_storage
+from services.access_review_history_repository import AccessReviewHistoryError
 
 LOG = logging.getLogger(__name__)
 MANUAL_DAYS = 45
@@ -48,6 +50,50 @@ def _identifier(value):
         return value
 
 
+def _audits(root, sql):
+    if sql:
+        with closing(history_storage.connect(root)) as db:
+            return {_identifier(identifier): json.loads(payload) for identifier, payload in
+                    db.execute('SELECT execution_id,payload_json FROM audit_execution')}
+    path = inside(root, root / 'executions.sqlite3')
+    if path.is_file():
+        with closing(sqlite3.connect(path)) as db:
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name='audit_execution'").fetchone():
+                return {_identifier(identifier): json.loads(payload) for identifier, payload in
+                        db.execute('SELECT execution_id,payload_json FROM audit_execution')}
+    return {}
+
+
+def _remove_artifacts(root, runtime, identifier, context):
+    paths = [root/'dados/documentos/RevisoesManuais'/identifier,
+             root/'dados/recuperacao'/identifier, root/'runtime/regeneracao'/identifier,
+             root/'outputs'/identifier, root/'packages'/identifier]
+    if (any((year/identifier).exists() for year in (root/'dados/documentos').glob('[0-9][0-9][0-9][0-9]'))
+            or any(path.parent.name == identifier and '.execucoes' in path.parts for path in manifests(root))):
+        raise ValueError('Origem conflitante com pasta mensal.')
+    legacy = root/'dados/documentos'/identifier
+    if legacy.exists():
+        record = json.loads((legacy/'manifest.json').read_text(encoding='utf-8'))
+        if (record.get('attribution') or context).get('trigger') != 'manual':
+            raise ValueError('Origem antiga nao confirmada.')
+        paths.append(legacy)
+    for path in paths:
+        _delete_tree(root, path)
+    names = [f'automate-{identifier}.log', f'watchdog-{identifier}.json', f'watchdog-{identifier}.log',
+             f'watchdog-{identifier}.ready.json', f'watchdog-{identifier}.lock',
+             f'cancel-{UUID(identifier).hex}.flag']
+    for name in names:
+        inside(root, runtime/name).unlink(missing_ok=True)
+    for path in runtime.glob(identifier+'-*'):
+        inside(root, path)
+        if path.is_file():
+            path.unlink()
+    if root == DATA_ROOT.resolve():
+        project = root.parents[1]
+        for name in ('front-'+identifier, 'integrado-'+identifier):
+            _delete_tree(project, project/'resultados-teste'/name)
+
+
 def run(root=DATA_ROOT, *, now=None, force=False):
     from .persistence import JobStore
     root = Path(root).resolve()
@@ -67,15 +113,12 @@ def run(root=DATA_ROOT, *, now=None, force=False):
             if not force and current - previous.get('at',0) < 86400:
                 return {'code':'NOT_DUE'}
             store = JobStore(root)
+            sql = history_storage.enabled(root)
             if store.active():
                 return {'code':'REVIEW_BUSY'}
             jobs = _jobs(root)
             audit_path = inside(root, root / 'executions.sqlite3')
-            audits = {}
-            if audit_path.is_file():
-                with closing(sqlite3.connect(audit_path)) as db:
-                    if db.execute("SELECT 1 FROM sqlite_master WHERE name='audit_execution'").fetchone():
-                        audits = {_identifier(identifier):json.loads(payload) for identifier,payload in db.execute('SELECT execution_id,payload_json FROM audit_execution')}
+            audits = _audits(root, sql)
             known = {}
             for identifier,job in jobs.items():
                 if job['status'] not in ('completed','failed'):
@@ -134,45 +177,19 @@ def run(root=DATA_ROOT, *, now=None, force=False):
                     identifier = str(UUID(identifier))
                     if jobs.get(identifier,{}).get('status') in ('queued','running'):
                         continue
-                    paths = [root/'dados/documentos/RevisoesManuais'/identifier,
-                             root/'dados/recuperacao'/identifier, root/'runtime/regeneracao'/identifier,
-                             root/'outputs'/identifier, root/'packages'/identifier]
-                    # Nunca remove uma pasta anual, mesmo se houver metadados conflitantes.
-                    if (any((year/identifier).exists() for year in (root/'dados/documentos').glob('[0-9][0-9][0-9][0-9]'))
-                            or any(path.parent.name == identifier and '.execucoes' in path.parts for path in manifests(root))):
-                        raise ValueError('Origem conflitante com pasta mensal.')
-                    legacy = root/'dados/documentos'/identifier
-                    if legacy.exists():
-                        record = json.loads((legacy/'manifest.json').read_text(encoding='utf-8'))
-                        if (record.get('attribution') or context).get('trigger') != 'manual':
-                            raise ValueError('Origem antiga não confirmada.')
-                        paths.append(legacy)
-                    for path in paths:
-                        _delete_tree(root,path)
-                    # Arquivos operacionais têm UUID exato, não um curinga de usuário/servidor.
-                    names = [f'automate-{identifier}.log',f'watchdog-{identifier}.json',f'watchdog-{identifier}.log',
-                             f'watchdog-{identifier}.ready.json',f'watchdog-{identifier}.lock',
-                             f'cancel-{UUID(identifier).hex}.flag']
-                    for name in names:
-                        path = inside(root,runtime/name)
-                        path.unlink(missing_ok=True)
-                    for path in runtime.glob(identifier+'-*'):
-                        inside(root,path)
-                        if path.is_file():
-                            path.unlink()
-                    # Relatórios de teste ficam fora da instância, mas só são removidos na raiz do projeto real.
-                    if root == DATA_ROOT.resolve():
-                        project = root.parents[1]
-                        for name in ('front-'+identifier,'integrado-'+identifier):
-                            _delete_tree(project,project/'resultados-teste'/name)
-                    if audit_path.is_file():
-                        with closing(sqlite3.connect(audit_path)) as db, db:
-                            if db.execute("SELECT 1 FROM sqlite_master WHERE name='audit_execution'").fetchone():
-                                db.execute('DELETE FROM audit_execution WHERE execution_id IN (?,?)',(identifier,UUID(identifier).hex))
-                    with store.connect() as db:
-                        db.execute("DELETE FROM jobs WHERE id IN (?,?) AND state IN ('completed','failed')",(identifier,UUID(identifier).hex))
+                    cleanup = (history_storage.cleanup_transaction(root, identifier, jobs.get(identifier), audits.get(identifier))
+                               if sql else nullcontext())
+                    with cleanup:
+                        _remove_artifacts(root, runtime, identifier, context)
+                        if not sql:
+                            if audit_path.is_file():
+                                with closing(sqlite3.connect(audit_path)) as db, db:
+                                    if db.execute("SELECT 1 FROM sqlite_master WHERE name='audit_execution'").fetchone():
+                                        db.execute('DELETE FROM audit_execution WHERE execution_id IN (?,?)',(identifier,UUID(identifier).hex))
+                            with store.connect() as db:
+                                db.execute("DELETE FROM jobs WHERE id IN (?,?) AND state IN ('completed','failed')",(identifier,UUID(identifier).hex))
                     report['removed'].append(identifier)
-                except (OSError,ValueError,KeyError,TypeError,sqlite3.Error) as exc:
+                except (OSError,ValueError,KeyError,TypeError,sqlite3.Error,AccessReviewHistoryError) as exc:
                     report['errors'].append({'id':identifier,'code':'RETENTION_CLEANUP_FAILED','exception_type':type(exc).__name__})
             marker.write_text(json.dumps(report),encoding='utf-8')
             LOG.info('retention manual_days=45 removed=%s migrated=%s errors=%s',len(report['removed']),len(report['migrated']),len(report['errors']))

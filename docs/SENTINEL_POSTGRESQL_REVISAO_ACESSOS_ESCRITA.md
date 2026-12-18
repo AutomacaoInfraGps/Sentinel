@@ -74,7 +74,7 @@ autoria e marcadores de processos. Colunas de identidade, estado, datas e ordem
 sao conferidas contra esse conteudo. A ordem original rowid e preservada para
 desempate FIFO; datas e offsets nao sao convertidos. Nao ha FK inventada entre
 jobs e execucoes nem fusao de identidades. O repositorio ainda nao e usado por
-JobStore, notifications, queue, manutencao ou executor.
+consumidores de producao sem a selecao explicita descrita na etapa de integracao.
 
 Execute somente a simulacao abaixo no Rigel:
 
@@ -160,8 +160,9 @@ ensaio: a etapa seguinte testa operacoes de runtime com registros sinteticos.
 explicitamente enumeradas para JobStore, calendario e registros de execucao.
 Valores seguem como parametros. O helper `sql_job_store` reutiliza as regras
 atuais de admissao, prioridade mensal e reconciliacao, mudando somente a conexao.
-Nao ha importacao desse adaptador pelos consumidores nem flag de ativacao nesta
-etapa. Leitores e escritores de producao continuam no backend anterior.
+Os consumidores agora consultam a selecao explicita descrita abaixo; nenhum
+arquivo de selecao e criado nesta etapa. Leitores e escritores de producao
+continuam no backend anterior enquanto ambos os arquivos estiverem ausentes.
 
 Cada sessao usa transacao READ COMMITTED com advisory lock 052, conferindo
 identidade e autoridade inicializada. O contador transacional de admissao substitui
@@ -195,5 +196,62 @@ SQLite de producao, documentos, manifests e configuracao nao sao acessados.
 Nove testes adicionais verificam a sessao e os fluxos existentes usando um driver
 local substituto; esse driver nao comprova semantica PostgreSQL. A bateria de
 75 testes locais passou com um teste ignorado; o comando acima e a verificacao
-nativa complementar. Retencao fisica/documental, roteamento dos consumidores,
-recuperacao completa, auditoria do executor e corte continuam pendentes.
+nativa complementar. Esse ensaio foi confirmado no Rigel no banco
+`sentinel_access_review_rehearsal_20261218_174231_932`, incluindo concorrencia,
+calendario, cancelamento, idempotencia, modelo final e ausencia de SQLite.
+Nenhum job real foi executado. A etapa seguinte confere os consumidores e
+a manutencao com SQL; auditoria do executor e corte continuam pendentes.
+
+## Integracao dos consumidores e manutencao, ainda sem corte
+
+`JobStore.connect`, o leitor/escritor de execucoes e a manutencao consultam
+`services/access_review_history_storage.py`. Somente a raiz canonica
+`instance/access_review` pode selecionar SQL; raizes de testes/homologacao e
+arquivos alternativos continuam isolados. A selecao exige simultaneamente
+`instance/access-review-storage.json` com `{"backend":"postgresql"}` e
+`instance/access-review-sql-only.json` com `{"version":1}`, Rigel e modo production.
+Parcialidade, chave duplicada, tipo incorreto, arquivo redirecionado ou excesso
+de tamanho bloqueiam a operacao. Nao criar esses arquivos manualmente nesta fase.
+Depois de selecionado, falha de SQL nao abre SQLite como alternativa.
+
+Fila, calendario, CLI mensal, PAD e watchdog chegam ao mesmo JobStore. A consulta
+de atualizacao somente de payload usada por PAD/watchdog tambem e aceita,
+conferindo e preservando o estado atual. Falhas de fila/SQL recebem os codigos
+amigaveis de banco ja utilizados pela aplicacao. A adaptacao do sino preserva
+seu contrato de indisponibilidade sem recorrer ao SQLite.
+
+No caminho SQL a manutencao le jobs e execucoes no banco, mesmo sem os arquivos
+SQLite locais. Antes de remover uma manual vencida, adquire a cerca SQL e rele
+os dois registros. Mudanca de conteudo, estado ativo, alias UUID ambiguo ou
+origem mensal explicita interrompem a remocao antes dos arquivos. Job e execucao
+sao excluidos juntos na mesma transacao depois da limpeza fisica. Um erro deixa
+os registros SQL para nova conferencia/tentativa; remocao de arquivo nao tem
+rollback transacional. Mensais, manuais recentes e origem desconhecida seguem
+as regras atuais de preservacao. Os locks de admissao e execucao locais permanecem.
+
+O novo ensaio usa os consumidores originais e a manutencao original com quatro
+jobs/execucoes e manifests sinteticos em pasta temporaria. Apenas nesse processo
+substitui a selecao e a fabrica de conexao, sem escrever flags na instancia real:
+
+```powershell
+Set-Location 'C:\Automacao'
+$py = Join-Path (Get-Location).Path '.venv31410\Scripts\python.exe'
+& $py -B -X utf8 scripts/database/rehearse_access_review_consumers.py
+if ($LASTEXITCODE -ne 0) { throw 'Ensaio dos consumidores nao confirmado. Envie o retorno.' }
+```
+
+Cria outro banco novo restrito com a DDL 052 atual, usando permissoes collector.
+Confere atualizacao PAD de payload, sino, migracao de layout dos manifests
+sinteticos e retencao de 45 dias. Uma manual antiga deve sair, mantendo mensal
+antiga, manual recente e origem desconhecida: tres jobs e tres execucoes finais.
+Nao abre fontes ou documentos reais, inicia PAD ou modifica o backend de producao.
+
+A bateria local executou 104 testes sem falhas, com um ignorado por restricao
+de criacao de symlink no Windows. Inclui falta parcial da selecao, SQL indisponivel,
+origem mensal conflitante e falha fisica de limpeza seguida de nova tentativa.
+Esse resultado usa driver substituto local; o comando acima verifica PostgreSQL.
+
+Ainda faltam preparacao do corte/migracao retomavel, conferencia da conta e
+ambiente do executor, manifests/arquivos de controle e verificacao visual dos
+consumidores apos a ativacao. Os manifests sinteticos deste ensaio nao equivalem
+a migracao dos manifests de producao para SQL nem a validacao dos downloads reais.

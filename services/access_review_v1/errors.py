@@ -49,6 +49,9 @@ MESSAGES = {
 
 
 def exception_code(exc):
+    from services.access_review_history_repository import AccessReviewHistoryError
+    if isinstance(exc, AccessReviewHistoryError):
+        return 'DATABASE_BUSY' if exc.code == 'conflito' else 'DATABASE_UNAVAILABLE'
     native = getattr(exc, 'sqlite_errorname', '')
     if native.startswith('SQLITE_READONLY'):
         return 'DATABASE_READONLY'

@@ -162,6 +162,9 @@ def _database_path(path=None):
 
 def _connect(path):
     database = Path(path)
+    from services import access_review_history_storage as storage
+    if database.name == 'executions.sqlite3' and storage.enabled(database.parent):
+        return storage.connect(database.parent)
     database.parent.mkdir(parents=True, exist_ok=True)
     connection = sqlite3.connect(database, timeout=5)
     connection.row_factory = sqlite3.Row
