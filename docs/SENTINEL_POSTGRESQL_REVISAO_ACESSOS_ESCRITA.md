@@ -255,3 +255,55 @@ Ainda faltam preparacao do corte/migracao retomavel, conferencia da conta e
 ambiente do executor, manifests/arquivos de controle e verificacao visual dos
 consumidores apos a ativacao. Os manifests sinteticos deste ensaio nao equivalem
 a migracao dos manifests de producao para SQL nem a validacao dos downloads reais.
+
+## Consumidores confirmados e preparacao do corte
+
+O Rigel confirmou o ensaio dos consumidores no banco
+`sentinel_access_review_rehearsal_20261218_175630_047`: JobStore, sino, payload PAD,
+retencao de 45 dias e manifests sinteticos legiveis. Mensal antiga, manual recente
+e origem desconhecida foram preservadas. Nao houve acesso a fontes/documentos
+de producao nem alteracao do backend.
+
+`migrate_access_review_history.py` prepara operacoes separadas de corte: simulacao,
+`--check-database` somente leitura, copia congelada das DUAS bases SQLite com WAL,
+preparacao da DDL 052 e carga unica no SQL. Nenhuma operacao seleciona backend.
+A consulta de schema cruza information_schema com pg_catalog para nao confundir
+objeto invisivel por falta de permissao com tabela ausente. Autoridade parcial
+ou destino com registros sao recusados. Uma conferencia com copia congelada
+compara todos os payloads textuais, nao somente o digest publico.
+
+As operacoes de escrita exigem Rigel/producao em C:\Automacao, selecao SQL ainda
+desativada, confirmacao explicita de outros escritores pausados e prova local de
+web/tarefas/processos parados. A confirmacao de pausa externa nao substitui a
+inspecao da recorrencia cloud/PAD; wrappers nao reconhecidos precisam de inventario.
+As copias aceitam somente pasta `access-review-cutover-YYYYMMDD_HHMMSS_mmm`,
+filha direta da raiz de backups Sentinel,
+sem redirecionamento e com ACL privada. Arquivos sao reservados com criacao
+exclusiva, nunca sobrescritos. Duas copias nao constituem snapshot atomico entre
+bases: por isso escritores devem permanecer parados e o conteudo integral deve
+conferir antes/depois. Uma copia incompleta permanece para diagnostico.
+
+Uma carga exige copia privada, digest revisado, igualdade integral com as fontes
+originais e destino inicial vazio. Reconfere escritores/fontes antes e depois da
+gravacao na transacao. Erro durante carga e tratado como commit possivelmente
+incerto: consultar SQL e comparar a copia antes de considerar outra gravacao.
+Preparacao de schema e carga tambem exigem manifesto de backup existente, com
+integridade do dump e pasta restrita conferidas pelo modulo de recuperacao.
+Os dez testes adicionais cobrem schema oculto/parcial, leitura sem fontes,
+equivalencia integral, bloqueio de replay, fontes alteradas e copia sem sobrescrita.
+
+Execute agora APENAS o preflight de leitura:
+
+```powershell
+Set-Location 'C:\Automacao'
+& '.\scripts\database\audit_access_review_cutover.ps1'
+```
+
+Ele informa somente se a conta atual confere com a web, tarefas/processos locais
+reconhecidos, presenca do psycopg nos dois ambientes Python conhecidos e declaracao
+de executor/conta no console. Nao publica contas, comandos completos ou segredos,
+nao consulta o cofre tecnico e nao altera tarefas/processos. A consulta SQL usa a
+credencial collector ja existente somente para leitura. Ambiente efetivo da web,
+acao PAD e recorrencias cloud NAO sao comprovados pela configuracao do console.
+Nao executar modos de escrita antes de preparar a orquestracao do corte e a pausa
+dos escritores externos; a ativacao automatizada ainda nao foi entregue nesta fase.
