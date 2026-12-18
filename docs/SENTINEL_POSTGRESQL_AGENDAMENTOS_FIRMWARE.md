@@ -98,6 +98,68 @@ isolado fica preservado. Repeticao so e aceita com schema compativel e vazio.
 
 ## Pendencias antes da ativacao
 
+### Resultado do ensaio e componentes seguintes
+
+Ensaio informado pelo operador: 10 agendamentos (3 completed, 3 cancelled,
+4 failed), 10 tentativas e nenhum rascunho. Modelo normalizado, contador
+transacional e rollback conferidos no banco restaurado isolado. Nenhum dado
+foi confirmado na producao e nenhum cofre persistente foi modificado.
+
+`services/switch_update_jobs_vault.py` prepara o cofre dedicado, ainda sem
+integracao ativa. Usa DPAPI de maquina e a entropy do agendador existente;
+nao mistura o arquivo com o cofre CurrentUser do restante do Sentinel.
+Exige pasta previamente restrita por ACL a conta atual, SYSTEM e Administrators,
+verifica owner/ACL dos arquivos e rejeita redirecionamentos. Acesso do worker
+real ainda precisa ser conferido antes da ativacao. O modulo nao cria permissoes.
+
+Referencias existentes so sao aceitas se o valor exato conferir. Um lote
+divergente falha inteiro antes de gravar. Repetir a mesma preparacao nao
+reescreve o arquivo. Usuario tecnico fica protegido; o blob de senha ja
+protegido pelo agendador e encapsulado sem descriptografar a senha. Referencias
+preparadas sao preservadas em rollback/commit incerto; nao apagar automaticamente
+uma credencial que possa ter sido referenciada pelo banco.
+
+`services/switch_update_jobs_session.py` e um adaptador inativo para o SQL
+existente do scheduler. Traduz nomes/parametros, preserva acesso a linhas por
+nome ou posicao, exige autoridade inicializada e usa o mesmo advisory lock de
+051 em transacoes de escrita. BEGIN IMMEDIATE mantem o lock ate commit/rollback;
+close de transacao pendente sempre solicita rollback. Apenas referencias sao
+enviadas nas colunas de credenciais. Nao abre SQLite ou cria flag de backend.
+
+Os testes locais cobrem erros/commit incerto, lote atomico, cofre idempotente,
+contrato de linhas e transacoes, alem dos testes atuais de scheduler/worker/rotas.
+O adaptador ainda requer ensaio PostgreSQL nativo dos fluxos de execucao e
+concorrencia. Isso e diferente do ensaio de conversao de historico ja concluido.
+Ainda faltam integracao ativa, retirada de senhas apos conclusao SQL confirmada,
+verificacao do custo de leitura do cofre e validacao da conta do worker.
+
+O conjunto local dessa preparacao passou em 108 testes, incluindo os testes
+existentes do scheduler, worker e backend. Isso nao substitui o ensaio nativo.
+
+### Proximo ensaio: sessao SQL e cofre sinteticos
+
+```powershell
+Set-Location 'C:\Automacao'
+$py = Join-Path (Get-Location).Path '.venv31410\Scripts\python.exe'
+& $py -B -X utf8 scripts/database/rehearse_switch_jobs_session.py
+```
+
+Pede senha SQL de sentinel_admin. Cria um NOVO banco com nome gerado
+sentinel_switch_jobs_rehearsal_*, inicialmente sem conexoes, retira CONNECT de
+PUBLIC e so entao permite conexoes. Aplica apenas 051. Nao recebe nome de
+destino do operador, nao altera o restorecheck anterior e nao le historico real.
+As operacoes de dados usam SET LOCAL ROLE sentinel_collector para conferir os
+privilegios reais de 051. O cofre de teste e criado numa subpasta nova e restrita
+do diretorio de backups automaticos, com dados sinteticos. Banco e cofre de
+teste ficam preservados; nao ha exclusao automatica.
+
+O ensaio confere rollback de criacao, commit/releitura, disputa pelo advisory
+lock entre duas conexoes, bloqueio de host duplicado, contador de tentativas,
+referencias DPAPI, conclusao e cancelamento. Ha commits de dados sinteticos
+somente no banco novo. Nao importa o scheduler, executa jobs ou consulta switches.
+Nao cobre ainda regras CORE, retry/recovery do scheduler completo, contas do
+worker ou limpeza de senha na producao. Web, worker e backend ficam como estavam.
+
 Esta preparacao NAO muda _connect, o banco SQLite, as rotas ou o worker. Nao
 executar 051 em producao nesta etapa. Ainda precisamos preparar o armazenamento
 DPAPI das referencias, o adaptador SQL do agendador, consultas do historico e
