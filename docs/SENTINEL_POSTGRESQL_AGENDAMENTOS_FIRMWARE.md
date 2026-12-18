@@ -219,10 +219,78 @@ Os artefatos falsos ficam em pasta irma do cofre, ambos com ACL privada. Logs,
 arquivos, banco e cofre de ensaio sao mantidos para conferencia. Nenhum job real
 e executado e o inventario 050 de producao nao recebe resultados ficticios.
 
-Nao executar 051 ou criar selecao SQL em producao nesta etapa. Ainda conferir
-conta/acesso do worker, preparar usernames historicos no cofre, carga de producao
-e ativacao coordenada. Artefatos/logs continuam arquivos; copiar seus caminhos
-nao migra seus conteudos, conforme a matriz de escopo integral.
+O operador confirmou o ensaio completo no banco isolado
+`sentinel_switch_jobs_rehearsal_20261218_111355_775`: todos os indicadores
+confirmados, seis execucoes sinteticas, senhas finais removidas, modelo SQL
+conferido e nenhum SQLite criado ou equipamento consultado.
+
+## Ativacao coordenada disponivel
+
+Preparacao validada por 211 testes locais direcionados, incluindo execucao do
+workflow PowerShell real com fronteiras de producao substituidas por fakes:
+carga nova, retomada de commit existente, commit incerto, divergencia integral,
+falha de backup/parada, worker ocupado e SQL posterior ja em uso. A copia SQLite
+tambem foi testada com registros confirmados ainda no WAL. Isso nao afirma que
+a ativacao de producao ja ocorreu.
+
+Publicar os scripts novos e executar em PowerShell elevado no Rigel, na mesma
+conta Windows da web e do worker:
+
+```powershell
+Set-Location 'C:\Automacao'
+& '.\scripts\database\activate_switch_update_jobs.ps1'
+```
+
+O preflight exige tarefas existentes e habilitadas, mesma conta Windows, acao,
+diretorio/runtime reconhecidos e testa SQL com o Python efetivamente escolhido
+pelo worker (direto ou pelo batch). Nao altera as acoes ou credenciais Windows
+das tarefas. Historico com job agendado, executando, em revisao, draft ou senha
+retida bloqueia este primeiro corte antes da pausa; nao descarta esses estados.
+
+Mostra o resumo atual e pede ATIVAR SQL. Faz novo backup PostgreSQL usando a
+credencial DPAPI ja existente, confere o manifesto/hash, desabilita o worker e
+aguarda terminar, sem Stop-Process/Stop-ScheduledTask para o worker. Desabilita
+web, para pelo servico existente e mantem a trava de arquivo do worker durante
+todo o corte. Cada operacao de escrita do helper reconfirma tarefas/web paradas.
+
+Cria `E:\Sentinel\PostgreSQL\backups\switch-jobs-cutover-<data>` com ACL privada.
+Congela SQLite pela API backup, incluindo WAL confirmado; confere a fonte antes
+e depois sem alterar seus dados. Copia e contexto ficam privados; o contexto
+contem hash de integridade da copia e nomes dos backups, sem valores de acesso.
+Prepara usernames historicos em cofre dedicado DPAPI, idempotente e sem substituir
+referencias divergentes. Nao importa senhas ativas, pois a fonte precisa estar
+fechada. DDL 051 so e aplicado se ainda ausente; pede a senha SQL de sentinel_admin.
+
+Consulta destino antes de inicializar. Carga so em quatro tabelas vazias,
+conferindo todos os campos, contador, referencia/valor DPAPI e estabilidade
+integral da fonte. Consulta novamente SQL depois do commit e so entao cria a
+selecao SQL exclusiva. A comparacao do bootstrap exige revisao 1. Arquivos
+SQLite, logs e firmware nao sao removidos ou renomeados automaticamente.
+
+Libera a trava, habilita tarefas, inicia web e dispara uma passagem normal do
+worker. Exige HTTP 200, uma nova execucao concluida da tarefa com resultado 0
+e nova leitura primaria SQL/DPAPI. Isso nao testa uma atualizacao real de switch;
+o navegador/historico ainda precisa de conferencia. O dump novo tem integridade
+conferida; nao e declarada uma nova restauracao testada desse dump.
+
+Falha antes de tentativa de carga reabilita tarefas e, se pausada, solicita
+reinicio da web anterior. Depois de tentativa de carga ou commit incerto nao
+reinicia escritores sobre SQLite. Preserva contexto, cofre e banco para leitura.
+Retomada sempre consulta SQL antes de qualquer nova gravacao:
+
+```powershell
+& '.\scripts\database\activate_switch_update_jobs.ps1' -Retomar `
+    -BackupDirectory 'E:\Sentinel\PostgreSQL\backups\switch-jobs-cutover-<pasta informada>'
+```
+
+Exige contexto privado completo, mesma conta/tarefa/origem, backup valido e
+copia com hash original. Se a carga ja existe, nao chama initialize novamente;
+confere o conteudo e conclui a selecao. SQL ja selecionado com revisao posterior
+e somente auditado, sem parar/recarregar ou comparar a fonte antiga com dados
+novos. Nao editar flags ou apagar arquivos para contornar uma falha.
+
+Artefatos/logs continuam arquivos; copiar seus caminhos nao migra seus conteudos,
+conforme a matriz de escopo integral.
 
 Antes do corte: ensaio SQL isolado com copia congelada, comparacao de todos os
 campos e rollback; verificacao de leitores/escritores e credenciais; backup;
