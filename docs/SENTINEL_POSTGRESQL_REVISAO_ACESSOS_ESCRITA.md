@@ -305,5 +305,82 @@ de executor/conta no console. Nao publica contas, comandos completos ou segredos
 nao consulta o cofre tecnico e nao altera tarefas/processos. A consulta SQL usa a
 credencial collector ja existente somente para leitura. Ambiente efetivo da web,
 acao PAD e recorrencias cloud NAO sao comprovados pela configuracao do console.
-Nao executar modos de escrita antes de preparar a orquestracao do corte e a pausa
-dos escritores externos; a ativacao automatizada ainda nao foi entregue nesta fase.
+Nao executar modos de escrita isoladamente: a orquestracao do corte e a pausa dos
+escritores externos sao descritas na etapa seguinte.
+
+## Corte da fila e historico preparado
+
+O operador conferiu a acao PAD: chama `Executar-PAD.ps1` com o Python
+`C:\Automacao\.venv31410\Scripts\python.exe`. Esse wrapper nao troca de conta.
+Na sessao Windows usada pelo PAD, a mesma conta da web conseguiu acessar SQL
+somente leitura. O schema 052 permanece ausente em producao antes do corte.
+A conta diferente declarada no console nao foi usada para presumir a identidade
+efetiva do processo, nem motivou troca de conta/credenciais de coleta.
+
+`activate_access_review_history.ps1` exige PowerShell elevado na conta Windows
+conferida para web/PAD. Antes de executar, pausar recorrencias cloud e novos
+acionamentos PAD, e aguardar qualquer revisao/supervisor terminar. O script nao
+desativa fluxo cloud, mata coletor, troca a conta do PAD ou executa revisao de teste.
+O operador confirma a pausa externa no prompt `ATIVAR SQL`.
+
+```powershell
+Set-Location 'C:\Automacao'
+& '.\scripts\database\activate_access_review_history.ps1'
+```
+
+O corte realiza:
+
+1. Confere conta web, tarefas locais reconhecidas, ausencia de processo de revisao
+   ativo, estado SQL e validacao integral do historico fechado.
+2. Cria pasta privada `access-review-cutover-YYYYMMDD_HHMMSS_mmm` e contexto duravel,
+   faz novo backup PostgreSQL e confere o manifesto/hash antes de parar a web.
+3. Desabilita tarefas locais reconhecidas, preservando quais estavam habilitadas,
+   para web e adquire locks de admissao, execucao e consumidor de fila. Uma revisao
+   que apareca durante preflight interrompe o corte; nenhum executor e encerrado.
+4. Congela ambas as bases SQLite, inclusive paginas confirmadas no WAL; guarda
+   seus hashes privados e o digest limitado no contexto. Fontes originais ficam
+   preservadas. Mudanca desde a conferencia inicial interrompe antes da carga.
+5. Prepara 052, inicializa apenas autoridade vazia e compara conteudo integral
+   SQL/copia/origem ainda com escritores pausados. Marca tentativa de carga no
+   contexto antes de chamar SQL, para nao supor rollback apos erro de conexao.
+6. Grava os dois arquivos de selecao somente depois da conferencia. Confere SQL
+   exclusivo, libera locks, restaura tarefas anteriormente habilitadas e inicia
+   web, conferindo `/healthz` HTTP 200 e SQL novamente sem ler SQLite original.
+
+O script nao aciona tarefas mensais explicitamente: apenas restaura habilitacao
+anterior. Recorrencias cloud continuam sob pausa externa ate a conferencia visual.
+Depois do sucesso, conferir fila/historico, sino e downloads existentes antes de
+retomar essas recorrencias. Nao iniciar uma revisao completa apenas para testar
+a migracao. HTTP 200 e sondagem SQL nao comprovam por si todos os fluxos visuais.
+
+Se houver falha antes da tentativa de carga, o script procura restabelecer as
+tarefas anteriores. Se carga puder existir e SQL nao estiver selecionado, mantem
+escritores pausados. Se SQL ja estiver selecionado, preserva essa autoridade;
+nao apaga flags nem retorna automaticamente ao SQLite.
+
+Retomada usa a MESMA pasta exibida no retorno, nunca uma nova copia de origem:
+
+```powershell
+& '.\scripts\database\activate_access_review_history.ps1' `
+    -Retomar -BackupDirectory 'E:\Sentinel\PostgreSQL\backups\access-review-cutover-YYYYMMDD_HHMMSS_mmm'
+```
+
+Valida conta/contexto, backup e hashes das duas copias antes de prosseguir. Consulta
+SQL antes de gravar: carga existente e comparada, sem reinicializacao; destino
+comprovadamente vazio pode receber a unica carga pendente. Antes de selecionar SQL,
+origem SQLite atual tambem deve continuar igual a copia: gravacao tardia de um
+escritor antigo interrompe a retomada. Se SQL ja estiver selecionado e validado,
+restabelece web/tarefas e confere HTTP sem repetir pausa/copia/carga. Autoridade
+atual nao e comparada ao SQLite obsoleto depois de selecionada.
+
+Treze cenarios executam o fluxo PowerShell com fronteiras externas simuladas:
+carga nova, ausencia de tarefas locais, pausa/copia/backup em ordem, cancelamento,
+backup/parada com erro, executor ativo, commit incerto, comparacao divergente,
+retomada de carga existente/vazia, flags parciais e hash/flag incorretos. Testes
+complementares conferem sondagem SQL sem SQLite e bloqueio de origem alterada
+apos commit anterior. A ativacao real depende do retorno do Rigel.
+
+Esse corte migra fila e registros de execucao. Manifests, evidencias, controles
+de recuperacao e configuracoes de executor ainda exigem a classificacao/migracao
+registrada na matriz integral; esta etapa nao declara toda Revisao de Acessos
+ou todo o Sentinel concluido.

@@ -132,6 +132,48 @@ class AccessReviewHistoryMigrationTest(unittest.TestCase):
         self.assertEqual(json.loads(output.getvalue())['etapa'], 'integridade_backup')
         ddl.assert_not_called()
 
+    def test_probe_primary_requires_valid_selection_before_reading_sql(self):
+        output = StringIO()
+        with patch.object(migration, 'ROOT', Path(r'C:\Automacao')), \
+             patch.object(migration.recovery, 'runtime_guard'), \
+             patch.object(migration.storage, 'enabled', return_value=False), \
+             patch.object(migration, 'check') as check, redirect_stdout(output):
+            self.assertEqual(migration.main(['--probe-primary']), 1)
+        check.assert_not_called()
+
+    def test_probe_primary_never_reads_original_sqlite_sources(self):
+        output = StringIO()
+        with patch.object(migration, 'ROOT', Path(r'C:\Automacao')), \
+             patch.object(migration.recovery, 'runtime_guard'), \
+             patch.object(migration.storage, 'enabled', return_value=True), \
+             patch.object(migration, 'check', return_value={'autoridade_inicializada': True}), \
+             patch.object(simulation, 'read_history') as sources, redirect_stdout(output):
+            self.assertEqual(migration.main(['--probe-primary']), 0)
+        sources.assert_not_called()
+        self.assertFalse(json.loads(output.getvalue())['fallback_sqlite_permitido'])
+
+    def test_resume_integral_check_refuses_source_change_after_previous_commit(self):
+        output = StringIO()
+        changed = simulation.PreparedHistory(fixtures.sample(), 'changed-private-fingerprint')
+        with patch.object(migration, 'ROOT', Path(r'C:\Automacao')), \
+             patch.object(migration.recovery, 'runtime_guard'), patch.object(migration, 'require_stopped'), \
+             patch.object(migration, 'frozen_root', return_value=Path('unused')), \
+             patch.object(simulation, 'read_history', side_effect=[self.prepared(), changed]), \
+             patch.object(migration, 'check') as check, redirect_stdout(output):
+            result = migration.main(['--check-database', '--verify-source', '--source', 'unused', '--external-writers-paused'])
+        self.assertEqual(result, 1)
+        check.assert_not_called()
+        self.assertEqual(json.loads(output.getvalue())['codigo'], 'conflito')
+
+    def test_backup_integrity_check_does_not_require_or_stop_writers(self):
+        output = StringIO()
+        with patch.object(migration, 'ROOT', Path(r'C:\Automacao')), \
+             patch.object(migration.recovery, 'runtime_guard'), patch.object(migration.recovery, 'assert_backup_directory'), \
+             patch.object(migration.recovery, 'load_manifest', return_value=(Path('sentinel-test.dump'), {})), \
+             patch.object(migration, 'require_stopped') as stopped, redirect_stdout(output):
+            self.assertEqual(migration.main(['--check-backup', 'unused']), 0)
+        stopped.assert_not_called()
+
 
 if __name__ == '__main__':
     unittest.main()
