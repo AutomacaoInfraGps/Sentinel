@@ -56,7 +56,60 @@ Identidades, autores, caminhos, mensagens e valores de payload nao sao exportado
   mensais e autoria sem origem comprovada; manter autorizacao dos downloads.
 - Nenhum segredo em claro no SQL; diagnosticar campos de acesso antes de converter.
 
-O volume real das duas bases aguarda retorno do Rigel. Este auditor nao encerra
-o levantamento de manifests/documentos, arquivos de controle, agenda e executor.
-Nao criar DDL nem carregar dados em producao nesta etapa. A matriz integral
-continua registrando AlertAD, SofIA, permissoes e demais fronteiras pendentes.
+## Retorno inicial do Rigel
+
+O levantamento confirmou nove jobs (um completed, oito failed), sem queued/running,
+todos declarados manuais, quatro com metadados Automate. Confirmou cinco registros
+de execucao, todos FALHA. Schemas e correspondencias agregadas de id/status/datas
+conferem. Esses estados vieram das fontes; a auditoria nao executou revisoes nem
+causou as falhas. completed significa termino do job, nao aprovacao da revisao.
+Nove jobs e cinco execucoes nao implicam correspondencia um a um.
+
+## Modelo 052 e simulacao integral, ainda inativos
+
+`services/access_review_history_repository.py` e a DDL 052 preparam tres tabelas:
+marcador/contador de admissao, jobs e execucoes. Payloads JSON permanecem como
+texto integral, preservando espacos, ordem de listas, eventos, resultados,
+autoria e marcadores de processos. Colunas de identidade, estado, datas e ordem
+sao conferidas contra esse conteudo. A ordem original rowid e preservada para
+desempate FIFO; datas e offsets nao sao convertidos. Nao ha FK inventada entre
+jobs e execucoes nem fusao de identidades. O repositorio ainda nao e usado por
+JobStore, notifications, queue, manutencao ou executor.
+
+Execute somente a simulacao abaixo no Rigel:
+
+```powershell
+Set-Location 'C:\Automacao'
+$py = Join-Path (Get-Location).Path '.venv31410\Scripts\python.exe'
+& $py -B -X utf8 scripts/database/simulate_access_review_history.py
+if ($LASTEXITCODE -ne 0) { throw 'Simulacao nao confirmada. Envie o retorno.' }
+```
+
+As duas fontes devem existir e todos os jobs devem estar completed/failed.
+O script abre SQLite somente leitura, valida payloads completos em memoria e
+repete a leitura integral para detectar mudancas. Nao aciona reconciliacao de
+processos ou PAD. Duas leituras iguais nao substituem pausa dos escritores nem
+constituem snapshot atomico entre fontes. O limite integral e 64 MiB, alem dos
+limites por fonte/registro ja descritos. Ausencia, limite ou incompatibilidade
+interrompem a preparacao sem descartar registros.
+
+Marcadores reconhecidos de senhas, tokens, URLs assinadas e campos tecnicos de
+acesso bloqueiam a preparacao para mapeamento explicito ao DPAPI. Essa varredura
+nao prova ausencia de segredos em texto arbitrario. Autoria de uma solicitacao
+nao e credencial tecnica e permanece preservada. Nenhum payload e exibido.
+O digest publicado abrange somente identidades, ordem, estados e datas; a
+comparacao integral usa um fingerprint privado em memoria. O digest publicado
+sozinho nao comprova equivalencia integral.
+
+O repositorio permite inicializacao somente com destino vazio, jobs encerrados,
+verificacao das fontes antes/depois e releitura integral na mesma transacao SQL.
+Essa API nao e exposta pela simulacao. A DDL concede somente SELECT/INSERT ao
+collector; operacoes de runtime e retencao ainda precisam de implementacao.
+Nenhuma DDL ou carga deve ser executada em producao nesta etapa.
+
+Os 25 testes locais cobrem leitura SQLite/WAL, preservacao integral, bloqueio de
+fontes ativas/alteradas, dados e marcadores invalidos, repeticao/autoridade parcial
+e rollback do modelo de repositorio. O SQL nativo ainda aguarda ensaio isolado.
+Este passo nao encerra manifests/documentos, arquivos de controle, agenda,
+executor e retencao. A matriz integral continua registrando AlertAD, SofIA,
+permissoes e demais fronteiras pendentes.

@@ -22,7 +22,7 @@ SPECS = {
         ('execution_id', 'TEXT', 0, 1), ('occurred_at', 'TEXT', 1, 0), ('status', 'TEXT', 1, 0),
         ('payload_json', 'TEXT', 1, 0), ('created_at', 'TEXT', 1, 0))),
 }
-FUNCTIONS = {'count', 'sum', 'coalesce', 'length', 'typeof', 'json_valid', 'json_type', 'json_extract'}
+FUNCTIONS = {'count', 'sum', 'max', 'coalesce', 'length', 'typeof', 'json_valid', 'json_type', 'json_extract'}
 
 
 class SourceError(RuntimeError):
