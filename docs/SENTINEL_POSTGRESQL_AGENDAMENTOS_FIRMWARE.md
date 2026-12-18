@@ -1,5 +1,19 @@
 # Agendamentos, tentativas e rascunhos de firmware
 
+## Ativado no Rigel em 18/12/2026
+
+Carga confirmada de 10 agendamentos e 10 tentativas, revisao 1, com comparacao
+integral e 10 referencias historicas DPAPI conferidas. SQL exclusivo selecionado,
+sem fallback SQLite; HTTP 200 e tarefa worker com resultado 0. A listagem do
+historico exibiu os 10 registros no navegador. Detalhes, tentativas expandidas e
+abertura dos logs ainda nao foram confirmados visualmente.
+
+Preparacao: `E:\Sentinel\PostgreSQL\backups\switch-jobs-cutover-20261218_101159_490`.
+Backup: `sentinel-20261218T131201562780Z.dump`, 75 tabelas, 652007 bytes;
+integridade conferida, sem declarar restauracao desse novo dump. Origens e
+artefatos anteriores preservados. Os comandos de ensaio/ativacao abaixo sao o
+procedimento documentado, nao uma solicitacao para repetir a carga concluida.
+
 ## Fonte confirmada no Rigel em 17/12/2026
 
 A auditoria de leitura confirmou schema compativel e dez agendamentos encerrados:

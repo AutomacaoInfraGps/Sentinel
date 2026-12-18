@@ -40,6 +40,8 @@ DOMAINS = {
         'UniFiObservationRepository', 'autoridade_inicializada'),
     'inventario_firmware_switches': ('switch_firmware_inventory_storage', 'switch_firmware_inventory',
         'FirmwareInventoryRepository', 'autoridade_inicializada'),
+    'jobs_tentativas_rascunhos_firmware': ('switch_update_jobs_storage', 'switch_update_jobs',
+        'SwitchUpdateJobsRepository', 'autoridade_inicializada'),
     'cadastro_vms': ('vm_storage', 'vm_runtime', 'VMRepository', 'marcador_sql_presente'),
     'marcas_notificacoes': ('notification_state_primary', None, None, None),
 }
@@ -50,6 +52,7 @@ COUNTS = frozenset({
     'aps', 'sites', 'wlans_configuradas', 'configuracoes_radio', 'estatisticas_radio',
     'alvos_ativos', 'alvos_sem_observacao', 'arquivos_observacao', 'vms_confirmadas',
     'usuarios', 'marcas_vistas', 'marcas_dispensadas', 'vinculos_switches_conferidos',
+    'agendamentos', 'tentativas', 'rascunhos',
 })
 CHECKS = frozenset({
     'cadastro_sql_confere', 'autoridade_inicializada', 'relatorio_sql_validado',
@@ -86,6 +89,8 @@ def inspect_domain(name, spec):
             report.update(postgresql_acesso_tentado=True, postgresql_acessado=None)
             if migration_name == 'vm_runtime':
                 checked = migration.inspect(repo, check_credentials=False)
+            elif migration_name == 'switch_update_jobs':
+                checked = migration.check(repo)
             elif migration_name == 'switch_observation':
                 # Validate current membership in the same snapshot used for this report.
                 snapshot, bindings = repo.read_projection()
@@ -135,8 +140,7 @@ def audit():
             'credenciais_e_referencias_dpapi': {'migradas_para_postgresql': False,
                                               'segredos_de_equipamentos_decifrados': False},
         },
-        'pendencias_migracao_fora_dos_14_dominios': {
-            'jobs_tentativas_rascunhos_firmware': {'fonte_atual': 'sqlite', 'migracao_pendente': True},
+        'pendencias_migracao_fora_dos_dominios_conferidos': {
             'revisao_acessos_alertad_sofia_permissoes_e_demais_fluxos': {
                 'levantamento_integral_pendente': True, 'uso_ativo_no_rigel_conferido': False},
         },
@@ -156,7 +160,7 @@ def audit():
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--check-database', action='store_true', required=True,
-                        help='Autoriza somente as consultas SQL de leitura dos 14 dominios fixos.')
+                        help='Autoriza somente as consultas SQL de leitura dos dominios fixos.')
     parser.parse_args(argv)
     if not allowed_runtime():
         print(json.dumps({'erro': 'Execute somente no Rigel fora do perfil HML.'}))

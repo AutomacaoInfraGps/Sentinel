@@ -19,13 +19,14 @@ class PrimaryPersistenceAuditTest(unittest.TestCase):
                                              {('zabbix', 'PRIVATE'): 'PRIVATE'})
         factory = Mock(return_value=repo)
         migration = SimpleNamespace(repository=SimpleNamespace(**({class_name: factory} if class_name else {})),
-                                    inspect=Mock(return_value=checked), inspect_database=Mock(return_value=checked))
+                                    inspect=Mock(return_value=checked), inspect_database=Mock(return_value=checked),
+                                    check=Mock(return_value=checked))
         modules = {'services.' + storage_name: store,
                    'scripts.database.migrate_' + str(migration_name): migration}
         return spec, store, migration, repo, modules
 
     def test_all_fixed_adapters_confirm_sql_without_invoking_cli_or_collectors(self):
-        self.assertEqual(len(audit.DOMAINS), 14)
+        self.assertEqual(len(audit.DOMAINS), 15)
         for name in audit.DOMAINS:
             with self.subTest(domain=name):
                 spec, store, migration, repo, modules = self.adapter(name)
@@ -36,6 +37,9 @@ class PrimaryPersistenceAuditTest(unittest.TestCase):
                 self.assertFalse(result['fallback_local_permitido'])
                 if name == 'cadastro_vms':
                     migration.inspect.assert_called_once_with(repo, check_credentials=False)
+                elif name == 'jobs_tentativas_rascunhos_firmware':
+                    migration.check.assert_called_once_with(repo)
+                    migration.inspect_database.assert_not_called()
                 elif name == 'observacoes_switches':
                     repo.read_projection.assert_called_once_with()
                     migration.inspect_database.assert_not_called()
@@ -89,14 +93,15 @@ class PrimaryPersistenceAuditTest(unittest.TestCase):
         with patch.object(audit, 'allowed_runtime', return_value=True), \
                 patch.object(audit, 'inspect_domain', side_effect=result) as inspect:
             report = audit.audit()
-        self.assertEqual(inspect.call_count, 14)
-        self.assertEqual(report['dominios_confirmados'], 13)
+        self.assertEqual(inspect.call_count, 15)
+        self.assertEqual(report['dominios_confirmados'], 14)
         self.assertEqual(report['dominios_a_verificar'], ['vpns'])
         self.assertNotIn('contatos_sla', report['persistencias'])
         self.assertFalse(report['todos_dominios_do_escopo_confirmados'])
         self.assertEqual(report['excecoes_de_escopo']['contatos_sla']['fonte_principal'], 'excel_compartilhado')
         self.assertEqual(set(report['excecoes_de_escopo']), {'contatos_sla', 'credenciais_e_referencias_dpapi'})
-        self.assertTrue(report['pendencias_migracao_fora_dos_14_dominios']['jobs_tentativas_rascunhos_firmware']['migracao_pendente'])
+        self.assertIn('jobs_tentativas_rascunhos_firmware', report['persistencias'])
+        self.assertNotIn('jobs_tentativas_rascunhos_firmware', report['pendencias_migracao_fora_dos_dominios_conferidos'])
         self.assertTrue(report['somente_sla_e_credenciais_sao_excecoes_autorizadas'])
         self.assertFalse(report['snapshot_atomico_entre_dominios'])
 

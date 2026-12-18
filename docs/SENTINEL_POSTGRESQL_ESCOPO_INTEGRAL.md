@@ -5,20 +5,21 @@
 As unicas excecoes autorizadas sao contatos SLA na planilha Excel compartilhada
 e credenciais protegidas pelo DPAPI. Manter agendamentos/historico de firmware
 no SQLite foi uma limitacao da etapa 050, nao uma decisao do responsavel.
-Esses dados continuam pendentes de migracao. O mesmo criterio vale para outros
-registros operacionais ainda mantidos em SQLite ou JSON.
+Em 18/12/2026, esses agendamentos/historico foram ativados em SQL (051), com
+10 jobs, 10 tentativas, DPAPI, HTTP/worker e listagem visual conferidos. O mesmo
+criterio de migracao vale para os registros ainda mantidos em SQLite ou JSON.
 
-As 14 autoridades confirmadas no Rigel continuam aprovadas. A auditoria
-`audit_primary_persistence.py` confere esse conjunto, nao o aplicativo inteiro.
+O conjunto anterior de 14 autoridades foi acrescido da autoridade 051. A auditoria
+`audit_primary_persistence.py` agora confere 15 fronteiras, nao o aplicativo inteiro.
 Seu sucesso nao encerra as pendencias abaixo. Ela agora diferencia excecoes
-autorizadas de persistencias fora dos 14 dominios que ainda precisam migrar.
+autorizadas de persistencias fora dos dominios conferidos que ainda precisam migrar.
 
-## Matriz unica das pendencias identificadas no codigo
+## Matriz unica das fronteiras identificadas no codigo
 
 | Grupo | Evidencia atual | Proxima conferencia | Contratos a preservar |
 | --- | --- | --- | --- |
-| Agendamentos e historico de firmware | scheduler.py: scheduled_updates, switch_update_attempts e firmware_drafts em SQLite | Contagens, estados ativos, vinculos, datas e presenca de blobs DPAPI no Rigel | Nao repetir flash; exclusao mutua entre workers; reivindicacao atomica; limites de tentativas; janela por regional/CORE; cancelamento; revisao manual; retencao de logs; exclusao de credencial ao finalizar |
-| Revisao de Acessos | persistence.py: queue.sqlite3; notifications.py: executions.sqlite3; manutencao e documentos | Caminhos efetivos, uso das filas, execucoes e indices de documentos | Admissao multiprocesso, prioridade mensal, cancelamento, autoria, evidencias, autorizacao de downloads e limpeza consistente |
+| Agendamentos e historico de firmware | 051 ativado em PostgreSQL exclusivo; 10 jobs/10 tentativas e listagem conferidos; arquivos anteriores preservados | Detalhes/tentativas e abertura dos logs ainda sem conferencia visual; nao repetir carga | Nao repetir flash; exclusao mutua; CORE/retry; revisao manual; retencao e DPAPI |
+| Revisao de Acessos | persistence.py: queue.sqlite3; notifications.py: executions.sqlite3; manutencao e documentos | Auditoria agregada readonly disponivel em audit_access_review_source.py; aguarda retorno do Rigel; manifests/executor ainda nao conferidos | Admissao multiprocesso, prioridade mensal, cancelamento, autoria, evidencias, autorizacao de downloads e limpeza consistente |
 | AlertAD V1 | persistence.py e leitores usam SQLite | Identificar instancia ativa e estado de eventos/entregas | Bookmarks, deduplicacao, concorrencia, limites de retentativas e continuidade sem reenviar alertas |
 | AlertAD V2 | database.py e leitores usam SQLite | Identificar journal ativo e fronteira com V1; nao confundir snapshots/HML com producao | Captura, correlacao, cursor, journal, recuperacao de falhas e leituras consistentes |
 | SofIA dentro do Sentinel | chat_requests.py e service_auth.py usam SQLite; audit.py grava arquivo | Configuracao efetiva de requisicoes, nonces, cursores e auditoria | Titularidade de requisicao, cancelamento, TTL, idempotencia e protecao antirreplay HMAC |
@@ -71,7 +72,7 @@ worker; running=0 nao e suficiente para autorizar corte posterior.
 ## Ordem e criterios de ativacao
 
 1. Consolidar os resultados do Rigel e atualizar a matriz, inclusive os demais
-   candidatos. Nao deixar a lista depender apenas dos 14 dominios anteriores.
+   candidatos. Nao deixar a lista depender apenas dos dominios ja migrados.
 2. Para cada fronteira, preservar identidades, dados, datas, vinculos e regras;
    separar referencias operacionais SQL de segredos DPAPI. O firmware atual
    usa protecao de maquina e aceita blobs antigos de usuario: nao trocar essa
@@ -94,7 +95,11 @@ A fonte de firmware no Rigel foi conferida: dez agendamentos encerrados e dez
 tentativas, sem rascunhos, jobs ativos ou blobs de senha retidos naquele snapshot.
 A preparacao de 051 e a simulacao correspondente estao em
 [SENTINEL_POSTGRESQL_AGENDAMENTOS_FIRMWARE.md](SENTINEL_POSTGRESQL_AGENDAMENTOS_FIRMWARE.md).
-O backend de agendamentos ainda nao foi trocado; essa preparacao nao encerra a pendencia.
+O backend foi trocado em 18/12/2026: SQL exclusivo, sem fallback SQLite;
+10 referencias DPAPI, comparacao integral, HTTP 200 e worker com resultado 0.
+Backup/preparacao: `switch-jobs-cutover-20261218_101159_490`.
+A listagem exibiu os 10 registros. Detalhes e abertura dos logs nao foram
+confirmados visualmente; nao interpretar a screenshot da lista como esses testes.
 
 So afirmar persistencia integral quando toda fronteira operacional levantada
 tiver seu destino e seus fluxos ativos conferidos no Rigel, com as duas excecoes

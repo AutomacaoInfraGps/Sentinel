@@ -143,10 +143,10 @@ a autoridade sem exigir cache nativo. Status antigo/de espelho ou contagens
 desconhecidas nao confirmam prontidao primaria. Essa prontidao nao comprova nova
 coleta, vinculos manuais revisados, CRUD pelo navegador ou migracao integral.
 
-## Conferencia consolidada das autoridades SQL em 17/12/2026
+## Conferencia consolidada das autoridades SQL em 18/12/2026
 
 `audit_primary_persistence.py --check-database` complementa a auditoria de
-telemetria acima. Consulta as 14 autoridades migradas diretamente, sem depender
+telemetria acima. Consulta as 15 autoridades migradas diretamente, sem depender
 de arquivos de status de workers antigos e sem repetir cargas:
 
 - Cadastro regional, servidores e links (039), incluindo os metadados descritivos
@@ -158,13 +158,15 @@ de arquivos de status de workers antigos e sem repetir cargas:
 - Observacoes de firewalls (045), switches (046), conectividade de servidores (047).
 - VPNs (048), UniFi com APs/WLANs/radios (049), inventario de firmware (050).
 - Cadastro de VMs (036-038) e marcas de notificacoes por usuario (035).
+- Agendamentos, tentativas e rascunhos de firmware (051), pela leitura normalizada
+  atual; nao abre o SQLite antigo nem importa o scheduler ou reexecuta jobs.
 
 Cada dominio exige seu backend primario selecionado e consulta usando os
 validadores de leitura existentes. VPNs, UniFi, cadastro regional e conectividade
 usam tambem as conferencias de projecao oferecidas por seus auditores. Switches
 conferem as identidades presentes e os vinculos publicados, sem afirmar
 equivalencia integral dos demais campos de sua projecao. Cada consulta tem seu
-snapshot; nao ha snapshot atomico entre os 14 dominios. Falha em um dominio nao
+snapshot; nao ha snapshot atomico entre os 15 dominios. Falha em um dominio nao
 impede conferir os seguintes. O codigo de saida e 1 se qualquer dominio falhar.
 
 A saida contem somente contagens, revisoes, verificacoes e diagnosticos fixos.
@@ -173,8 +175,8 @@ de credenciais. Usa a conexao SQL existente; nao resolve segredos de equipamento
 Nao abre os cadastros JSON, SQLite, planilha, coletores ou aplicativo web.
 
 Excecoes autorizadas: contatos SLA no Excel compartilhado e segredos no DPAPI.
-Jobs/historico de firmware no SQLite sao uma pendencia de migracao, nao uma
-excecao autorizada. O levantamento das demais persistencias segue a matriz
+Jobs/historico de firmware foram ativados em SQL exclusivo em 18/12/2026.
+O levantamento das demais persistencias segue a matriz
 [de escopo integral](SENTINEL_POSTGRESQL_ESCOPO_INTEGRAL.md).
 Os espelhos antigos nao sao promovidos a fonte nem removidos por este comando.
 
