@@ -44,6 +44,15 @@ class JobStore:
 
     @contextmanager
     def connect(self):
+        from services import access_review_history_storage as storage
+        if storage.enabled(self.path.parent):
+            session = storage.connect(self.path.parent)
+            try:
+                with session:
+                    yield session
+            finally:
+                session.close()
+            return
         self.path.parent.mkdir(parents=True, exist_ok=True)
         db = sqlite3.connect(self.path, timeout=10)
         db.execute('CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, created REAL NOT NULL, state TEXT NOT NULL, payload TEXT NOT NULL)')

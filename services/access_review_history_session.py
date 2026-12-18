@@ -37,6 +37,7 @@ for original in (
     'SELECT 1 FROM audit_execution WHERE execution_id = ?',
     'SELECT payload_json FROM audit_execution ORDER BY occurred_at DESC LIMIT ?',
     'SELECT execution_id,payload_json FROM audit_execution',
+    'SELECT payload_json FROM audit_execution WHERE execution_id IN (?,?)',
     "DELETE FROM jobs WHERE id IN (?,?) AND state IN ('completed','failed')",
     'DELETE FROM audit_execution WHERE execution_id IN (?,?)',
 ):
@@ -47,6 +48,7 @@ for original in (
 JOB_INSERT = key('INSERT INTO jobs VALUES (?,?,?,?)')
 JOB_UPSERT = key('INSERT INTO jobs VALUES (?,?,?,?) ON CONFLICT(id) DO UPDATE SET state=excluded.state,payload=excluded.payload')
 JOB_UPDATE = key("UPDATE jobs SET state='failed',payload=? WHERE id=?")
+JOB_PAYLOAD_UPDATE = key('UPDATE jobs SET payload=? WHERE id=?')
 AUDIT_INSERT = key('INSERT INTO audit_execution VALUES (?, ?, ?, ?, ?)')
 
 
@@ -160,7 +162,7 @@ class AccessReviewSession:
                     raise repository.AccessReviewHistoryError('conflito')
                 self._begin()
                 return Result()
-            if normalized not in QUERIES and normalized not in (JOB_INSERT, JOB_UPSERT, JOB_UPDATE, AUDIT_INSERT):
+            if normalized not in QUERIES and normalized not in (JOB_INSERT, JOB_UPSERT, JOB_UPDATE, JOB_PAYLOAD_UPDATE, AUDIT_INSERT):
                 raise repository.AccessReviewHistoryError('dados_invalidos')
             if query.count('?') != len(parameters):
                 raise repository.AccessReviewHistoryError('dados_invalidos')
@@ -171,12 +173,13 @@ class AccessReviewSession:
             with self.connection.cursor() as cursor:
                 if normalized in (JOB_INSERT, JOB_UPSERT):
                     self._job(cursor, parameters, upsert=normalized == JOB_UPSERT)
-                elif normalized == JOB_UPDATE:
+                elif normalized in (JOB_UPDATE, JOB_PAYLOAD_UPDATE):
                     raw, identity = parameters
-                    cursor.execute('SELECT admission_order,created FROM operacional.access_review_jobs WHERE id=%s', (identity,))
+                    cursor.execute('SELECT admission_order,created,state FROM operacional.access_review_jobs WHERE id=%s', (identity,))
                     previous = cursor.fetchone()
                     if previous:
-                        self._job(cursor, (identity, previous[1], 'failed', raw), upsert=True)
+                        state = 'failed' if normalized == JOB_UPDATE else previous[2]
+                        self._job(cursor, (identity, previous[1], state, raw), upsert=True)
                     else:
                         return Result(rowcount=0)
                 elif normalized == AUDIT_INSERT:
