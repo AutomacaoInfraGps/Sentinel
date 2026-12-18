@@ -247,6 +247,13 @@ pelo worker (direto ou pelo batch). Nao altera as acoes ou credenciais Windows
 das tarefas. Historico com job agendado, executando, em revisao, draft ou senha
 retida bloqueia este primeiro corte antes da pausa; nao descarta esses estados.
 
+No Rigel, o diagnostico confirmou SQL/DPAPI em `.venv31410` e ausencia de psycopg
+em `.venv`. O batch `executar_switch_update_worker.bat` agora prioriza
+`.venv31410`, seguido dos fallbacks existentes `.venv` e `venv`. O preflight
+le a mesma ordem do batch e testa o interpretador escolhido antes de pausar
+qualquer tarefa. A regressao cobre `cmd.exe` sem working directory e os dois
+ambientes presentes. Nenhum pacote e instalado ou credencial recadastrada.
+
 Mostra o resumo atual e pede ATIVAR SQL. Faz novo backup PostgreSQL usando a
 credencial DPAPI ja existente, confere o manifesto/hash, desabilita o worker e
 aguarda terminar, sem Stop-Process/Stop-ScheduledTask para o worker. Desabilita

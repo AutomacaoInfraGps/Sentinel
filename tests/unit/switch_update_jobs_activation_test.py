@@ -13,7 +13,8 @@ SCRIPT = ROOT / 'scripts/database/activate_switch_update_jobs.ps1'
 @unittest.skipUnless(shutil.which('powershell.exe'), 'Windows PowerShell required')
 class SwitchJobsActivationTest(unittest.TestCase):
     def run_flow(self, *, resume=False, initialized=False, fail_load=False, fail_verify=False,
-                 fail_backup=False, fail_stop=False, busy=False, revision=1, partial=False, bad_flag=False):
+                 fail_backup=False, fail_stop=False, busy=False, revision=1, partial=False, bad_flag=False,
+                 batch=False):
         source = SCRIPT.read_text(encoding='utf-8')
         functions = source[source.index('function Invoke-JsonPython {'):source.index("$stage = 'preflight_tarefas'")]
         body = source[source.index("$stage = 'preflight_tarefas'"):]
@@ -27,6 +28,12 @@ class SwitchJobsActivationTest(unittest.TestCase):
             (root / 'python.exe').write_bytes(b'not executable')
             (root / 'source.sqlite3').write_bytes(b'original source')
             (root / 'environment.json').write_text('{}')
+            if batch:
+                shutil.copyfile(ROOT / 'executar_switch_update_worker.bat', root / 'executar_switch_update_worker.bat')
+                for environment in ('.venv31410', '.venv'):
+                    executable = root / environment / 'Scripts/python.exe'
+                    executable.parent.mkdir(parents=True)
+                    executable.write_bytes(b'not executable')
             folder = root / 'switch-jobs-cutover-20261218_120000_123'
             if resume:
                 folder.mkdir()
@@ -49,7 +56,7 @@ class SwitchJobsActivationTest(unittest.TestCase):
             setup = "Set-StrictMode -Version Latest\n$ErrorActionPreference='Stop'\n" + '\n'.join('$' + name + "='" + str(value).replace("'", "''") + "'"
                               for name, value in values.items())
             for name, value in dict(Retomar=resume, initialized=initialized, failLoad=fail_load,
-                    failVerify=fail_verify, failBackup=fail_backup, failStop=fail_stop, busy=busy).items():
+                    failVerify=fail_verify, failBackup=fail_backup, failStop=fail_stop, busy=busy, useBatch=batch).items():
                 setup += '\n$' + name + '=$' + str(value).lower()
             setup += '\n$revision=' + str(revision)
             setup += r'''
@@ -83,8 +90,9 @@ function Get-ScheduledTask {
  $enabled=if ($TaskName -eq 'AutomacaoWebStartup') {$script:webEnabled} else {$script:workerEnabled}
  return [pscustomobject]@{Principal=[pscustomobject]@{UserId='S-1-5-18'};
   Settings=[pscustomobject]@{Enabled=$enabled}; State=$(if ($busy) {'Running'} else {'Ready'});
-  Actions=@([pscustomobject]@{Execute=(Join-Path $root 'python.exe');
-   Arguments='-m services.switch_update_v01.worker';WorkingDirectory=$root})}
+  Actions=@([pscustomobject]@{Execute=$(if ($useBatch) {'cmd.exe'} else {Join-Path $root 'python.exe'});
+   Arguments=$(if ($useBatch) {'/c "'+ (Join-Path $root 'executar_switch_update_worker.bat') +'"'} else {'-m services.switch_update_v01.worker'});
+   WorkingDirectory=$(if ($useBatch) {''} else {$root})})}
 }
 function Disable-ScheduledTask {
  param($TaskName,$ErrorAction)
@@ -110,7 +118,11 @@ function Invoke-FakeService {
  if ($Action -eq 'stop' -and $failStop) {throw 'stop not confirmed'}
 }
 function Invoke-JsonPython {
- param($Script,[string[]]$Arguments)
+ param($Script,[string[]]$Arguments,$Interpreter=$python)
+ if ($Script -eq $migration) {
+  $script:calls.Add('worker-python:'+ $Interpreter)
+  return [pscustomobject]@{autoridade_inicializada=$script:initialized}
+ }
  $script:calls.Add('backup')
  if ($failBackup) {throw 'backup failed'}
  return [pscustomobject]@{backup_confirmado=$true;arquivo='sentinel-20261218T120000123456Z.dump'}
@@ -210,6 +222,14 @@ function Invoke-Migration {
         result = self.run_flow(resume=True, initialized=True, revision=7, bad_flag=True)
         self.assertNotIn('--apply', result['calls'])
         self.assertNotIn('--probe-primary', result['calls'])
+
+    def test_batch_with_both_environments_probes_web_python_before_load(self):
+        result = self.run_flow(batch=True)
+        probes = [call for call in result['calls'] if call.startswith('worker-python:')]
+        self.assertEqual(len(probes), 1, result)
+        self.assertTrue(probes[0].endswith(str(Path('.venv31410') / 'Scripts/python.exe')), result)
+        self.assertLess(result['calls'].index(probes[0]), result['calls'].index('--apply'))
+        self.assertTrue(result['initialized'] and result['config'], result)
 
 
 if __name__ == '__main__':
