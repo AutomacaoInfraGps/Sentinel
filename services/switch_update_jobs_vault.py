@@ -1,4 +1,4 @@
-"""Dedicated machine-DPAPI references for firmware jobs; inactive until integrated.
+"""Dedicated machine-DPAPI references for explicitly selected SQL firmware jobs.
 
 The directory must already have a restricted Windows ACL. This module never
 changes permissions, selects a backend, imports the scheduler or opens SQL.
@@ -155,6 +155,41 @@ class SwitchJobsVault:
     def username(self, ref):
         return self._read(ref, 'username')
 
+    def usernames(self, refs):
+        refs = tuple(dict.fromkeys(refs))
+        for ref in refs:
+            self._validate_ref(ref, 'username')
+        if not refs:
+            return {}
+        self._check_directory()
+        try:
+            values = self._store.get_many(refs)
+            if any(not isinstance(v, str) or not v or '\x00' in v for v in values.values()):
+                raise ValueError()
+            return values
+        except Exception:
+            raise SwitchJobsError('credenciais_pendentes') from None
+
+    def discard_passwords(self, refs):
+        """Called only after the SQL session proves final state under its fence."""
+        refs = tuple(dict.fromkeys(refs))
+        for ref in refs:
+            self._validate_ref(ref, 'password')
+        if not refs:
+            return 0
+        self._check_directory()
+        try:
+            with _InterprocessFileLock(self._store.lock_path):
+                payload = self._store._load_unlocked()
+                count = 0
+                for ref in refs:
+                    count += payload['entries'].pop(ref, None) is not None
+                if count:
+                    self._store._save_unlocked(payload)
+                return count
+        except Exception:
+            raise SwitchJobsError('credenciais_pendentes') from None
+
     def password_blob(self, ref):
         encoded = self._read(ref, 'password')
         try:
@@ -177,4 +212,6 @@ class SwitchJobsVault:
             raise SwitchJobsError('credenciais_pendentes') from None
 
     def verify_usernames(self, values):
-        return all(self.username(ref) == value for ref, value in values)
+        values = tuple(values)
+        resolved = self.usernames(ref for ref, _ in values)
+        return all(resolved[ref] == value for ref, value in values)

@@ -16,6 +16,7 @@ from uuid import uuid4
 from flask import Blueprint, Flask, abort, jsonify, render_template, request, session
 from flask_login import current_user
 from werkzeug.utils import secure_filename
+from services.switch_update_jobs_repository import SwitchJobsError
 
 try:  # pacote copiado para services/switch_update_v01 no Sentinel
     from .main import (
@@ -144,6 +145,14 @@ def create_switch_update_blueprint(
 
     def json_error(message: str, status: int):
         return jsonify({"success": False, "message": message}), status
+
+    @blueprint.errorhandler(SwitchJobsError)
+    def jobs_persistence_error(exc):
+        uncertain = getattr(exc, 'commit_uncertain', False) is True
+        message = ('Confirmacao SQL indisponivel. O agendamento pode ter sido gravado; '
+                   'confira o historico antes de repetir.' if uncertain else str(exc))
+        return jsonify({'success': False, 'code': exc.code, 'message': message,
+                        'commit_incerto': uncertain}), 409 if exc.code == 'conflito' else 503
 
     @blueprint.errorhandler(ScheduleConflictError)
     def conflict_error(exc):

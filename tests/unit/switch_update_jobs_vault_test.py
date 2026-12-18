@@ -115,6 +115,24 @@ class SwitchJobsVaultTest(unittest.TestCase):
         self.assertEqual(JobsMachineProtector._ENTROPY, b'ATT-Switches/scheduler/v0.1')
         self.assertEqual(JobsMachineProtector._PROTECT_FLAGS, 5)
 
+    def test_final_password_cleanup_keeps_historical_username(self):
+        user, password = self.vault.prepare_job('job-1', 'historical', b'blob')
+        self.assertEqual(self.vault.discard_passwords([password]), 1)
+        self.assertEqual(self.vault.discard_passwords([password]), 0)
+        self.assertEqual(self.vault.username(user), 'historical')
+        with self.assertRaises(SwitchJobsError):
+            self.vault.password_blob(password)
+        with self.assertRaises(SwitchJobsError):
+            self.vault.discard_passwords([user])
+
+    def test_username_batch_rechecks_policy_once_and_preserves_exact_values(self):
+        second = reference('job-2', 'username')
+        self.vault.prepare_usernames([(self.ref, ' a '), (second, 'b')])
+        from unittest.mock import Mock
+        self.vault._guard = Mock(return_value=True)
+        self.assertEqual(self.vault.usernames([self.ref, second]), {self.ref: ' a ', second: 'b'})
+        self.vault._guard.assert_called_once()
+
 
 if __name__ == '__main__':
     unittest.main()

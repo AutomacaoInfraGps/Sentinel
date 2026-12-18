@@ -1,8 +1,8 @@
 """Agendador persistente e seguro para atualizacoes de switches.
 
 Projetado para executar no servidor Windows que hospeda o Sentinel.
-Metadados ficam em SQLite; a senha fica cifrada pelo DPAPI da maquina Windows e e
-apagada do banco assim que o job termina, falha ou e cancelado.
+Metadados usam a autoridade explicitamente selecionada. No backend PostgreSQL,
+credenciais ficam em cofre DPAPI dedicado; SQLite permanece ate o corte validado.
 """
 
 from __future__ import annotations
@@ -28,6 +28,7 @@ from typing import Callable, Protocol
 import unicodedata
 from uuid import uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from services.switch_update_jobs_repository import SwitchJobsError
 
 try:  # pacote copiado para services/switch_update_v01 no Sentinel
     from .main import (
@@ -315,7 +316,14 @@ class SwitchUpdateScheduler:
                 "tzdata nao esta instalado; usando UTC-03:00. Instale requirements.txt no servidor."
             )
 
-    def _connect(self) -> sqlite3.Connection:
+    def _connect(self):
+        from services import switch_update_jobs_storage as jobs_storage
+        selected = jobs_storage.enabled()
+        if getattr(self, '_jobs_sql_selected', False) and not selected:
+            raise SwitchJobsError('conflito')
+        if selected:
+            self._jobs_sql_selected = True
+            return jobs_storage.connect()
         connection = sqlite3.connect(
             self.settings.database_path,
             timeout=30,
@@ -329,6 +337,11 @@ class SwitchUpdateScheduler:
         return connection
 
     def _initialize_database(self) -> None:
+        from services import switch_update_jobs_storage as jobs_storage
+        if jobs_storage.enabled():
+            with closing(self._connect()) as connection:
+                connection.execute('SELECT COUNT(*) FROM scheduled_updates').fetchone()
+            return
         with closing(self._connect()) as connection:
             connection.execute(
                 """
@@ -967,8 +980,9 @@ class SwitchUpdateScheduler:
                         assessment.decision,
                     ),
                 )
-        except Exception:
-            managed_path.unlink(missing_ok=True)
+        except Exception as error:
+            if not getattr(error, 'commit_uncertain', False):
+                managed_path.unlink(missing_ok=True)
             raise
         return self.get_draft(draft_id, owner=owner)
 
@@ -1177,8 +1191,9 @@ class SwitchUpdateScheduler:
                     ),
                 )
                 connection.commit()
-        except Exception:
-            managed_firmware.unlink(missing_ok=True)
+        except Exception as error:
+            if not getattr(error, 'commit_uncertain', False):
+                managed_firmware.unlink(missing_ok=True)
             raise
         finally:
             credential_blob = None
@@ -1188,9 +1203,7 @@ class SwitchUpdateScheduler:
 
     @staticmethod
     def _public_row(row: sqlite3.Row) -> dict:
-        data = dict(row)
-        data.pop("credential_blob", None)
-        data.pop("firmware_path", None)
+        data = {key: row[key] for key in row.keys() if key not in ('credential_blob', 'firmware_path')}
         scheduled = datetime.fromisoformat(data["scheduled_at_utc"])
         data["scheduled_at_brasilia"] = scheduled.astimezone(BRASILIA_TZ).isoformat(
             timespec="seconds"
@@ -1570,6 +1583,7 @@ class SwitchUpdateScheduler:
             pattern = f"%{normalized_search}%"
             params.extend((pattern, pattern, pattern))
         with closing(self._connect()) as connection:
+            connection.execute('BEGIN')
             total = int(
                 connection.execute(
                     f"SELECT COUNT(*) FROM scheduled_updates {where}", params
@@ -1586,6 +1600,7 @@ class SwitchUpdateScheduler:
                 """,
                 [*params, limit, offset],
             ).fetchall()
+            connection.commit()
         return {
             "items": [self._public_row(row) for row in rows],
             "total": total,
@@ -1714,6 +1729,7 @@ class SwitchUpdateScheduler:
     def recover_interrupted(self) -> int:
         """Nunca repete automaticamente um job que pode ter alterado o switch."""
         with closing(self._connect()) as connection:
+            connection.execute('BEGIN IMMEDIATE')
             rows = connection.execute(
                 "SELECT * FROM scheduled_updates WHERE status = 'running'"
             ).fetchall()
@@ -1747,6 +1763,7 @@ class SwitchUpdateScheduler:
                         for row in rows
                     ],
                 )
+            connection.commit()
         for row in rows:
             if row["firmware_path"]:
                 Path(row["firmware_path"]).unlink(missing_ok=True)
@@ -2167,6 +2184,11 @@ class SwitchUpdateScheduler:
                 confirmed_release,
             )
             job_logger.info("Orientação: nenhuma ação adicional é necessária.")
+        except SwitchJobsError:
+            # Preserve artifacts and running/review semantics when persistence
+            # is uncertain. Never classify SQL loss as a retryable device fault.
+            cleanup_artifacts = False
+            raise
         except UpdateNeedsReview as exc:
             message = concise_exception_message(exc)
             attempt_message = message
@@ -2318,6 +2340,11 @@ class SwitchUpdateScheduler:
         """Executa a manutencao segura usada pelos workers interno e externo."""
         self.cleanup_expired_drafts()
         self._cleanup_logs_if_due()
+        from services import switch_update_jobs_storage as jobs_storage
+        if jobs_storage.enabled() and time.monotonic() - getattr(self, '_last_credential_cleanup', -60) >= 60:
+            self._last_credential_cleanup = time.monotonic()
+            with closing(self._connect()) as connection:
+                connection.cleanup_final_passwords()
 
     def _loop(self) -> None:
         while not self._stop_event.is_set():

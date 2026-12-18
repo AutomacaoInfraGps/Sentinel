@@ -105,8 +105,8 @@ Ensaio informado pelo operador: 10 agendamentos (3 completed, 3 cancelled,
 transacional e rollback conferidos no banco restaurado isolado. Nenhum dado
 foi confirmado na producao e nenhum cofre persistente foi modificado.
 
-`services/switch_update_jobs_vault.py` prepara o cofre dedicado, ainda sem
-integracao ativa. Usa DPAPI de maquina e a entropy do agendador existente;
+`services/switch_update_jobs_vault.py` prepara o cofre dedicado, usado pelo
+agendador somente com selecao SQL explicita. Usa DPAPI de maquina e a entropy do agendador existente;
 nao mistura o arquivo com o cofre CurrentUser do restante do Sentinel.
 Exige pasta previamente restrita por ACL a conta atual, SYSTEM e Administrators,
 verifica owner/ACL dos arquivos e rejeita redirecionamentos. Acesso do worker
@@ -119,7 +119,7 @@ protegido pelo agendador e encapsulado sem descriptografar a senha. Referencias
 preparadas sao preservadas em rollback/commit incerto; nao apagar automaticamente
 uma credencial que possa ter sido referenciada pelo banco.
 
-`services/switch_update_jobs_session.py` e um adaptador inativo para o SQL
+`services/switch_update_jobs_session.py` e um adaptador para o SQL
 existente do scheduler. Traduz nomes/parametros, preserva acesso a linhas por
 nome ou posicao, exige autoridade inicializada e usa o mesmo advisory lock de
 051 em transacoes de escrita. BEGIN IMMEDIATE mantem o lock ate commit/rollback;
@@ -128,15 +128,19 @@ enviadas nas colunas de credenciais. Nao abre SQLite ou cria flag de backend.
 
 Os testes locais cobrem erros/commit incerto, lote atomico, cofre idempotente,
 contrato de linhas e transacoes, alem dos testes atuais de scheduler/worker/rotas.
-O adaptador ainda requer ensaio PostgreSQL nativo dos fluxos de execucao e
-concorrencia. Isso e diferente do ensaio de conversao de historico ja concluido.
-Ainda faltam integracao ativa, retirada de senhas apos conclusao SQL confirmada,
-verificacao do custo de leitura do cofre e validacao da conta do worker.
+O ensaio nativo da sessao foi confirmado no banco isolado
+`sentinel_switch_jobs_rehearsal_20261218_104729_179`: commit/releitura, rollback,
+disputa entre conexoes, host duplicado, contador e DPAPI conferidos com permissoes
+collector. A selecao SQL de producao e a conta do worker ainda nao foram alteradas.
 
-O conjunto local dessa preparacao passou em 108 testes, incluindo os testes
-existentes do scheduler, worker e backend. Isso nao substitui o ensaio nativo.
+O ensaio da sessao nao substitui a conferencia dos fluxos completos do scheduler.
+Na entrega da integracao passaram 184 testes locais direcionados de persistencia,
+scheduler, worker, backend HTTP, executor e leitores de inventario. A suite de
+frontend que importa web_config integralmente nao foi executada nesse harness:
+ela exige a configuracao completa da aplicacao; o stub local nao possui
+REPLICACAO_JSON. O ensaio nativo abaixo e a proxima conferencia operacional.
 
-### Proximo ensaio: sessao SQL e cofre sinteticos
+### Ensaio da sessao SQL e cofre sinteticos (ja confirmado)
 
 ```powershell
 Set-Location 'C:\Automacao'
@@ -160,12 +164,57 @@ somente no banco novo. Nao importa o scheduler, executa jobs ou consulta switche
 Nao cobre ainda regras CORE, retry/recovery do scheduler completo, contas do
 worker ou limpeza de senha na producao. Web, worker e backend ficam como estavam.
 
-Esta preparacao NAO muda _connect, o banco SQLite, as rotas ou o worker. Nao
-executar 051 em producao nesta etapa. Ainda precisamos preparar o armazenamento
-DPAPI das referencias, o adaptador SQL do agendador, consultas do historico e
-reivindicacao atomica de jobs/concorrencia, preservando as regras atuais.
-Conferir tambem artefatos/logs, acesso aos arquivos e limpeza/retencao, sem
-declarar que copiar seus caminhos migrou seus conteudos.
+### Integracao do scheduler com selecao explicita
+
+`switch_update_jobs_storage.py` exige os dois arquivos de selecao, validos e sem
+chaves duplicadas, Rigel/producao e inventario 050 ja selecionado. Com ambos
+ausentes mantem o comportamento anterior; selecao parcial, invalida ou falha SQL
+interrompe a operacao, sem SQLite. Um objeto scheduler que ja selecionou SQL
+recusa tambem o desaparecimento posterior de ambos os arquivos.
+
+O bootstrap SQL confere a autoridade existente em vez de executar DDL SQLite.
+Web e worker usam o mesmo `_connect`; nenhum arquivo de selecao e criado por
+esta entrega. O historico usa uma transacao de leitura para contagem e pagina;
+os usuarios sao resolvidos em lote por consulta, sem cache global de plaintext.
+A serializacao publica nao solicita o blob de senha apenas para remove-lo depois.
+
+A recuperacao de interrupcao atualiza job e tentativas na mesma transacao.
+Commit incerto na criacao preserva o firmware/rascunho; erro de persistencia na
+execucao preserva artefatos e nao vira falha de switch com retry automatico.
+O blueprint devolve JSON 409 para conflito e 503 para indisponibilidade SQL;
+um commit incerto e informado como possivelmente gravado, sem sugerir repeticao.
+
+Depois de um commit confirmado que retira a referencia de senha, uma nova
+transacao adquire o fence e confere estado final/revisao e referencia NULL antes
+de apagar apenas a senha do cofre. Username historico permanece. Falha de limpeza
+gera aviso e nova tentativa na manutencao (intervalo minimo 60s); nao transforma
+uma acao SQL ja confirmada em erro de gravacao para o chamador.
+
+### Proximo ensaio: fluxos completos com execucao simulada
+
+```powershell
+Set-Location 'C:\Automacao'
+$py = Join-Path (Get-Location).Path '.venv31410\Scripts\python.exe'
+& $py -B -X utf8 scripts/database/rehearse_switch_jobs_scheduler.py
+```
+
+Pede senha SQL de sentinel_admin. Cria outro banco/cofre privado sintetico com
+o mesmo isolamento do ensaio anterior. Usa os metodos reais do scheduler e SQL
+051 com role collector; somente assessor, validacao de acesso, executor e
+registro do inventario 050 sao substituidos por funcoes sinteticas. Nao importa
+web_config, inicia worker ou thread, altera flags ou consulta equipamentos.
+
+Confere criacao, cancelamento, rascunhos/expiracao, CORE esperando revisao,
+recuperacao, tres tentativas de CORE, sucesso/falha/revisao, historico/filtro,
+remocao final de senhas DPAPI, ausencia de SQLite e modelo normalizado final.
+Os artefatos falsos ficam em pasta irma do cofre, ambos com ACL privada. Logs,
+arquivos, banco e cofre de ensaio sao mantidos para conferencia. Nenhum job real
+e executado e o inventario 050 de producao nao recebe resultados ficticios.
+
+Nao executar 051 ou criar selecao SQL em producao nesta etapa. Ainda conferir
+conta/acesso do worker, preparar usernames historicos no cofre, carga de producao
+e ativacao coordenada. Artefatos/logs continuam arquivos; copiar seus caminhos
+nao migra seus conteudos, conforme a matriz de escopo integral.
 
 Antes do corte: ensaio SQL isolado com copia congelada, comparacao de todos os
 campos e rollback; verificacao de leitores/escritores e credenciais; backup;

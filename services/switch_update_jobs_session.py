@@ -1,15 +1,18 @@
-"""Inactive PostgreSQL session for the scheduler's existing SQL contract.
+"""PostgreSQL session for the scheduler's existing SQL contract.
 
 Only application-owned query text belongs here. Values always remain bound
 parameters. No SQLite database is opened and no backend flag is changed.
 """
 
 from collections.abc import Mapping
+import logging
 import re
 
 from services.switch_update_jobs_repository import (
-    LOCK, READ_MARKER, SwitchJobsError, _default_connection,
+    LOCK, READ_MARKER, SwitchJobsError, _default_connection, reference,
 )
+
+LOGGER = logging.getLogger(__name__)
 
 TABLE_NAMES = {
     'scheduled_updates': 'operacional.switch_update_jobs',
@@ -44,11 +47,12 @@ def translate(query, parameters):
 
 
 class JobsRow(Mapping):
-    def __init__(self, names, values, vault):
+    def __init__(self, names, values, vault, usernames=None):
         self._names = tuple({'username_ref': 'username', 'credential_ref': 'credential_blob'}.get(n, n)
                             for n in names)
         self._values = dict(zip(self._names, values))
         self._vault = vault
+        self._usernames = usernames
 
     def __iter__(self):
         return iter(self._names)
@@ -61,6 +65,8 @@ class JobsRow(Mapping):
             key = self._names[key]
         value = self._values[key]
         if key == 'username':
+            if value is not None and self._usernames is not None:
+                return self._usernames[value]
             return self._vault.username(value) if value is not None else ''
         if key == 'credential_blob':
             return self._vault.password_blob(value) if value is not None else None
@@ -88,7 +94,7 @@ class SwitchJobsSession:
     Closing an explicit uncommitted transaction always rolls it back. Newly
     prepared vault entries are retained on rollback or uncertain commit, so a
     connection failure never deletes credentials possibly referenced by SQL.
-    Password retention cleanup is a separate, still-required integration step.
+    Password cleanup runs only after confirmed commit and a new fenced SQL proof.
     """
     def __init__(self, vault, *, connection_factory=None, identity_validator=None):
         self.vault = vault
@@ -96,6 +102,7 @@ class SwitchJobsSession:
         self.closed = False
         self._context = None
         self._connection = None
+        self._cleanup_needed = False
         self.identity_validator = identity_validator
         try:
             self._context = (connection_factory or _default_connection)(read_only=False)
@@ -154,11 +161,11 @@ class SwitchJobsSession:
         if self.closed:
             raise SwitchJobsError()
         try:
-            if query.strip().upper() == 'BEGIN IMMEDIATE':
+            if query.strip().upper() in ('BEGIN IMMEDIATE', 'BEGIN'):
                 if self.explicit:
                     raise SwitchJobsError('conflito')
                 with self._connection.cursor() as cursor:
-                    self._begin(cursor, write=True)
+                    self._begin(cursor, write=query.strip().upper() == 'BEGIN IMMEDIATE')
                 self.explicit = True
                 return Result()
             sql = translate(query, parameters)
@@ -170,13 +177,20 @@ class SwitchJobsSession:
                 cursor.execute(sql, parameters)
                 count = cursor.rowcount
                 names = tuple(item.name for item in cursor.description) if cursor.description else ()
-                rows = [JobsRow(names, values, self.vault) for values in cursor.fetchall()] if names else []
+                values = cursor.fetchall() if names else []
+                usernames = None
+                if 'username_ref' in names:
+                    position = names.index('username_ref')
+                    usernames = self.vault.usernames(row[position] for row in values if row[position] is not None)
+                rows = [JobsRow(names, row, self.vault, usernames) for row in values]
                 if write and count > 0:
                     cursor.execute('UPDATE operacional.switch_update_jobs_runtime SET revisao=revisao+1 WHERE id=1')
                     if cursor.rowcount != 1:
                         raise SwitchJobsError('nao_inicializado')
+                    if re.search(r'\bcredential_blob\s*=\s*NULL\b', query, re.I):
+                        self._cleanup_needed = True
             if not self.explicit:
-                self._connection.commit()
+                self.commit()
             return Result(rows, count)
         except Exception as error:
             self.rollback()
@@ -205,7 +219,31 @@ class SwitchJobsSession:
         except Exception:
             # Do not touch the vault: the server might have committed already.
             self.rollback()
-            raise SwitchJobsError() from None
+            error = SwitchJobsError()
+            error.commit_uncertain = True
+            raise error from None
+        if self._cleanup_needed:
+            self._cleanup_needed = False
+            self.cleanup_final_passwords()
+
+    def cleanup_final_passwords(self):
+        if self.explicit:
+            raise SwitchJobsError('conflito')
+        try:
+            with self._connection.cursor() as cursor:
+                self._begin(cursor, write=True)
+                cursor.execute("SELECT id FROM operacional.switch_update_jobs WHERE credential_ref IS NULL "
+                               "AND status IN ('completed','failed','cancelled','reviewed','needs_review')")
+                refs = [reference(row[0], 'password') for row in cursor.fetchall()]
+                self.vault.discard_passwords(refs)
+            self._connection.commit()
+            return True
+        except Exception:
+            self.rollback()
+            # The SQL action has committed. Do not make callers delete firmware
+            # or retry the action by reporting this cleanup failure as a write failure.
+            LOGGER.warning('Limpeza DPAPI de senhas finais pendente; gravacao SQL ja confirmada.')
+            return False
 
     def rollback(self):
         try:
@@ -214,6 +252,7 @@ class SwitchJobsSession:
         except Exception:
             pass
         self.explicit = False
+        self._cleanup_needed = False
 
     def close(self):
         if not self.closed:

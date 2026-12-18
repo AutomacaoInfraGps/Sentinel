@@ -1,6 +1,7 @@
 from contextlib import contextmanager
 from types import SimpleNamespace
 import unittest
+from unittest.mock import Mock
 
 from services.switch_update_jobs_repository import READ_MARKER, SwitchJobsError
 from services.switch_update_jobs_session import SwitchJobsSession, JobsRow, translate
@@ -19,6 +20,12 @@ class Vault:
 
     def password_blob(self, ref):
         return b'opaque-dpapi'
+
+    def usernames(self, refs):
+        return {ref: self.username(ref) for ref in refs}
+
+    def discard_passwords(self, refs):
+        self.discarded = tuple(refs)
 
 
 class Connection:
@@ -146,6 +153,7 @@ class SwitchJobsSessionTest(unittest.TestCase):
         self.assertNotIn('PRIVATE', str(caught.exception))
         self.assertEqual(len(self.vault.prepared), 1)
         self.assertFalse(self.session.explicit)
+        self.assertTrue(caught.exception.commit_uncertain)
 
     def test_write_error_is_sanitized_and_transaction_rolled_back(self):
         self.db.fail_write = True
@@ -167,6 +175,40 @@ class SwitchJobsSessionTest(unittest.TestCase):
         self.session.executemany('DELETE FROM firmware_drafts WHERE id=?', [('a',), ('b',)])
         self.assertEqual(sum(sql == 'commit' for sql, _ in self.db.events), 1)
         self.assertEqual(sum('pg_advisory' in sql for sql, _ in self.db.events), 1)
+
+    def test_password_removal_happens_after_commit_and_new_fenced_final_state_proof(self):
+        self.db.answer, self.db.names = [('j1',)], ['id']
+        self.session.execute("UPDATE scheduled_updates SET status='cancelled',credential_blob=NULL WHERE id=?", ('j1',))
+        self.assertEqual(self.vault.discarded, ('sentinel/switch-updates/job/j1/password',))
+        commits = [i for i, (sql, _) in enumerate(self.db.events) if sql == 'commit']
+        proof = next(i for i, (sql, _) in enumerate(self.db.events)
+                     if sql.startswith('SELECT id') and 'credential_ref IS NULL' in sql)
+        self.assertLess(commits[0], proof)
+        self.assertEqual(sum('pg_advisory' in sql for sql, _ in self.db.events), 2)
+
+    def test_cancel_rollback_never_deletes_password(self):
+        self.session.execute('BEGIN IMMEDIATE')
+        self.session.execute('UPDATE scheduled_updates SET credential_blob=NULL WHERE id=?', ('j1',))
+        self.session.rollback()
+        self.assertFalse(hasattr(self.vault, 'discarded'))
+
+    def test_cleanup_failure_does_not_report_committed_sql_action_as_failed(self):
+        self.vault.discard_passwords = Mock(side_effect=RuntimeError('PRIVATE'))
+        with self.assertLogs('services.switch_update_jobs_session', level='WARNING') as log:
+            result = self.session.execute('UPDATE scheduled_updates SET credential_blob=NULL WHERE id=?', ('j1',))
+        self.assertEqual(result.rowcount, 1)
+        self.assertNotIn('PRIVATE', str(log.output))
+        self.assertTrue(any(sql == 'commit' for sql, _ in self.db.events))
+
+    def test_usernames_resolved_as_one_query_local_batch(self):
+        self.db.answer = [('j1', 'ref1', None), ('j2', 'ref2', None)]
+        self.db.names = ['id', 'username_ref', 'credential_ref']
+        self.vault.usernames = Mock(wraps=self.vault.usernames)
+        self.vault.password_blob = Mock(side_effect=AssertionError('should not decrypt'))
+        rows = self.session.execute('SELECT * FROM scheduled_updates').fetchall()
+        self.assertEqual([row['username'] for row in rows], ['private-user', 'private-user'])
+        self.vault.usernames.assert_called_once()
+        self.vault.password_blob.assert_not_called()
 
     def test_rows_preserve_dictionary_and_positional_contract(self):
         row = JobsRow(('id', 'username_ref', 'credential_ref'), ('j1', 'user-ref', 'password-ref'), self.vault)

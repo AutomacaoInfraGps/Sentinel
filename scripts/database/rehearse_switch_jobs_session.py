@@ -115,7 +115,7 @@ Set-Acl -LiteralPath $env:SENTINEL_JOBS_REHEARSAL_DIRECTORY -AclObject $acl
     require(result.returncode == 0)
 
 
-def run(connect, password, progress):
+def run(connect, password, progress, *, extra_probe=None):
     # There is deliberately no parameter accepting a destination database name.
     now = datetime.now(timezone.utc)
     suffix = now.strftime('%Y%m%d_%H%M%S_') + f'{now.microsecond // 1000:03d}'
@@ -157,6 +157,9 @@ def run(connect, password, progress):
         empty, verify_source=lambda: True, verify_references=lambda refs: not refs)
     progress['stage'] = 'transacoes_sinteticas'
     checks = exercise(factory, validator, vault)
+    if extra_probe is not None:
+        progress['stage'] = 'fluxos_scheduler_sintetico'
+        checks.update(extra_probe(factory, validator, vault, directory))
     return {'modo': 'ensaio_nativo_sessao_firmware', **checks, 'banco_isolado': database,
             'dados_sinteticos_confirmados_somente_no_isolado': True,
             'permissoes_collector_exercitadas': True, 'cofre_producao_alterado': False,
