@@ -90,6 +90,12 @@ worker; running=0 nao e suficiente para autorizar corte posterior.
 
 ## Criterio de encerramento
 
+A fonte de firmware no Rigel foi conferida: dez agendamentos encerrados e dez
+tentativas, sem rascunhos, jobs ativos ou blobs de senha retidos naquele snapshot.
+A preparacao de 051 e a simulacao correspondente estao em
+[SENTINEL_POSTGRESQL_AGENDAMENTOS_FIRMWARE.md](SENTINEL_POSTGRESQL_AGENDAMENTOS_FIRMWARE.md).
+O backend de agendamentos ainda nao foi trocado; essa preparacao nao encerra a pendencia.
+
 So afirmar persistencia integral quando toda fronteira operacional levantada
 tiver seu destino e seus fluxos ativos conferidos no Rigel, com as duas excecoes
 autorizadas. Manter testes de regressao e verificacao de backup/restauracao.
