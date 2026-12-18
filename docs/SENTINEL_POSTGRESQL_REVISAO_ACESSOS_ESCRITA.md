@@ -113,3 +113,38 @@ e rollback do modelo de repositorio. O SQL nativo ainda aguarda ensaio isolado.
 Este passo nao encerra manifests/documentos, arquivos de controle, agenda,
 executor e retencao. A matriz integral continua registrando AlertAD, SofIA,
 permissoes e demais fronteiras pendentes.
+
+## Ensaio nativo isolado preparado
+
+A simulacao integral executada no Rigel confirmou nove jobs (oito failed, um
+completed), cinco execucoes FALHA, todas com job por ID exato, e quatro metadados
+Automate. Nao encontrou marcadores bloqueantes e a segunda leitura conferiu.
+Digest revisado: `29b7afb929b84788927dd2c62546f4086b0bb0774f5786833efd4a50fcb51dce`.
+
+```powershell
+Set-Location 'C:\Automacao'
+$py = Join-Path (Get-Location).Path '.venv31410\Scripts\python.exe'
+& $py -B -X utf8 scripts/database/rehearse_access_review_history.py `
+    --expected-digest '29b7afb929b84788927dd2c62546f4086b0bb0774f5786833efd4a50fcb51dce'
+if ($LASTEXITCODE -ne 0) { throw 'Ensaio nao confirmado. Envie o retorno.' }
+```
+
+Solicita a senha SQL de sentinel_admin pelo popup existente. Cria um banco novo
+`sentinel_access_review_rehearsal_<data_hora_ms>` a partir de template0, inicialmente
+sem conexoes, revoga acesso PUBLIC antes de abri-lo e aplica a DDL 052 somente
+nele. Nao aceita nome de destino informado pelo operador nem reutiliza banco.
+Confere instancia, porta, data_directory, proprietario e ACL antes da carga.
+As roles existentes sao utilizadas, sem alterar roles globais.
+
+A transacao da carga usa SET LOCAL ROLE sentinel_collector para exercer as
+permissoes da DDL. Confere os textos integrais apos INSERT, verifica as fontes
+antes/depois e sempre executa rollback/close, inclusive em erro. Outra conexao
+confere que as tres tabelas estao vazias. O schema vazio e o banco isolado sao
+mantidos para diagnostico; dados reais nao sao confirmados por commit. O ensaio
+nao restaura backup, consulta equipamentos, inicia jobs/PAD ou altera tarefas,
+backend, documentos e manifests. Fontes SQLite continuam somente leitura.
+
+Oito testes adicionais exercitam o fluxo, a recusa de destino arbitrario,
+rollback em erro, conferencia final e diagnostico sanitizado. A confirmacao do
+PostgreSQL nativo depende do retorno desse comando no Rigel. Mesmo com sucesso,
+integracao do runtime, manutencao e corte de producao continuam pendentes.
