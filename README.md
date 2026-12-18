@@ -77,9 +77,10 @@ As pendencias regionais e os nomes Microsoft sao tratados numa consulta unificad
 das 12h30, com exclusao por nome somente apos mais de seis horas de criacao no AD.
 Executam de forma independente do frontend, com simulacao por padrao, diario
 privado, limites de alteracoes e fila Graph para alertas e resumo mensal.
-Uma baseline renovada pelos hostnames nas pastas Computadores das regionais
-associa siglas aos grupos delegados na aba Security, incluindo estados
-intermediarios. Nenhuma tarefa ou alteracao AD e ativada pela aplicacao.
+Na V1, todos os alertas e relatorios seguem somente para Infra, sem baseline
+ou encaminhamento para grupos regionais. A baseline e as decisoes regionais
+ficam reservadas em `services/ad_maintenance/v2`. Nenhuma tarefa ou alteracao
+AD e ativada pela aplicacao.
 
 ### Regionais
 

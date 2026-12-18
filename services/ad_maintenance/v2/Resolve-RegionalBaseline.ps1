@@ -13,7 +13,8 @@ param(
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
-Import-Module (Join-Path $PSScriptRoot 'AdMaintenance.psm1') -Force
+Import-Module (Join-Path $PSScriptRoot '..\AdMaintenance.psm1')
+Import-Module (Join-Path $PSScriptRoot 'RegionalBaseline.psm1') -Force
 $state=(Resolve-Path -LiteralPath $StatePath -ErrorAction Stop).Path
 $lock=[IO.File]::Open((Join-Path $state 'execution.lock'),'OpenOrCreate','ReadWrite','None')
 try {

@@ -26,16 +26,28 @@ def ingest(db, state, config, *, today=None, monthly=False):
     today = today or date.today()
     db.execute('CREATE TABLE IF NOT EXISTS deliveries (id TEXT PRIMARY KEY, payload TEXT NOT NULL, sent INTEGER NOT NULL DEFAULT 0)')
     notices = read_events(state / 'outbox.jsonl')
-    baseline_path = state / 'baseline-regionais.json'
-    live_requests = set()
-    if baseline_path.exists():
-        baseline = json.loads(baseline_path.read_text(encoding='utf-8-sig'))
-        live_requests = {'regional-resolution/' + request['Id'] for request in baseline.get('Requests', [])}
-    # Decisions or changed candidates invalidate queued administrative requests.
+    infra = sorted({address.strip() for address in config['InfraEmails'] if isinstance(address, str) and address.strip()})
+    if not infra:
+        raise ValueError('Configure InfraEmails antes de preparar ou enviar entregas')
+    # V1 routes only to Infra, including deliveries queued before the scope changed.
     for key, raw in db.execute('SELECT id,payload FROM deliveries WHERE sent=0').fetchall():
         notice = json.loads(raw)
-        if notice['Kind'].startswith('RegionalResolution/') and notice['Id'] not in live_requests:
-            db.execute('DELETE FROM deliveries WHERE id=?', (key,))
+        if notice['Kind'].startswith('RegionalResolution/'):
+            db.execute('DELETE FROM deliveries WHERE id=? AND sent=0', (key,))
+            continue
+        notice = dict(notice, To=infra, Cc=[])
+        if notice['Channel'] == 'email':
+            db.execute('UPDATE deliveries SET payload=? WHERE id=? AND sent=0', (json.dumps(notice), key))
+        elif notice['Channel'] == 'teams':
+            if db.execute('DELETE FROM deliveries WHERE id=? AND sent=0', (key,)).rowcount == 0:
+                continue  # Another dispatcher confirmed this delivery after the pending read.
+            for recipient in infra:
+                payload = dict(notice, Recipient=recipient)
+                destination = f"{notice['Id']}/teams/{recipient}/{notice.get('Part', 1)}"
+                db.execute('INSERT OR IGNORE INTO deliveries(id,payload) VALUES (?,?)',
+                           (destination, json.dumps(payload)))
+        else:
+            raise ValueError('Canal invalido na fila')
     if monthly and today.day == 1:
         start = (today.replace(day=1) - timedelta(days=1)).replace(day=1)
         events = [e for e in read_events(state / 'actions.jsonl')
@@ -49,8 +61,9 @@ def ingest(db, state, config, *, today=None, monthly=False):
     for notice in notices:
         if notice['Preview']:
             continue
-        if notice['Kind'].startswith('RegionalResolution/') and notice['Id'] not in live_requests:
+        if notice['Kind'].startswith('RegionalResolution/'):
             continue
+        notice = dict(notice, To=infra, Cc=[])
         for channel in config['Channels']:
             if channel not in ('email', 'teams'):
                 raise ValueError('Canal invalido')
@@ -68,10 +81,8 @@ def ingest(db, state, config, *, today=None, monthly=False):
 
 def message(notice):
     intro = ''
-    if notice['Kind'].startswith('RegionalResolution/'):
-        intro = 'Decisao administrativa necessaria para a baseline regional. Escolha uma das opcoes ou informe outro grupo e regional pelo comando administrativo. Nao responda com comandos neste e-mail/Teams.'
     if notice['Kind'].startswith('RegionalPending/'):
-        intro = 'Computadores pendentes em Regionais/Computadores. Solicitar revisao e movimentacao para a pasta Computadores da regional correta, com Infra em copia. Essa localizacao nao comprova ausencia de GPO.'
+        intro = 'Computadores pendentes em Regionais/Computadores. Relatorio destinado somente a Infra para revisao e movimentacao. Essa localizacao nao comprova ausencia de GPO.'
     if notice['Kind'].startswith('UnknownHostname/'):
         intro = 'Computadores com hostname desconhecido na consulta unificada. Revisao solicitada a Infra; nenhuma exclusao por nome desconhecido.'
     if notice['Kind'].startswith('CreationUnknown/'):

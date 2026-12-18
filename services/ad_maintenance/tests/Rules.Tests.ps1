@@ -2,6 +2,7 @@ $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
 $root=Split-Path $PSScriptRoot
 Import-Module (Join-Path $root 'AdMaintenance.psm1') -Force
+Import-Module (Join-Path $root 'v2/RegionalBaseline.psm1') -Force
 $script:checks=0
 function Assert($Condition,[string]$Message) { if (-not $Condition) { throw $Message }; $script:checks++ }
 function LocalFileTime([datetime]$Date) { [datetime]::SpecifyKind($Date,[DateTimeKind]::Local).ToFileTimeUtc() }
@@ -75,7 +76,10 @@ function Get-ADObject {
         }
         return [pscustomobject]@{DistinguishedName=$Identity; nTSecurityDescriptor=$descriptor}
     }
-    if ($SearchScope -eq 'OneLevel') { return $global:RegionalRoots }
+    if ($SearchScope -eq 'OneLevel') {
+        if ($SearchBase -eq 'DC=example,DC=invalid') { return $global:RegionalRoots }
+        return @($global:ComputerFolders | Where-Object { ($_.DistinguishedName -split ',',2)[1] -eq $SearchBase })
+    }
     return $global:ComputerFolders
 }
 function Get-ADGroupMember {
@@ -383,7 +387,7 @@ Export-ModuleMember -Function *
     $userSummary=Get-Content (Join-Path $usersOnlyReport 'resumo.json') -Raw | ConvertFrom-Json
     Assert ($userSummary.ColetaADCompleta -and $userSummary.Escopo -eq 'SomenteUsuarios' -and $userSummary.Usuarios -eq 1 -and $userSummary.Computadores -eq 0) 'modo usuarios coleta apenas usuarios sem dependencia da estrutura regional'
     Assert ($userSummary.PagerInvalido -eq 0 -and $global:AdUserFixtures[0].pager -ceq '543D  003710') 'Pager alfanumerico correto nao gera alerta e permanece intacto na coleta'
-    Assert ($global:WideQueries -eq $wideBeforeUsers -and $global:LastGroupBase -eq $groupBaseBefore -and -not $userSummary.BaselineRegionalAtualizada -and -not (Test-Path (Join-Path $usersOnlyReport 'baseline-regionais.json'))) 'modo usuarios nao consulta computadores grupos nem publica baseline'
+    Assert ($global:WideQueries -eq $wideBeforeUsers -and $global:LastGroupBase -eq $groupBaseBefore -and $userSummary.BaselineAdiadaV2 -and -not (Test-Path (Join-Path $usersOnlyReport 'baseline-regionais.json'))) 'modo usuarios nao consulta computadores grupos nem publica baseline'
     Assert ((Test-Path (Join-Path $usersOnlyReport 'pagers-invalidos.csv')) -and -not $userSummary.HostnameMicrosoftAvaliado -and -not $userSummary.ConsultaPastaPendenteCompleta) 'modo usuarios exporta relatorio Pager com escopo correto'
     $global:RejectWideQueries=$false; $global:FailRegionalRoot=$false; $global:AdUserFixtures[0].pager=$savedPager
     $report=Join-Path $temp 'complete'
@@ -392,9 +396,8 @@ Export-ModuleMember -Function *
     Assert ($summary.ColetaADCompleta -and $summary.Usuarios -eq 1 -and $summary.Computadores -eq 7) 'coleta completa preserva escopo de usuarios e computadores'
     Assert ($summary.ComputadoresNaPastaPendente -eq 1 -and $summary.ConsultaPastaPendenteCompleta) 'resumo localiza pendencia real no container'
     $baselineFile=Join-Path $report 'baseline-regionais.json'
-    $savedBaseline=Get-Content $baselineFile -Raw | ConvertFrom-Json
-    Assert ($summary.BaselineRegionalAtualizada -and $savedBaseline.Entries[0].Prefix -eq 'EST') 'coleta completa persiste baseline no relatorio privado'
-    Assert ((Test-Path (Join-Path $report 'grupos-suporte-descobertos.csv')) -and $summary.GruposSuporteEncontrados -eq 1) 'diagnostico dos grupos e salvo sem expor membros'
+    Assert ($summary.BaselineAdiadaV2 -and -not (Test-Path $baselineFile)) 'coleta V1 nao publica baseline'
+    Assert (-not (Test-Path (Join-Path $report 'grupos-suporte-descobertos.csv')) -and $summary.Encaminhamento -eq 'SomenteInfra') 'coleta V1 nao gera diagnostico de grupos e encaminha apenas para Infra'
     Assert ($summary.ExcluiriaPorInatividade -eq 1 -and $summary.ExcluiriaPorHostname -eq 1 -and $summary.CandidatosComAmbosMotivos -eq 1) 'motivos sem duplicar exclusao'
     Assert ($summary.LoteUsuariosBloqueado -and $summary.LoteComputadoresBloqueado) 'limites padrao bloqueiam lotes percentuais'
     Assert ($global:Writes -eq 0 -and $global:Deletes -eq 0) 'diagnostico nunca altera AD'
@@ -402,7 +405,7 @@ Export-ModuleMember -Function *
     Assert ($pending.Count -eq 1 -and $pending[0].Computador -eq 'EST-DEF456') 'CSV nao inclui OU homonima nem subpasta'
     $alerts=Get-Content (Join-Path $report 'previa-alertas.json') -Raw | ConvertFrom-Json
     $notice=@($alerts | Where-Object Tipo -eq 'ComputadoresPendentes')[0]
-    Assert ($notice.Para[0] -eq 'support@example.invalid' -and $notice.Cc[0] -eq 'infra@example.invalid' -and -not $notice.Enviado) 'previa alerta suporte com Infra em copia'
+    Assert ($notice.Para[0] -eq 'infra@example.invalid' -and $notice.Cc.Count -eq 0 -and -not $notice.Enviado) 'previa V1 alerta somente Infra'
     $csvUsers=@(Import-Csv (Join-Path $report 'usuarios.csv') -Delimiter ';')
     $monthly=Get-Content (Join-Path $report 'previa-mensal.json') -Raw | ConvertFrom-Json
     Assert ($csvUsers[0].Usuario -eq "'=synthetic" -and $monthly.Acoes[0].Nome -eq '=synthetic') 'CSV seguro sem modificar JSON'
@@ -417,6 +420,9 @@ Export-ModuleMember -Function *
     $unsafe=@($ast.FindAll({param($node) $node -is [Management.Automation.Language.CommandAst] -and
         $node.GetCommandName() -match '^(Set|New|Remove|Disable|Enable|Move|Rename|Add|Clear|Restore)-AD|^(Start-Job|New-CimSession|Get-CimInstance|Get-GPResultantSetOfPolicy|Register-ScheduledTask|Invoke-RestMethod|Send-MailMessage)$'},$true))
     Assert ($unsafe.Count -eq 0 -and $parseErrors.Count -eq 0) 'script sem mutacao AD nem sondagens remotas'
+    $v2Calls=@($ast.FindAll({param($node) $node -is [Management.Automation.Language.CommandAst] -and
+        $node.GetCommandName() -match '^(Get-Regional|Get-SupportGroup|Read-Regional|Write-Regional|Merge-Regional|Resolve-SharedRegional)'},$true))
+    Assert ($v2Calls.Count -eq 0) 'script autonomo V1 nao inclui chamadas de baseline V2'
     $only=Join-Path $temp 'only-default'
     $queriesBefore=$global:UserQueries; $wideBefore=$global:WideQueries; $global:RejectWideQueries=$true
     & $standalone -OnlyDefaultContainer -OutputPath $only | Out-Null
@@ -469,19 +475,19 @@ Export-ModuleMember -Function *
     & $runner -ConfigPath $configPath -StatePath $temp -Routine Computers | Out-Null
     $queue=Get-Content (Join-Path $temp 'outbox.jsonl') | ForEach-Object { $_ | ConvertFrom-Json }
     $routed=@($queue | Where-Object { $_.Kind -like 'RegionalPending/*' })[0]
-    Assert ($routed.Preview -and $routed.To[0] -eq 'support@example.invalid' -and $routed.Cc[0] -eq 'infra@example.invalid') 'executor monitora Computers com roteamento regional'
+    Assert ($routed.Preview -and $routed.To[0] -eq 'infra@example.invalid' -and $routed.Cc.Count -eq 0) 'executor V1 monitora pendencias com destino somente Infra'
     & $runner -ConfigPath $configPath -StatePath $temp -Routine Computers -Apply -WhatIf | Out-Null
     $previewQueue=@(Get-Content (Join-Path $temp 'outbox.jsonl') | ForEach-Object { $_ | ConvertFrom-Json })
     Assert (@($previewQueue | Where-Object { -not $_.Preview }).Count -eq 0 -and $global:Deletes -eq 0) 'WhatIf nao enfileira avisos reais para envio posterior'
     $operationalBaseline=Join-Path $temp 'baseline-regionais.json'
-    $baselineBefore=[IO.File]::ReadAllText($operationalBaseline)
+    Assert (-not (Test-Path $operationalBaseline)) 'executor V1 nao cria baseline operacional'
     $global:FailRegionalRoot=$true; $baselineFailed=$false
     try { & $runner -ConfigPath $configPath -StatePath $temp -Routine Computers -Apply -Confirm:$false | Out-Null } catch { $baselineFailed=$true }
-    Assert ($baselineFailed -and [IO.File]::ReadAllText($operationalBaseline) -eq $baselineBefore -and $global:Deletes -eq 0) 'falha de coleta preserva baseline anterior e impede alteracoes'
+    Assert ($baselineFailed -and -not (Test-Path $operationalBaseline) -and $global:Deletes -eq 0) 'falha na consulta da pasta central impede alteracoes'
     $global:FailRegionalRoot=$false
-    $global:FailAcl=$true; $aclFailed=$false
-    try { & $runner -ConfigPath $configPath -StatePath $temp -Routine Computers -Apply -Confirm:$false | Out-Null } catch { $aclFailed=$true }
-    Assert ($aclFailed -and [IO.File]::ReadAllText($operationalBaseline) -eq $baselineBefore -and $global:Deletes -eq 0) 'falha na leitura de Security preserva baseline e impede mutacoes'
+    $global:FailAcl=$true; $aclReadsBefore=$global:AclReads; $groupBaseBefore=$global:LastGroupBase
+    & $runner -ConfigPath $configPath -StatePath $temp -Routine Computers | Out-Null
+    Assert ($global:AclReads -eq $aclReadsBefore -and $global:LastGroupBase -eq $groupBaseBefore -and $global:Deletes -eq 0) 'V1 nao depende de Security ou grupos regionais'
     $global:FailAcl=$false
     $config.MaxChanges=1; $config | ConvertTo-Json -Depth 8 | Set-Content $configPath -Encoding UTF8
     $blocked=$false

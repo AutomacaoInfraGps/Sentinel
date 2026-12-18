@@ -6,7 +6,6 @@
   "MaxChanges": 25,
   "MaxChangePercent": 5,
   "InfraEmails": ["infra@example.invalid"],
-  "BaselineAdminEmails": ["admins@example.invalid"],
   "Channels": ["email"],
   "DailyTime": "08:00",
   "MonthlyTime": "08:00"

@@ -36,18 +36,19 @@ class NotificationsTest(unittest.TestCase):
     def test_daily_deduplication_and_retry_per_channel_recipient(self):
         self.write('outbox.jsonl', [self.notice(), self.notice()])
         notify.ingest(self.db, self.state, self.config)
-        self.assertEqual(self.db.execute('SELECT count(*) FROM deliveries').fetchone()[0], 3)
+        self.assertEqual(self.db.execute('SELECT count(*) FROM deliveries').fetchone()[0], 2)
         seen = []
         def sender(payload):
             seen.append(payload)
             return payload['Channel'] == 'email'
-        self.assertEqual(notify.dispatch(self.db, sender), 2)
+        self.assertEqual(notify.dispatch(self.db, sender), 1)
         notify.ingest(self.db, self.state, self.config)
         retried = []
         self.assertEqual(notify.dispatch(self.db, lambda p: retried.append(p) or True), 0)
-        self.assertEqual(len(retried), 2)
+        self.assertEqual(len(retried), 1)
         self.assertTrue(all(p['Channel'] == 'teams' for p in retried))
-        self.assertEqual(seen[0]['Cc'], ['infra@example.invalid'])
+        self.assertEqual(seen[0]['To'], ['infra@example.invalid'])
+        self.assertEqual(seen[0]['Cc'], [])
 
     def test_monthly_previous_year_excludes_previews_and_next_month(self):
         self.write('actions.jsonl', [dict(OperationId=str(i), At=at, Status=status, Name='synthetic', Action='DeleteInactiveComputer')
@@ -63,17 +64,14 @@ class NotificationsTest(unittest.TestCase):
         notify.ingest(self.db, self.state, self.config, today=date(2027, 1, 1), monthly=True)
         self.assertEqual(self.db.execute('SELECT count(*) FROM deliveries').fetchone()[0], 2)
 
-    def test_regional_resolution_deduplicates_and_removes_obsolete_pending(self):
+    def test_v1_ignores_resolution_even_with_baseline_snapshot(self):
         notice = dict(self.notice(), Id='regional-resolution/synthetic', Kind='RegionalResolution/EST',
                       To=['admins@example.invalid'], Cc=[], Items=['Opcao 1', 'Outro destino: GroupGuid e RegionalDN'])
         baseline = self.state / 'baseline-regionais.json'
         baseline.write_text(json.dumps({'Requests': [{'Id': 'synthetic'}]}), encoding='utf-8')
         self.write('outbox.jsonl', [notice, notice])
         notify.ingest(self.db, self.state, self.config)
-        self.assertEqual(self.db.execute('SELECT count(*) FROM deliveries').fetchone()[0], 2)
-        text = notify.message(notice)
-        self.assertIn('Decisao administrativa', text)
-        self.assertIn('Outro destino', text)
+        self.assertEqual(self.db.execute('SELECT count(*) FROM deliveries').fetchone()[0], 0)
         baseline.write_text(json.dumps({'Requests': []}), encoding='utf-8')
         notify.ingest(self.db, self.state, self.config)
         self.assertEqual(self.db.execute('SELECT count(*) FROM deliveries').fetchone()[0], 0)
@@ -91,6 +89,80 @@ class NotificationsTest(unittest.TestCase):
     def test_monthly_only_created_on_first(self):
         notify.ingest(self.db, self.state, self.config, today=date(2026, 12, 16), monthly=True)
         self.assertEqual(self.db.execute('SELECT count(*) FROM deliveries').fetchone()[0], 0)
+
+    def test_v1_replaces_all_notice_recipients_with_infra(self):
+        self.config['InfraEmails'] = ['infra@example.invalid', 'infra2@example.invalid']
+        (self.state / 'baseline-regionais.json').write_text('not valid JSON', encoding='utf-8')
+        self.write('outbox.jsonl', [dict(self.notice(), Kind='RegionalPending/EST/dc.example.invalid')])
+        notify.ingest(self.db, self.state, self.config)
+        payloads = [json.loads(row[0]) for row in self.db.execute('SELECT payload FROM deliveries')]
+        self.assertEqual(len(payloads), 3)
+        for payload in payloads:
+            self.assertEqual(payload['To'], sorted(self.config['InfraEmails']))
+            self.assertEqual(payload['Cc'], [])
+            if payload['Channel'] == 'teams':
+                self.assertIn(payload['Recipient'], self.config['InfraEmails'])
+
+    def test_v1_reroutes_legacy_pending_monthly_and_discards_baseline_alert(self):
+        notify.ingest(self.db, self.state, self.config)
+        monthly = dict(self.notice(), Id='monthly/2026-11', Kind='Relatorio AD 11/2026', Part=1, Parts=1)
+        baseline = dict(monthly, Id='regional-resolution/old', Kind='RegionalResolution/EST')
+        for key, payload in [
+            ('old-month-email', dict(monthly, Channel='email', Recipient=None)),
+            ('old-month-teams', dict(monthly, Channel='teams', Recipient='support@example.invalid')),
+            ('old-baseline', dict(baseline, Channel='email', Recipient=None)),
+        ]:
+            self.db.execute('INSERT INTO deliveries(id,payload) VALUES (?,?)', (key, json.dumps(payload)))
+        self.db.commit()
+        notify.ingest(self.db, self.state, self.config, today=date(2026, 12, 2), monthly=True)
+        payloads = [json.loads(row[0]) for row in self.db.execute('SELECT payload FROM deliveries')]
+        self.assertEqual(len(payloads), 2)
+        self.assertTrue(all(payload['Id'] == monthly['Id'] and payload['Items'] == monthly['Items'] for payload in payloads))
+        self.assertTrue(all(payload['To'] == self.config['InfraEmails'] and not payload['Cc'] for payload in payloads))
+        self.assertEqual([p['Recipient'] for p in payloads if p['Channel'] == 'teams'], self.config['InfraEmails'])
+
+    def test_v1_rerouting_preserves_already_sent_delivery(self):
+        notify.ingest(self.db, self.state, self.config)
+        notice = dict(self.notice(), Channel='teams', Part=1, Parts=1)
+        sent_key = f"{notice['Id']}/teams/infra@example.invalid/1"
+        self.db.execute('INSERT INTO deliveries(id,payload,sent) VALUES (?,?,1)',
+                        (sent_key, json.dumps(dict(notice, Recipient='infra@example.invalid'))))
+        self.db.execute('INSERT INTO deliveries(id,payload) VALUES (?,?)',
+                        ('old-support', json.dumps(dict(notice, Recipient='support@example.invalid'))))
+        self.db.commit()
+        notify.ingest(self.db, self.state, self.config)
+        self.assertEqual(self.db.execute('SELECT count(*) FROM deliveries').fetchone()[0], 1)
+        self.assertEqual(self.db.execute('SELECT sent FROM deliveries WHERE id=?', (sent_key,)).fetchone()[0], 1)
+
+    def test_empty_infra_configuration_preserves_legacy_pending(self):
+        notify.ingest(self.db, self.state, self.config)
+        payload = dict(self.notice(), Channel='teams', Recipient='support@example.invalid', Part=1)
+        self.db.execute('INSERT INTO deliveries(id,payload) VALUES (?,?)', ('legacy', json.dumps(payload)))
+        self.db.commit()
+        self.config['InfraEmails'] = ['   ']
+        with self.assertRaises(ValueError):
+            notify.ingest(self.db, self.state, self.config)
+        self.assertEqual(self.db.execute('SELECT count(*) FROM deliveries WHERE id=? AND sent=0', ('legacy',)).fetchone()[0], 1)
+
+    def test_v1_rerouting_keeps_delivery_confirmed_after_pending_read(self):
+        notify.ingest(self.db, self.state, self.config)
+        payload = dict(self.notice(), Channel='teams', Recipient='support@example.invalid', Part=1)
+        self.db.execute('INSERT INTO deliveries(id,payload) VALUES (?,?)', ('legacy', json.dumps(payload)))
+        self.db.commit()
+        connection = self.db
+
+        class RacingConnection:
+            def execute(self, query, parameters=()):
+                if query.startswith('DELETE FROM deliveries') and parameters == ('legacy',):
+                    connection.execute('UPDATE deliveries SET sent=1 WHERE id=?', ('legacy',))
+                return connection.execute(query, parameters)
+
+            def commit(self):
+                connection.commit()
+
+        notify.ingest(RacingConnection(), self.state, self.config)
+        self.assertEqual(self.db.execute('SELECT count(*) FROM deliveries').fetchone()[0], 1)
+        self.assertEqual(self.db.execute('SELECT sent FROM deliveries WHERE id=?', ('legacy',)).fetchone()[0], 1)
 
     def test_monthly_reports_only_inactivity_actions(self):
         events = [dict(OperationId=str(i), At='2026-12-17T12:30:00', Status=status,
@@ -124,8 +196,8 @@ class NotificationsTest(unittest.TestCase):
         notify.ingest(self.db, self.state, self.config)
         def fail(payload):
             raise RuntimeError('synthetic transport failure')
-        self.assertEqual(notify.dispatch(self.db, fail), 3)
-        self.assertEqual(self.db.execute('SELECT count(*) FROM deliveries WHERE sent=0').fetchone()[0], 3)
+        self.assertEqual(notify.dispatch(self.db, fail), 2)
+        self.assertEqual(self.db.execute('SELECT count(*) FROM deliveries WHERE sent=0').fetchone()[0], 2)
 
     def test_unified_review_explains_each_infra_case(self):
         for kind, expected in [('UnknownHostname', 'hostname desconhecido'),

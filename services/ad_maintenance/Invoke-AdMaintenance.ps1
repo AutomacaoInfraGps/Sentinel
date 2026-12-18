@@ -34,27 +34,20 @@ try {
         ForEach-Object { $_.Group[0].Guid })
     $candidates = New-Object 'Collections.Generic.List[object]'
     $inventory = New-Object 'Collections.Generic.List[object]'
-    $regionalGroups = @()
-    $groupCatalog = @()
     $reviewContainers = @{}
     $changePopulation=0
     # Complete collection before any write: a failed domain aborts the whole run.
     foreach ($domain in $config.Domains) {
         $root = Get-ADRootDSE -Server $domain.Server -ErrorAction Stop
         if ($Routine -eq 'Computers') {
-            $structure=Get-RegionalStructure $domain.Server $root.defaultNamingContext
-            $reviewContainers[$domain.Server] = $structure.ReviewContainerDN
+            $reviewContainers[$domain.Server] = Get-ReviewContainerDN $domain.Server $root.defaultNamingContext
         }
         $common = @{Server=$domain.Server; SearchBase=$root.defaultNamingContext; SearchScope='Subtree'; Filter='*'; ErrorAction='Stop'}
         if ($Routine -eq 'Daily') {
             $objects = @(Get-ADUser @common -Properties lastLogonTimestamp,info,pager,adminCount,ProtectedFromAccidentalDeletion,userAccountControl)
         } elseif ($Routine -eq 'Computers') {
             $domainCount=0
-            $evidence=$null
-            $objects = @(Get-UnifiedComputers $domain.Server $root.defaultNamingContext -TotalCount ([ref]$domainCount) -BaselineEvidence ([ref]$evidence) -ReviewContainerDN $structure.ReviewContainerDN)
-            $diagnostics=$null
-            $regionalGroups += @(Get-RegionalGroups $domain.Server $root.defaultNamingContext $evidence.ToArray() -Structure $structure -GroupDiagnostics ([ref]$diagnostics))
-            $groupCatalog += @($diagnostics.ToArray())
+            $objects = @(Get-UnifiedComputers $domain.Server $root.defaultNamingContext -TotalCount ([ref]$domainCount) -ReviewContainerDN $reviewContainers[$domain.Server])
             $changePopulation += $domainCount
         } else {
             $objects = @(Get-UnifiedComputers $domain.Server $root.defaultNamingContext -IncludeAll)
@@ -73,18 +66,6 @@ try {
                 if ((Get-UnifiedComputerDisposition $object $config $reviewContainers[$domain.Server] $now) -eq 'DeleteMicrosoftHostname') { $action='DeleteMicrosoftHostname' }
             } else { $action = Get-ComputerDecision $object $config $now }
             if ($action) { $candidates.Add([pscustomobject]@{Object=$object; Server=$domain.Server; Action=$action}) }
-        }
-    }
-    if ($Routine -eq 'Computers') {
-        $decisions=@(Read-RegionalDecisions $state)
-        $regionalGroups=@(Resolve-SharedRegionalSupport $regionalGroups -Catalog $groupCatalog)
-        $regionalGroups=@(Merge-RegionalDecisions $regionalGroups $groupCatalog $decisions)
-        $requests=@(Get-RegionalResolutionRequests $regionalGroups $groupCatalog $decisions)
-        Write-RegionalBaseline (Join-Path $state 'baseline-regionais.json') $regionalGroups -Requests $requests -Catalog $groupCatalog
-        $admins=@()
-        if ($config.PSObject.Properties['BaselineAdminEmails']) { $admins=@($config.BaselineAdminEmails) }
-        foreach ($request in $requests) {
-            Write-MaintenanceEvent $outbox (Get-RegionalResolutionNotice $request $admins $state $previewOnly)
         }
     }
     if ($Apply -and ($candidates.Count -gt $config.MaxChanges -or
@@ -138,7 +119,6 @@ try {
         Write-MaintenanceEvent $ledger $event
     }
     $alerts = @{}
-    $alertComputers = @{}
     foreach ($entry in $inventory) {
         $object = $entry.Object
         if ($Routine -eq 'Daily') {
@@ -157,23 +137,14 @@ try {
                 $alerts[$nameKey] += $object.Name
             }
             if ($disposition -ne 'RegionalPending') { continue }
-            $prefix = if ($object.Name.Length -ge 3) { $object.Name.Substring(0,3).ToUpperInvariant() } else { '???' }
-            $key = "RegionalPending/$prefix/$($entry.Server)"
+            $key = "RegionalPending/$($entry.Server)"
             if (-not $alerts.ContainsKey($key)) { $alerts[$key] = @() }
             $alerts[$key] += $object.Name
-            $alertComputers[$key]=$object
         }
     }
     foreach ($key in $alerts.Keys) {
-        $regional = @()
-        if ($key.StartsWith('RegionalPending/')) {
-            $parts = $key.Split('/')
-            try { $regional = @(Get-RegionalRecipients $alertComputers[$key] $regionalGroups $parts[2] -ReviewContainerDN $reviewContainers[$parts[2]]) }
-            catch { $regional = @() }
-        }
         $notice = @{Id="$($now.ToString('yyyy-MM-dd'))/$Routine/$key"; At=$now.ToString('o'); Kind=$key;
             To=@($config.InfraEmails); Cc=@(); Items=@($alerts[$key]); RunId=$run; Preview=$previewOnly}
-        if ($regional.Count -gt 0) { $notice.To=$regional; $notice.Cc=@($config.InfraEmails) }
         Write-MaintenanceEvent $outbox $notice
     }
     [pscustomobject]@{RunId=$run; Routine=$Routine; Objects=$inventory.Count; Population=$changePopulation; Candidates=$candidates.Count; Apply=[bool]$Apply}

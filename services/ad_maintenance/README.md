@@ -10,7 +10,7 @@ estas rotinas. Sem `-Apply`, o executor registra simulacoes.
 | --- | --- | --- |
 | Daily | Desabilita usuarios habilitados com pelo menos 90 dias de inatividade e acrescenta o motivo em Notes (`info`), preservando as anotacoes existentes. Alerta sobre Pager vazio ou composto apenas por espacos. Nao modifica Pager. | `DailyTime`, exemplo 08:00 |
 | ComputerInactivity | Exclui computadores com pelo menos 90 dias de inatividade. | Executada depois de Daily pelo agendador |
-| Computers | Trata filhos diretos de `Regionais/Computadores` e nomes `DESKTOP-*` no dominio inteiro. Nome regional valido gera alerta ao suporte; nome desconhecido gera alerta para Infra. | 12:30 |
+| Computers | Trata filhos diretos de `Regionais/Computadores` e nomes `DESKTOP-*` no dominio inteiro. Todos os casos geram relatorio somente para Infra. | 12:30 |
 | Monthly | Prepara o resumo do mes anterior no dia 01 e retoma entregas pendentes. Inclui somente desativacoes e exclusoes por inatividade. | `MonthlyTime`, exemplo 08:00 |
 
 Inatividade usa `lastLogonTimestamp`, comparando datas no fuso local, sem considerar
@@ -30,48 +30,34 @@ duplicidade. A pasta central e descoberta diretamente abaixo de Regionais,
 por nome e nivel, seja OU ou conteiner. Ausencia ou ambiguidade interrompe a
 coleta. A pasta Computers da raiz nao e usada como alternativa. Nao ha consulta
 remota individual as estacoes, RSoP ou CIM, nem verificacao de GPO aplicada.
-O script solicita revisao e movimentacao ao suporte; nao move objetos.
+O script solicita revisao e movimentacao a Infra; nao move objetos.
 
-## Baseline e suporte regional
+## Destinatarios da V1 e escopo adiado para V2
 
-As pastas Computadores das regionais fornecem as siglas pelos hostnames ja
-organizados. A descoberta percorre niveis intermediarios sem lista fixa de
-estados. A pasta central de pendencias nao alimenta as evidencias.
+**Instrucao para implantacao:** configurar somente `InfraEmails` como destinatario
+dos relatorios e alertas via Graph. A V1 funciona inteiramente no backend, sem
+frontend, baseline, encaminhamento ao suporte regional ou decisao administrativa.
+Nao configurar `BaselineAdminEmails`, grupos de suporte ou comandos da pasta v2
+nas tarefas de producao desta versao.
 
-O vinculo com o suporte vem da aba **Security da pasta regional**, usando
-`nTSecurityDescriptor`. A leitura inclui entradas explicitas e herdadas e cruza
-o SID com grupos cujo Name ou sAMAccountName comeca por `GGS_Suporte_`.
-O grupo pode estar armazenado em qualquer pasta do dominio. Sua localizacao e
-seu sufixo nao determinam o vinculo.
+A consulta de `Regionais/Computadores` permanece ativa para identificar maquinas
+pendentes. Infra recebe um relatorio por dominio e realiza a analise e a tratativa
+operacional. Os nomes Microsoft continuam com a regra de exclusao apos mais de
+seis horas, e as demais regras de inatividade, protecoes e limites permanecem.
 
-Entradas Allow com direitos nao nulos permitem associacao. Deny para o mesmo
-SID bloqueia a associacao automatica e fica registrado para revisao. Falha na
-leitura da Security interrompe a coleta; nao publica uma baseline parcial.
-`GGS_Suporte_Corporativo` e ignorado nessa selecao: Infra recebe os alertas pelo
-campo `InfraEmails`, em copia no e-mail ou entrega separada no Teams.
-
-Os membros dos grupos sao resolvidos recursivamente. Somente usuarios
-habilitados, com e-mail e fora das pastas ignoradas, recebem alertas. Se houver
-mais de um grupo ou regional para a mesma sigla, o backend compara os conjuntos
-de destinatarios. Conjuntos iguais e nao vazios permitem suporte compartilhado,
-sem escolher uma regional arbitrariamente. A resolucao dos destinatarios
-revalida essa igualdade. Diferencas, grupos vazios ou falhas encaminham o alerta
-somente para Infra e mantem a revisao administrativa.
-
-`baseline-regionais.json` guarda evidencias, destinos, catalogo de permissoes e
-pendencias. E substituido atomicamente somente depois da coleta completa.
-`regional-decisions.jsonl` preserva escolhas e revogacoes com identidade Windows,
-SID, data UTC e motivo. A coleta aplica as escolhas e revalida o vinculo pela
-Security atual. Remocao do grupo ou da delegacao invalida a decisao.
+O codigo da baseline por SID/Security, comparacao de suporte e decisoes auditadas
+foi preservado em [v2](v2/README.md) para uma proxima versao. A V1 nao consulta
+grupos ou permissoes regionais, nao publica baseline e nao aplica decisoes salvas.
+Arquivos de estado antigos sao preservados, mas nao participam do encaminhamento.
 
 ## Configuracao
 
 1. Copie `config.example.json` para `config.local.json`, ignorado pelo Git.
 2. Configure todos os dominios desejados, com um DC gravavel explicito por
    dominio. Dominios nao listados nao entram na execucao operacional.
-3. Preencha `InfraEmails`, `BaselineAdminEmails` e os canais `email`/`teams`.
+3. Preencha somente `InfraEmails` e os canais `email`/`teams`.
    Ajuste as exclusoes por OU/GUID e revise os limites de lote.
-4. Use uma gMSA com direitos delegados para ler os atributos e a Security,
+4. Use uma gMSA com direitos delegados para ler os atributos,
    desabilitar usuarios elegiveis e excluir computadores elegiveis.
 5. Prepare um diretorio de estado privado, fora da pasta estatica e do codigo:
 
@@ -105,10 +91,10 @@ No diretorio deste modulo:
 # Apenas usuarios: inatividade e Pager.
 .\Test-AdMaintenance.ps1 -OnlyUsers -Server dc01.example.invalid
 
-# Consulta unificada e baseline, sem inatividade de usuarios/computadores.
+# Consulta unificada para Infra, sem inatividade de usuarios/computadores.
 .\Test-AdMaintenance.ps1 -OnlyUnifiedComputers -Server dc01.example.invalid
 
-# Somente filhos diretos da pasta central, sem baseline ou propostas de exclusao.
+# Somente filhos diretos da pasta central, sem propostas de exclusao.
 .\Test-AdMaintenance.ps1 -OnlyReviewContainer -Server dc01.example.invalid
 ```
 
@@ -125,10 +111,6 @@ computadores.csv incluem UltimoLogon e DiasInativos. acoes-propostas.csv traz
 essas duas colunas para ambos os tipos de objeto. pagers-invalidos.csv separa
 somente habilitados com Pager vazio; o valor do atributo nao e exportado.
 
-grupos-suporte-descobertos.csv registra SID, grupo, regional, origem Security,
-contagens Allow/Deny/herdadas e direitos encontrados. Um grupo pode aparecer
-em varias regionais. Os totais do resumo contam grupos distintos e vinculos
-separadamente. Os CSVs neutralizam formulas; os JSONs preservam os dados originais.
 Previas de alertas, mensal e agendamentos nao representam execucoes reais.
 
 ## Execucao operacional
@@ -151,45 +133,23 @@ ReconciledNoChange para uma intencao comprovadamente sem alteracao. Nao converta
 incerteza em sucesso por inferencia. Preserve backups do estado e os mecanismos
 de recuperacao do AD usados pela operacao.
 
-## Decisoes administrativas
-
-```powershell
-# Listar pendencias atuais.
-.\Resolve-RegionalBaseline.ps1 -StatePath C:\Sentinel\instance\ad-maintenance
-
-# Escolher opcao, em PowerShell elevado.
-.\Resolve-RegionalBaseline.ps1 -StatePath C:\Sentinel\instance\ad-maintenance `
-  -RequestId <ID> -OptionId 1 -Reason 'Destino conferido'
-
-# Outro destino: grupo e regional validados pela Security.
-.\Resolve-RegionalBaseline.ps1 -StatePath C:\Sentinel\instance\ad-maintenance `
-  -RequestId <ID> -GroupGuid <GUID> `
-  -RegionalDN 'OU=Regional,OU=Regionais,DC=example,DC=invalid' -Reason 'Destino confirmado'
-
-# Revogar; execute nova coleta antes de substituir a escolha.
-.\Resolve-RegionalBaseline.ps1 -StatePath C:\Sentinel\instance\ad-maintenance `
-  -Revoke -Server dc01.example.invalid -Prefix EST -Reason 'Revisao da regional'
-```
-
-A baseline precisa ter ate 24 horas. A escolha vale para a sigla naquele
-dominio, e nao apenas para uma maquina. O comando exige administrador elevado,
-audita a decisao e nao altera AD nem envia mensagens. `-WhatIf` nao a registra.
-No diagnostico, `-BaselineStatePath <estado>` le escolhas para simular a proxima
-coleta sem reescrever o estado operacional.
-
 ## Graph: configuracao pelo responsavel pelo Sentinel
 
 O notificador reutiliza o carregador de ambiente/cofre e os provedores do
 AlertAD V1. Nao requer credenciais em scripts, configuracao AD ou argumentos.
 O responsavel deve configurar:
 
-- InfraEmails, BaselineAdminEmails e Channels no arquivo local.
+- InfraEmails e Channels no arquivo local; nenhum destinatario regional na V1.
 - Ambiente/cofre do Sentinel acessivel pela identidade executora.
 - E-mail: M365_TENANT_ID, M365_CLIENT_ID, M365_CLIENT_SECRET e M365_SENDER_UPN,
   com Mail.Send de aplicacao restrita ao remetente autorizado.
 - Teams, quando habilitado: M365_DELEGATED_CLIENT_ID, remetente e cache delegado
   ALERTAD_TEAMS_CACHE_FILE. O fluxo reutiliza a autenticacao existente, sem abrir
   login interativo. Cache e segredos DPAPI precisam ser acessiveis pela conta.
+
+InfraEmails precisa conter pelo menos um destinatario antes de preparar a fila
+ou enviar. Configuracao vazia interrompe o notificador e preserva as entregas
+pendentes; nao ha envio alternativo para grupos regionais.
 
 ```powershell
 # Somente preparar entregas; nao envia.
@@ -200,10 +160,10 @@ python .\notify.py --config .\config.local.json --state C:\Sentinel\instance\ad-
   --environment C:\Sentinel\environment.json --send
 ```
 
-Simulacoes nunca entram na fila de entrega. Avisos administrativos apresentam
-ID, opcoes e destino alternativo; respostas por e-mail/Teams nao sao executadas.
-Pendencias resolvidas ou substituidas saem da fila nao enviada apos atualizar a
-baseline. Entregas sao deduplicadas por aviso, canal, destinatario Teams e parte.
+Simulacoes nunca entram na fila de entrega. Todos os avisos usam somente
+InfraEmails, sem Cc regional. Entregas antigas ainda pendentes sao redirecionadas
+a Infra; avisos de baseline sao descartados da fila de envio da V1. Entregas sao
+deduplicadas por aviso, canal, destinatario Teams e parte.
 Falhas ficam pendentes. Aceite Graph sem confirmacao local pode gerar duplicidade
 na retomada. `--monthly` gera o resumo no dia 01 e permite retomar seus envios.
 
@@ -226,8 +186,9 @@ powershell.exe -NoProfile -File .\tests\Rules.Tests.ps1
 python -B -m unittest discover -s .\tests -p '*_test.py' -v
 ```
 
-Os testes PowerShell usam modulo AD sintetico e verificam coleta, Security,
-baseline, carencia, limites, releitura e diario. Os testes Python simulam Graph.
+Os testes PowerShell verificam coleta V1, carencia, limites, releitura e diario,
+alem das regras reservadas para V2 por importacao explicita nos testes. Os testes
+Python simulam Graph.
 Diagnosticos reais, configuracoes locais, caches, resultados e pacotes gerados
 ficam fora do commit. Envios reais, registro de tarefas e mutacoes em producao
 exigem a validacao operacional correspondente; nao sao executados pelos testes.

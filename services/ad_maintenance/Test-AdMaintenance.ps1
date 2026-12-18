@@ -17,7 +17,6 @@ param(
     [switch]$OnlyUnifiedComputers,
     [switch]$OnlyUsers,
     [string]$ConfigPath,
-    [string]$BaselineStatePath,
     [string[]]$InfraEmails
 )
 Set-StrictMode -Version Latest
@@ -47,14 +46,8 @@ $directory.Create($acl)
 $now = Get-Date
 $users = New-Object 'Collections.Generic.List[object]'
 $computers = New-Object 'Collections.Generic.List[object]'
-$regionals = New-Object 'Collections.Generic.List[object]'
-$groupDiagnostics = New-Object 'Collections.Generic.List[object]'
 $errorsFound = New-Object 'Collections.Generic.List[object]'
 $timings = New-Object 'Collections.Generic.List[object]'
-$userIndex = @{}
-$recipientCache = @{}
-$decisions=@()
-if ($BaselineStatePath -and -not $OnlyUsers) { $decisions=@(Read-RegionalDecisions $BaselineStatePath) }
 $proposedActions = New-Object 'Collections.Generic.List[object]'
 $domainComputerCount=0
 if (-not $InfraEmails -and $config.PSObject.Properties['InfraEmails']) { $InfraEmails = @($config.InfraEmails) }
@@ -101,7 +94,6 @@ foreach ($dc in ($Server | Sort-Object -Unique)) {
         $watch.Restart()
         foreach ($user in $domainUsers) {
             if (Test-IgnoredContainer $user.DistinguishedName) { continue }
-            $userIndex[$user.DistinguishedName] = [pscustomobject]@{Enabled=$user.Enabled; mail=[string]$user.mail}
             $days = Get-InactivityDays $user.lastLogonTimestamp $now
             $protected = Test-ProtectedObject $user $config
             $inactive = $user.Enabled -and $null -ne $days -and $days -ge 90
@@ -121,15 +113,13 @@ foreach ($dc in ($Server | Sort-Object -Unique)) {
         if ($OnlyUsers) { continue }
         $stage = 'ComputadoresPendentes'
         $watch.Restart()
-        $structure=Get-RegionalStructure $dc $root.defaultNamingContext
-        $reviewContainer = $structure.ReviewContainerDN
+        $reviewContainer = Get-ReviewContainerDN $dc $root.defaultNamingContext
         $domainCount=0
-        $baselineEvidence=$null
         if ($OnlyReviewContainer) {
             $hosts = @(Get-ComputersInReviewContainer $dc $reviewContainer)
             $domainCount=$hosts.Count
         } else {
-            $hosts = @(Get-UnifiedComputers $dc $root.defaultNamingContext -IncludeAll:(-not $OnlyUnifiedComputers) -TotalCount ([ref]$domainCount) -BaselineEvidence ([ref]$baselineEvidence) -ReviewContainerDN $reviewContainer)
+            $hosts = @(Get-UnifiedComputers $dc $root.defaultNamingContext -IncludeAll:(-not $OnlyUnifiedComputers) -TotalCount ([ref]$domainCount) -ReviewContainerDN $reviewContainer)
         }
         $domainComputerCount+=$domainCount
         $reviewHosts = @($hosts | Where-Object { (Get-DnParent $_.DistinguishedName).Equals($reviewContainer,[StringComparison]::OrdinalIgnoreCase) })
@@ -137,31 +127,8 @@ foreach ($dc in ($Server | Sort-Object -Unique)) {
         foreach ($defaultHost in $reviewHosts) { $reviewIds[[string]$defaultHost.ObjectGUID]=$true }
         $queryStage = if ($OnlyReviewContainer) { 'ConsultaComputadoresPendentes' } else { 'ConsultaUnificadaComputadoresAD' }
         Register-Stage $dc $queryStage $watch $domainCount
-        $stage = 'Regionais'
-        $watch.Restart()
-        $groups = @()
-        if (-not $OnlyReviewContainer) {
-            $discoveredGroups=$null
-            $groups = @(Get-RegionalGroups $dc $root.defaultNamingContext $baselineEvidence.ToArray() -Structure $structure -GroupDiagnostics ([ref]$discoveredGroups))
-            foreach ($foundGroup in $discoveredGroups) { $groupDiagnostics.Add($foundGroup) }
-            $domainDecisions=@($decisions | Where-Object Server -ieq $dc)
-            $groups=@(Resolve-SharedRegionalSupport $groups -UserIndex $userIndex -Catalog $discoveredGroups.ToArray())
-            $groups=@(Merge-RegionalDecisions $groups $discoveredGroups.ToArray() $domainDecisions)
-        }
-        $groupsByPrefix = @{}
-        foreach ($group in $groups) {
-            if ($group.Prefix) {
-                if (-not $groupsByPrefix.ContainsKey($group.Prefix)) { $groupsByPrefix[$group.Prefix] = New-Object 'Collections.Generic.List[object]' }
-                $groupsByPrefix[$group.Prefix].Add($group)
-            }
-            $regionals.Add($group)
-        }
-        Register-Stage $dc 'DescobertaRegionaisAD' $watch $groups.Count
         $stage = 'Computadores'
         $watch.Restart()
-        $watch.Restart()
-        $emailWatch = New-Object Diagnostics.Stopwatch
-        $emailGroups = 0
         $index = 0
         foreach ($computer in $hosts) {
             $index++
@@ -183,27 +150,6 @@ foreach ($dc in ($Server | Sort-Object -Unique)) {
                     GUID=[string]$computer.ObjectGUID; Acao=$decision; Executada=$false; AnotacaoProposta=''})
             }
             $prefix = if ($computer.Name.Length -ge 3) { $computer.Name.Substring(0,3).ToUpperInvariant() } else { '' }
-            $matchesRegional = @()
-            if ($disposition -eq 'RegionalPending' -and $groupsByPrefix.ContainsKey($prefix)) {
-                $matchesRegional = @(Get-RegionalMapping $computer $groupsByPrefix[$prefix] $dc $reviewContainer)
-            }
-            $recipients = @()
-            $groupName = ''
-            $link = if ($disposition -ne 'RegionalPending') { 'Nao se aplica' } elseif ($matchesRegional.Count -eq 1) { 'Unico' } elseif ($matchesRegional.Count -gt 1) { 'Ambiguo' } else { 'Nao localizado' }
-            if ($matchesRegional.Count -eq 1) {
-                $groupName = $matchesRegional[0].GroupName
-                $cacheGuids=@($matchesRegional[0].GroupGuid)
-                if ($matchesRegional[0].PSObject.Properties['SupportGroupGuids']) { $cacheGuids=@($matchesRegional[0].SupportGroupGuids) }
-                $key = $dc+'/'+(@($cacheGuids | Sort-Object) -join ',')
-                if (-not $recipientCache.ContainsKey($key)) {
-                    $emailGroups++
-                    $emailWatch.Start()
-                    try { $recipientCache[$key] = @(Get-RegionalRecipients $computer $groups $dc -UserIndex $userIndex -ReviewContainerDN $reviewContainer) }
-                    catch { $recipientCache[$key] = @(); $errorsFound.Add([pscustomobject]@{Servidor=$dc; Etapa='EmailsGrupo'; Tipo=$_.Exception.GetType().Name}) }
-                    finally { $emailWatch.Stop() }
-                }
-                $recipients = @($recipientCache[$key])
-            }
             $inReview = $reviewIds.ContainsKey([string]$computer.ObjectGUID) -and
                 (Get-DnParent $computer.DistinguishedName).Equals($reviewContainer,[StringComparison]::OrdinalIgnoreCase)
             $computers.Add([pscustomobject]@{Servidor=$dc; Computador=$computer.Name; DNS=$computer.DNSHostName; Sigla=$prefix;
@@ -212,10 +158,9 @@ foreach ($dc in ($Server | Sort-Object -Unique)) {
                 CriadoEmUTC=$createdText; HorasDesdeCriacao=$creationHours; TratativaUnificada=$disposition;
                 MotivoPotencial=$decision; Excluiria=([bool]$decision -and -not $protected);
                 NomeForaPadrao=($computer.Name -cnotmatch $config.HostnamePattern); NaPastaPendente=[bool]$inReview;
-                VinculoRegional=$link; GrupoSuporte=$groupName; EmailsSuporte=($recipients -join ','); GUID=[string]$computer.ObjectGUID; PastaAD=$computer.DistinguishedName})
+                GUID=[string]$computer.ObjectGUID; PastaAD=$computer.DistinguishedName})
         }
         Register-Stage $dc 'AnaliseComputadores' $watch $hosts.Count
-        Register-Stage $dc 'EmailsGrupos_SubetapaDaAnalise' $emailWatch $emailGroups
     } catch {
         $errorsFound.Add([pscustomobject]@{Servidor=$dc; Etapa=$stage; Tipo=$_.Exception.GetType().Name})
         Write-Verbose ("{0}: {1}" -f $_.FullyQualifiedErrorId,$_.ScriptStackTrace)
@@ -227,7 +172,7 @@ $reportWatch = [Diagnostics.Stopwatch]::StartNew()
 $userColumns=@('Servidor','Usuario','Habilitado','UltimoLogon','DiasInativos','TimestampInconclusivo','Inativo90Dias','Protegido','Desativaria','PagerInvalido','GUID','PastaAD')
 Export-PrivateCsv $users 'usuarios.csv' $userColumns
 Export-PrivateCsv @($users | Where-Object PagerInvalido) 'pagers-invalidos.csv' $userColumns
-$computerColumns=@('Servidor','Computador','DNS','Sigla','UltimoLogon','DiasInativos','TimestampInconclusivo','Protegido','Inativo90Dias','HostnamePadraoWindows','CriadoEmUTC','HorasDesdeCriacao','TratativaUnificada','MotivoPotencial','Excluiria','NomeForaPadrao','NaPastaPendente','VinculoRegional','GrupoSuporte','EmailsSuporte','GUID','PastaAD')
+$computerColumns=@('Servidor','Computador','DNS','Sigla','UltimoLogon','DiasInativos','TimestampInconclusivo','Protegido','Inativo90Dias','HostnamePadraoWindows','CriadoEmUTC','HorasDesdeCriacao','TratativaUnificada','MotivoPotencial','Excluiria','NomeForaPadrao','NaPastaPendente','GUID','PastaAD')
 Export-PrivateCsv $computers 'computadores.csv' $computerColumns
 $pending = @($computers | Where-Object NaPastaPendente)
 Export-PrivateCsv $pending 'computadores-pendentes.csv' $computerColumns
@@ -235,12 +180,6 @@ $unified = @($computers | Where-Object TratativaUnificada -ne 'OutOfScope')
 Export-PrivateCsv $unified 'computadores-operacao-unificada.csv' $computerColumns
 $unknownNames=@($unified | Where-Object TratativaUnificada -eq 'UnknownHostname')
 Export-PrivateCsv $unknownNames 'computadores-nomes-desconhecidos.csv' $computerColumns
-Export-PrivateCsv $regionals 'regionais.csv' @('Server','Prefix','RegionalDN','ComputerFolderDN','GroupGuid','GroupName','GroupCount','GroupStatus','PrefixStatus','EvidenceCount','Status')
-Export-PrivateCsv $groupDiagnostics 'grupos-suporte-descobertos.csv' @('Server','Name','SamAccountName','GroupGuid','GroupSid','DistinguishedName','ParentDN','RegionalDN','AccessSource','AllowRules','DenyRules','InheritedRules','Rights','Status')
-$resolutionRequests=@(Get-RegionalResolutionRequests $regionals.ToArray() $groupDiagnostics.ToArray() $decisions)
-if (-not $OnlyUsers -and -not $OnlyReviewContainer -and $errorsFound.Count -eq 0) {
-    Write-RegionalBaseline (Join-Path $output 'baseline-regionais.json') $regionals.ToArray() -Requests $resolutionRequests -Catalog $groupDiagnostics.ToArray()
-}
 Export-PrivateCsv $errorsFound 'falhas.csv' @('Servidor','Etapa','Tipo')
 Export-PrivateCsv $proposedActions 'acoes-propostas.csv' @('DataColeta','Servidor','Nome','UltimoLogon','DiasInativos','GUID','Acao','Executada','AnotacaoProposta')
 Register-Stage '' 'ExportacaoInventario' $reportWatch ($users.Count+$computers.Count)
@@ -249,22 +188,15 @@ Write-Host "Inventario AD salvo em $output. Usuarios: $($users.Count); computado
 $reportWatch.Restart()
 $notifications = New-Object 'Collections.Generic.List[object]'
 $infra = @($InfraEmails | Where-Object { $_ })
-$admins=@()
-if ($config.PSObject.Properties['BaselineAdminEmails']) { $admins=@($config.BaselineAdminEmails) }
-foreach ($request in $resolutionRequests) { $notifications.Add((Get-RegionalResolutionNotice $request $admins $output $true)) }
 $badPager = @($users | Where-Object PagerInvalido | ForEach-Object Usuario)
 if ($badPager.Count -gt 0) {
     $notifications.Add([pscustomobject]@{Tipo='Pager'; Para=$infra; Cc=@(); Itens=$badPager; Enviado=$false;
         Mensagem='Usuarios habilitados com Pager vazio ou contendo somente espacos. O atributo nao e alterado.'})
 }
 foreach ($batch in @($unified | Where-Object TratativaUnificada -eq 'RegionalPending' |
-    Group-Object Servidor,Sigla,GrupoSuporte,EmailsSuporte)) {
-    $first = $batch.Group[0]
-    $support = @($first.EmailsSuporte.Split(',') | Where-Object { $_ })
-    $to = $infra; $cc = @()
-    if ($first.VinculoRegional -eq 'Unico' -and $support.Count -gt 0) { $to=$support; $cc=$infra }
-    $notifications.Add([pscustomobject]@{Tipo='ComputadoresPendentes'; Para=$to; Cc=$cc; Itens=@($batch.Group | ForEach-Object Computador);
-        Enviado=$false; Mensagem='Computadores pendentes na pasta Regionais/Computadores. Revisar e mover para a pasta Computadores da regional correta. Essa localizacao nao comprova ausencia de GPO aplicada.'})
+    Group-Object Servidor)) {
+    $notifications.Add([pscustomobject]@{Tipo='ComputadoresPendentes'; Para=$infra; Cc=@(); Itens=@($batch.Group | ForEach-Object Computador);
+        Enviado=$false; Mensagem='Computadores pendentes em Regionais/Computadores para revisao e movimentacao pela equipe de Infra.'})
 }
 $invalidNames = @($unknownNames | ForEach-Object Computador)
 if ($invalidNames.Count -gt 0) {
@@ -299,11 +231,11 @@ $overview = @(
     'A verificacao e de localizacao no AD, nao de GPO aplicada. Nao ha consultas remotas.',
     '4. Hostname Microsoft: DESKTOP- seguido de sete alfanumericos; exclusao apenas com whenCreated de mais de seis horas.',
     'Operacao unificada: computadores-operacao-unificada.csv; desconhecidos: computadores-nomes-desconhecidos.csv.',
-    'Alertas, destinatarios e copia Infra: previa-alertas.json (nao enviados).',
+    'V1: todos os alertas somente para Infra, em previa-alertas.json (nao enviados). Baseline adiada para V2.',
     'Relatorio mensal projetado: previa-mensal.json (nao e historico real).',
     'Agendamentos propostos: previa-agendamentos.json (nao criados).',
     'Envio/autenticacao Graph, mutacoes LDAP e agendador reais nao sao exercitados neste teste somente leitura.'
-    'Duracao por etapa: tempos.csv. EmailsGrupos e uma subetapa de AnaliseComputadores, nao um tempo adicional.'
+    'Duracao por etapa: tempos.csv. Nao ha consulta de grupos ou Security regional na V1.'
 )
 if ($infra.Count -eq 0) { $overview += 'Destinatarios Infra nao informados; Para/Cc Infra permanecem vazios nas previas.' }
 if ($OnlyReviewContainer) { $overview += 'Escopo restrito a Computers: usuarios, Pager e propostas de desativacao/exclusao nao foram avaliados.' }
@@ -337,18 +269,7 @@ $summary = [ordered]@{Inicio=$now.ToString('o'); Fim=(Get-Date).ToString('o'); M
     LoteComputadoresBloqueado=($deleteCount -gt $maxChanges -or $computersPercent -gt $maxPercent);
     ComputadoresNaPastaPendente=$pending.Count;
     ComputadoresLidosNoDominio=$domainComputerCount; ComputadoresSelecionadosUnificacao=$unified.Count;
-    AssociacoesRegionaisEncontradas=@($regionals | Where-Object Status -eq 'Ready').Count;
-    PendenciasDecisaoRegional=$resolutionRequests.Count;
-    AdminsBaselineConfigurados=(@($admins | Where-Object { $_ }).Count -gt 0);
-    DecisoesRegionaisAplicadas=@($regionals | Where-Object PrefixStatus -eq 'Administrator' | Where-Object Status -eq 'Ready').Count;
-    EncaminhamentosComSuporteCompartilhado=@($regionals | Where-Object PrefixStatus -eq 'SharedSupport' | Where-Object Status -eq 'Ready').Count;
-    GruposSuporteEncontrados=@($groupDiagnostics | Select-Object -ExpandProperty GroupGuid -Unique).Count;
-    GruposSemRegionalAssociada=@($groupDiagnostics | Where-Object Status -eq 'SemRegionalAssociada' | Select-Object -ExpandProperty GroupGuid -Unique).Count;
-    VinculosGrupoRegionalPorSecurity=@($groupDiagnostics | Where-Object Status -eq 'RegionalIdentificada').Count;
-    GruposCorporativosIgnorados=@($groupDiagnostics | Where-Object Status -eq 'IgnoradoInfra' | Select-Object -ExpandProperty GroupGuid -Unique).Count;
-    RegistrosComSiglaAmbigua=@($regionals | Where-Object PrefixStatus -eq 'Ambiguous').Count;
-    RegistrosSemGrupo=@($regionals | Where-Object GroupStatus -eq 'MissingGroup').Count;
-    BaselineRegionalAtualizada=(-not $OnlyUsers -and -not $OnlyReviewContainer -and $errorsFound.Count -eq 0);
+    Encaminhamento='SomenteInfra'; BaselineAdiadaV2=$true;
     MicrosoftAguardando6Horas=@($unified | Where-Object TratativaUnificada -eq 'GracePeriod').Count;
     CriacaoInconclusiva=@($unified | Where-Object TratativaUnificada -eq 'CreationUnknown').Count;
     NomesDesconhecidos=$unknownNames.Count;
