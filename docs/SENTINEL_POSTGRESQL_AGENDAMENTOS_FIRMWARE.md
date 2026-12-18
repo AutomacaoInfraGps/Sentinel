@@ -140,6 +140,14 @@ frontend que importa web_config integralmente nao foi executada nesse harness:
 ela exige a configuracao completa da aplicacao; o stub local nao possui
 REPLICACAO_JSON. O ensaio nativo abaixo e a proxima conferencia operacional.
 
+O primeiro ensaio do scheduler interrompeu em `scheduler_core_e_recuperacao`,
+com `dados_invalidos`: a traducao SQL rejeitava ponto e virgula dentro do texto
+literal da mensagem de recuperacao. A validacao agora distingue literais SQL
+de delimitadores/comentarios externos e rejeita tambem aspas nao terminadas.
+Os testes cobrem a consulta real de recuperacao e passam o fluxo sintetico
+completo pelo tradutor, alem do oracle SQLite. Essa verificacao local nao
+substitui o PostgreSQL nativo. Nenhuma flag de producao foi alterada pela correcao.
+
 ### Ensaio da sessao SQL e cofre sinteticos (ja confirmado)
 
 ```powershell

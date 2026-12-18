@@ -96,6 +96,36 @@ class SwitchJobsSessionTest(unittest.TestCase):
             with self.subTest(query=query), self.assertRaises(SwitchJobsError):
                 translate(query, ())
 
+    def test_sql_delimiters_inside_messages_are_preserved_as_data(self):
+        query = "UPDATE scheduled_updates SET message='reiniciou; verifique -- /* \"texto\" ? 10%' WHERE id=?"
+        result = translate(query, ('j1',))
+        self.assertIn("message='reiniciou; verifique -- /* \"texto\" ? 10%%'", result)
+        self.assertTrue(result.endswith('WHERE id=%s'))
+
+    def test_quotes_escaped_inside_literal_do_not_end_message(self):
+        query = "UPDATE scheduled_updates SET message='it''s; still -- data' WHERE id=?"
+        self.assertIn("message='it''s; still -- data'", translate(query, ('j1',)))
+
+    def test_comments_multistatements_and_unterminated_literals_still_fail(self):
+        for suffix in ("; DELETE FROM scheduled_updates", ' -- trailing comment',
+                       ' /* comment */', " WHERE message='unterminated", ' WHERE "id"=1'):
+            with self.subTest(suffix=suffix), self.assertRaises(SwitchJobsError):
+                translate('SELECT * FROM scheduled_updates' + suffix, ())
+
+    def test_actual_interrupted_recovery_sql_accepts_its_quoted_message(self):
+        import ast
+        from pathlib import Path
+        from services.switch_update_v01 import scheduler
+        tree = ast.parse(Path(scheduler.__file__).read_text(encoding='utf-8'))
+        function = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)
+                        and n.name == 'recover_interrupted')
+        query = next(n.value for n in ast.walk(function) if isinstance(n, ast.Constant)
+                     and isinstance(n.value, str) and 'UPDATE scheduled_updates' in n.value)
+        self.assertIn(';', query)
+        sql = translate(query, ('2026-01-01T00:00:00+00:00',))
+        self.assertIn("credential_ref = NULL", sql)
+        self.assertIn(';', sql)
+
     def test_read_validates_identity_and_marker_then_commits_snapshot(self):
         self.db.answer, self.db.names = [(10,)], ['count']
         result = self.session.execute('SELECT COUNT(*) FROM scheduled_updates')

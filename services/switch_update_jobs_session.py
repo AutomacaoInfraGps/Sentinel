@@ -24,13 +24,20 @@ TOKEN = re.compile(r"'(?:[^']|'')*'|[A-Za-z_][A-Za-z_0-9]*|\?|[^A-Za-z_'?]+")
 
 
 def translate(query, parameters):
-    if (not isinstance(query, str) or any(x in query for x in (';', '--', '/*', '"'))
+    if (not isinstance(query, str)
             or not re.match(r'^\s*(SELECT|INSERT|UPDATE|DELETE)\b', query, re.I)):
         raise SwitchJobsError('dados_invalidos')
-    result, placeholders, tables = [], 0, set()
+    result, placeholders, tables, position = [], 0, set(), 0
     for match in TOKEN.finditer(query):
+        if match.start() != position:
+            raise SwitchJobsError('dados_invalidos')
+        position = match.end()
         token = match.group()
         lowered = token.lower()
+        # Delimiters/comment markers inside a quoted message are data. Outside
+        # literals they are still forbidden, as are unterminated string literals.
+        if not token.startswith("'") and any(x in token for x in (';', '--', '/*', '"')):
+            raise SwitchJobsError('dados_invalidos')
         if token == '?':
             result.append('%s')
             placeholders += 1
@@ -41,7 +48,7 @@ def translate(query, parameters):
             tables.add(lowered)
         else:
             result.append(FIELD_NAMES.get(lowered, token).replace('%', '%%'))
-    if placeholders != len(parameters) or len(tables) != 1:
+    if position != len(query) or placeholders != len(parameters) or len(tables) != 1:
         raise SwitchJobsError('dados_invalidos')
     return ''.join(result)
 
