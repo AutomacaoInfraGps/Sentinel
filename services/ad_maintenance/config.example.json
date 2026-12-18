@@ -1,0 +1,13 @@
+{
+  "Domains": [{"Server": "dc01.example.invalid"}],
+  "HostnamePattern": "^[A-Z]{3}-[A-Z0-9]{6}$",
+  "ExcludedOUs": [],
+  "ExcludedGuids": [],
+  "MaxChanges": 25,
+  "MaxChangePercent": 5,
+  "InfraEmails": ["infra@example.invalid"],
+  "BaselineAdminEmails": ["admins@example.invalid"],
+  "Channels": ["email"],
+  "DailyTime": "08:00",
+  "MonthlyTime": "08:00"
+}

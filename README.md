@@ -69,6 +69,18 @@ O mapa funciona como atualizador operacional continuo:
 
 ## Modulos monitorados
 
+### Manutencao do Active Directory (backend)
+
+As rotinas de inatividade, validacao de Pager, pendencias em Regionais/Computadores
+e exclusao por hostname ficam em [services/ad_maintenance](services/ad_maintenance/README.md).
+As pendencias regionais e os nomes Microsoft sao tratados numa consulta unificada
+das 12h30, com exclusao por nome somente apos mais de seis horas de criacao no AD.
+Executam de forma independente do frontend, com simulacao por padrao, diario
+privado, limites de alteracoes e fila Graph para alertas e resumo mensal.
+Uma baseline renovada pelos hostnames nas pastas Computadores das regionais
+associa siglas aos grupos delegados na aba Security, incluindo estados
+intermediarios. Nenhuma tarefa ou alteracao AD e ativada pela aplicacao.
+
 ### Regionais
 
 A pagina principal consolida todos os componentes por regional. A tela de
