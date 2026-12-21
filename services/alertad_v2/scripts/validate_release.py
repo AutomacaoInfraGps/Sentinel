@@ -80,7 +80,7 @@ def main():
             print(result.stderr[-6000:])
             raise RuntimeError(name+' failed')
 
-    unit="import sys,unittest;sys.path[:0]=['src','.'];r=unittest.TextTestRunner().run(unittest.defaultTestLoader.discover('tests',top_level_dir='.'));sys.exit(not r.wasSuccessful())"
+    unit="import sys,unittest;sys.path[:0]=['src','.',"+repr(str(ROOT))+"];r=unittest.TextTestRunner().run(unittest.defaultTestLoader.discover('tests',top_level_dir='.'));sys.exit(not r.wasSuccessful())"
     root_tests="import sys,unittest;sys.path.insert(0,'.');s=unittest.TestSuite();l=unittest.defaultTestLoader;[s.addTests(l.discover('tests/unit',pattern=p,top_level_dir='.')) for p in ['alertad_notifications_test.py','admin_monitoring_test.py','alertad_v2_integration_test.py','admin_monitor_fortinet_regression_test.py','alertad_auth_index_test.py']];r=unittest.TextTestRunner().run(s);sys.exit(not r.wasSuccessful())"
     try:
         run('V2 core and recovery',[sys.executable,'-B','-c',unit],V2)

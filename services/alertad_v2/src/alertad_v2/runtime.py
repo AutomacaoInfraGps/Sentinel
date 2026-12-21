@@ -11,6 +11,7 @@ from uuid import uuid4
 from .capture import is_database_busy
 from .detection import EventProcessor, stamp
 from .windows_source import Scope
+from .retention import RetentionManager
 
 
 def load_scope(path):
@@ -90,6 +91,7 @@ class Runtime:
         self.processing_seconds, self.processing_batches = processing_seconds, processing_batches
         self.controller, self.journal, self.effects = controller, controller.journal, effects
         self.processor = EventProcessor(self.journal, effects)
+        self.retention = RetentionManager(self.journal,effects)
         self.health_path = Path(health_path)
         if self.health_path.parent.resolve() != self.journal.path.parent:
             raise ValueError('health must belong to the isolated state directory')
@@ -116,6 +118,7 @@ class Runtime:
                 'latest_seen_occurrence_utc': dict(self.latest_occurrence),
                 'source_failure_steps': dict(self.source_failure_steps),
                 'external_messages': 0, 'context_complete': False, 'recovery_enabled': self.recover}
+        body['retention']=self.retention.health()
         body.update(extra)
         if self.directory is not None:
             body['directory'] = self.directory.health()
@@ -151,6 +154,7 @@ class Runtime:
             free = self.free_bytes()
             counts = self.journal.pending_counts()
             if free < self.minimum_free_bytes:
+                self.retention.step(now=now,free_bytes=free)
                 # No new source read or source acknowledgement under pressure.
                 # Disk-pressure recovery/retention requires operator action.
                 return self._publish('storage_pressure', now, free_bytes=free, pending=counts)
@@ -195,6 +199,7 @@ class Runtime:
                 self.busy_retries += 1
                 status = 'database_busy'
             self.rounds += 1
+            self.retention.step(now=self.clock() if self.clock else now,free_bytes=free)
             coverage = self.controller.coverage()
             if status == 'recovering' and coverage['source_contiguous']:
                 status = 'capturing'

@@ -195,8 +195,8 @@ class HmlRunnerTests(unittest.TestCase):
                 'contas':[{'SID':'S-1-5-21-1-2-3-10','SamAccountName':'service-a','Enabled':True}]}))
             def factory(root,accounts,**kwargs):
                 return DirectoryService(root,accounts,reader=FakeReader(),clock=lambda:NOW,poll_seconds=.02,**kwargs)
-            def publication_factory(root,scope):
-                return PublicationService(root,scope,clock=lambda:NOW,poll_seconds=.02)
+            def publication_factory(root,scope,*,clock):
+                return PublicationService(root,scope,clock=clock,poll_seconds=.02)
             with patch.object(module,'state_directory',return_value=root), \
                     patch.object(module,'WindowsLogFactory',return_value=IntegratedLogFactory()), \
                     patch.object(module,'DirectoryService',side_effect=factory), \
