@@ -56,7 +56,35 @@ O digest público inclui vínculos, estados e datas, mas exclui ator, nome exibi
 
 O repositório guarda o conjunto completo em um único documento JSONB versionado, para atualizar vínculos, exclusões, descobertas e auditoria na mesma transação. Usa revisão esperada para recusar concorrência obsoleta, valida todo o estado lido de volta e admite verificação das fontes antes de confirmar a inicialização. Não há grants públicos nem autorização SQL para apagar a autoridade pelo coletor.
 
-Não execute `053_regional_access_repository.sql` diretamente em produção nesta etapa. Ensaio isolado, integração dos leitores/escritores, atualização transacional dos eventos administrativos e ativação continuam pendentes.
+Não execute `053_regional_access_repository.sql` diretamente em produção nesta etapa. O ensaio isolado está preparado abaixo; integração dos leitores/escritores, atualização transacional dos eventos administrativos e ativação continuam pendentes.
+
+## Ensaio isolado com rollback
+
+A simulação foi confirmada no Rigel: 31 grupos/44 vínculos na base, dois vínculos adicionais, uma exclusão, dois grupos aprovados e quatro eventos administrativos. Digest revisado: `1a7da3ee5fda54fe47c9fce58ba33ae39223bea1a33bad347d9fa6d74e284bdc`.
+
+Na mesma conta Windows da tarefa web, execute:
+
+```powershell
+& {
+    $ErrorActionPreference = 'Stop'
+    if ($env:COMPUTERNAME -ne 'RIGEL') { throw 'Execute no Rigel.' }
+    Set-Location 'C:\Automacao'
+    git pull --ff-only origin main
+    if ($LASTEXITCODE -ne 0) { throw 'Atualizacao falhou.' }
+    & '.\scripts\database\rehearse_regional_access.ps1' `
+        -ExpectedDigest '1a7da3ee5fda54fe47c9fce58ba33ae39223bea1a33bad347d9fa6d74e284bdc'
+}
+```
+
+Os utilitários PostgreSQL pedem a senha SQL de `sentinel_admin`, que administra o banco isolado. A carga usa a credencial `sentinel_collector` já existente no DPAPI da conta atual. Nenhum segredo deve ser enviado no retorno.
+
+O script verifica a instância Sentinel na porta 5433, cria uma pasta sem herança de ACL (conta atual, SYSTEM e Administradores), salva um dump e congela as quatro fontes em uma cópia agregada restrita. A cópia inclui os autores e IPs para comparação integral, mas esses valores não aparecem no relatório. O digest esperado detecta mudança na projeção pública; não autentica esses campos privados nem substitui a comparação integral. As duas passagens de leitura não são um snapshot atômico entre os arquivos; a web continua ativa.
+
+O dump é restaurado com seus proprietários e ACLs em um banco novo `sentinel_regional_access_rehearsal_<data_hora_milisegundo>`, sem CONNECT para PUBLIC. O schema 053 é aplicado somente nele. A inicialização compara o conteúdo integral retornado pelo INSERT e relê a cópia antes de sair da transação; todas as conexões de ensaio fazem rollback e close, sem entrar no contexto de conexão que confirmaria a transação. Uma nova conexão confirma que a autoridade continua vazia. Os fingerprints de todas as tabelas de aplicação do banco isolado devem coincidir antes/depois.
+
+Não há `--apply` neste utilitário. O schema e a restauração são confirmados no banco isolado; `commit_dados_executado: false` refere-se à carga ensaiada. Produção, leitores, escritores, regras de acesso e arquivos originais continuam intactos. O banco isolado, dump e cópia são mantidos para diagnóstico. Se houver interrupção, envie a etapa e o retorno sanitizado; não repita a carga automaticamente.
+
+O resultado nativo deste ensaio ainda precisa ser confirmado no Rigel. Passaram 57 testes locais: conexões simuladas, plano/guardas PowerShell e ACL real em arquivos temporários sintéticos (cópia privada aceita e leitura pública recusada), sem acesso ao AD ou ao PostgreSQL real.
 
 ## Contratos para as próximas etapas
 
