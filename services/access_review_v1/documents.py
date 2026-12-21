@@ -5,6 +5,7 @@ from pathlib import Path
 import os
 import re
 import shutil
+import hashlib
 from tempfile import SpooledTemporaryFile
 from uuid import UUID
 from zipfile import ZipFile, ZIP_DEFLATED
@@ -25,7 +26,14 @@ def _directory(root, execution_id):
     return document_directory(root, execution_id)
 
 
-def approve_documents(root, area, documents, execution_id, *, source_root=None, attribution=None, created_at=None):
+def approve_documents(root, area, documents, execution_id, **kwargs):
+    lock = Path(root)/'runtime/document-publish.lock'
+    lock.parent.mkdir(parents=True,exist_ok=True)
+    with FileLock(str(lock)).acquire(timeout=30):
+        return _approve_documents(root,area,documents,execution_id,**kwargs)
+
+
+def _approve_documents(root, area, documents, execution_id, *, source_root=None, attribution=None, created_at=None):
     """Preserva uma copia final para nao perder o Windows na proxima rodada."""
     if area not in AREAS:
         raise ValueError('Área inválida.')
@@ -40,11 +48,12 @@ def approve_documents(root, area, documents, execution_id, *, source_root=None, 
     except FileNotFoundError:
         created = datetime.fromtimestamp(created_at,timezone.utc) if created_at is not None else datetime.now(timezone.utc)
         record = {'id': str(UUID(str(execution_id))), 'created_at': created.isoformat(), 'documents': {}}
+    if str(UUID(record['id'])) != str(UUID(str(execution_id))):
+        raise ValueError('Índice pertence a outra execução.')
     if attribution is not None:
         from .attribution import validate_attribution
         record['attribution'] = validate_attribution(attribution)
-        if attribution['trigger'] == 'monthly':
-            record['layout'] = 'monthly-by-system'
+        record['layout'] = 'flat-v2'
     output = (Path(source_root or root) / 'dados' / 'execucoes').resolve()
     if not output.is_relative_to(Path(root).resolve()):
         raise ValueError('Diretório de origem inválido.')
@@ -52,7 +61,10 @@ def approve_documents(root, area, documents, execution_id, *, source_root=None, 
         if document.is_symlink() or not document.resolve().is_relative_to(output):
             raise ValueError('Documento fora da pasta de resultados.')
         relative = f'{AREAS[area][1]}/{document.name}'
-        if record.get('layout') == 'monthly-by-system':
+        if record.get('layout') == 'flat-v2':
+            from .storage import flat_document_path
+            target = flat_document_path(root,directory,record,area,document.name)
+        elif record.get('layout') == 'monthly-by-system':
             from .storage import monthly_document_path
             target = monthly_document_path(root,directory,area,document.name)
         else:
@@ -64,10 +76,42 @@ def approve_documents(root, area, documents, execution_id, *, source_root=None, 
         stat = target.stat()
         record['documents'][relative] = {
             'area': area, 'size': stat.st_size, 'mtime_ns': stat.st_mtime_ns}
+        if record.get('layout') == 'flat-v2':
+            from .storage import SYSTEM_NAMES
+            record['documents'][relative].update(path=target.relative_to(Path(root)).as_posix(),
+                download_name=target.name if attribution['trigger']=='monthly' else SYSTEM_NAMES[area]+document.suffix,
+                sha256=hashlib.sha256(target.read_bytes()).hexdigest())
     directory.mkdir(parents=True, exist_ok=True)
+    if record.get('layout') == 'flat-v2' and record['attribution']['trigger'] == 'manual':
+        publish_manual_archive(root,record)
     temporary = registry.with_suffix('.tmp')
     temporary.write_text(json.dumps(record), encoding='utf-8')
     os.replace(temporary, registry)
+
+
+def publish_manual_archive(root, record):
+    from .storage import manual_archive_path, stored_document_path, document_directory, inside, SYSTEM_NAMES
+    target = manual_archive_path(root,record)
+    directory = document_directory(root,record['id'],attribution=record['attribution'])
+    target.parent.mkdir(parents=True,exist_ok=True)
+    temporary = inside(root,target.with_suffix('.zip.tmp'))
+    names = set()
+    try:
+        with ZipFile(temporary,'w',ZIP_DEFLATED) as archive:
+            for relative,metadata in record['documents'].items():
+                name = metadata['download_name']
+                expected=SYSTEM_NAMES[metadata['area']]+Path(relative).suffix
+                if name != expected or name in names or Path(name).name != name or '/' in name or '\\' in name:
+                    raise ValueError('Nome de documento duplicado ou inválido.')
+                names.add(name)
+                source = stored_document_path(root,directory,record,metadata['area'],Path(relative).name)
+                archive.write(source,arcname=name)
+        os.replace(temporary,target)
+    finally:
+        temporary.unlink(missing_ok=True)
+    stat=target.stat()
+    record['archive'] = dict(path=target.relative_to(Path(root)).as_posix(),size=stat.st_size,
+                            mtime_ns=stat.st_mtime_ns,sha256=hashlib.sha256(target.read_bytes()).hexdigest())
 
 
 def published_document(root, execution_id, area, name):
@@ -90,7 +134,7 @@ def list_document_executions(root=DATA_ROOT):
                 continue
             item = json.loads(path.read_text(encoding='utf-8'))
             execution_id = str(UUID(item['id']))
-            if path.parent.name != execution_id or not item['documents']:
+            if str(UUID(path.parent.name)) != execution_id or not item['documents']:
                 continue
             date = datetime.fromisoformat(item['created_at']).astimezone(ZoneInfo('America/Sao_Paulo'))
             areas = sorted({AREAS[doc['area']][0] for doc in item['documents'].values()})
@@ -114,6 +158,19 @@ def build_documents_zip(root=DATA_ROOT, *, execution_id, audit_ids=None):
     try:
         with FileLock(str(root / 'execution.lock')).acquire(timeout=0):
             record = json.loads((directory / 'manifest.json').read_text(encoding='utf-8'))
+            archive.review_download_name = f'RevAcc_{execution_id}.zip'
+            if record.get('layout') == 'flat-v2':
+                from .storage import manual_archive_path, record_date
+                archive.review_download_name = (manual_archive_path(root,record).name
+                    if record['attribution']['trigger']=='manual' else f'RevisaoMensal_{record_date(record):%Y%m%d}.zip')
+            if record.get('archive'):
+                from .storage import manual_archive_path
+                saved = manual_archive_path(root,record)
+                metadata = record['archive']
+                stat = saved.stat()
+                if (saved.is_symlink() or stat.st_size != metadata['size'] or stat.st_mtime_ns != metadata['mtime_ns']
+                        or hashlib.sha256(saved.read_bytes()).hexdigest() != metadata['sha256']):
+                    raise ValueError('Arquivo ZIP alterado após publicação.')
             available = {doc['area'] for doc in record['documents'].values()}
             if audit_ids and not set(audit_ids).issubset(available):
                 raise FileNotFoundError('A execução não possui todos os documentos selecionados.')
@@ -133,7 +190,13 @@ def build_documents_zip(root=DATA_ROOT, *, execution_id, audit_ids=None):
                     stat = document.stat()
                     if stat.st_size != approved['size'] or stat.st_mtime_ns != approved['mtime_ns']:
                         raise ValueError('Documento alterado após aprovação.')
-                    bundle.write(document, arcname=relative)
+                    if approved.get('sha256') and hashlib.sha256(document.read_bytes()).hexdigest() != approved['sha256']:
+                        raise ValueError('Conteúdo do documento alterado após aprovação.')
+                    archive_name=relative
+                    if record.get('layout') == 'flat-v2':
+                        from .storage import SYSTEM_NAMES
+                        archive_name = document.name if record['attribution']['trigger']=='monthly' else SYSTEM_NAMES[area]+document.suffix
+                    bundle.write(document, arcname=archive_name)
                     count += 1
             if not count:
                 raise FileNotFoundError('Nenhum documento aprovado nesta execução.')

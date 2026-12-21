@@ -23,6 +23,7 @@ def public_job(job):
     except ValueError:
         result['meta']['requested_by'] = 'Não registrado'
     result['meta']['trigger'] = (meta.get('attribution') or {}).get('trigger')
+    result['meta']['windows_servers'] = meta.get('windows_servers')
     return result
 
 
@@ -67,6 +68,27 @@ class JobStore:
             db.execute('INSERT INTO jobs VALUES (?,?,?,?) ON CONFLICT(id) DO UPDATE SET state=excluded.state,payload=excluded.payload',
                        (job['id'], job['created_at'], job['status'], json.dumps(job, ensure_ascii=False)))
             # A manutenção remove manuais junto dos arquivos. Mensais não expiram.
+
+    def append_event(self, job_id, audit_id, status, message, *, session_stage=None):
+        """Append against the latest payload; never overwrite a PAD claim with backend cache."""
+        from datetime import datetime, timezone
+        with self.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            row = db.execute('SELECT payload FROM jobs WHERE id=?', (job_id,)).fetchone()
+            if not row:
+                return
+            job = json.loads(row[0])
+            meta = job.setdefault('meta', {})
+            if session_stage is not None:
+                meta['session_stage'] = session_stage
+                job.update(percent=1, message=message)
+            events = meta.setdefault('events', [])
+            meta['event_count'] = max(meta.get('event_count', 0), len(events)) + 1
+            events.append(dict(audit_id=audit_id, status=status, message=message[:800],
+                               occurred_at=datetime.now(timezone.utc).isoformat()))
+            meta['events'] = events[-1000:]
+            job['updated_at'] = time.time()
+            db.execute('UPDATE jobs SET payload=? WHERE id=?', (json.dumps(job, ensure_ascii=False), job_id))
 
     def get(self, job_id):
         with self.connect() as db:

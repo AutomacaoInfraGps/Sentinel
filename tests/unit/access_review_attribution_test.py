@@ -116,6 +116,23 @@ class ServiceAccountTest(unittest.TestCase):
         self.assertEqual(context['env']['SENTINEL_ACCESS_REVIEW_TRIGGER'], 'monthly')
         self.assertEqual(context['env']['SENTINEL_ACCESS_REVIEW_REQUESTER'], '')
 
+    def test_server_selection_survives_service_account_context_without_other_environment_secrets(self):
+        for selection, expected in (([' SRV01 ', 'srv01', 'srv02.example.invalid'], ['srv01', 'srv02.example.invalid']), ([], [])):
+            self.env['SENTINEL_ACCESS_REVIEW_SERVERS'] = json.dumps(selection)
+            process = start_ad_service_process(self.command, cwd=self.root, env=self.env, store=self.vault,
+                                               process_factory=Mock(return_value=Mock()))
+            payload = json.loads(process.context_path.read_text(encoding='utf-8'))
+            self.assertEqual(json.loads(payload['env']['SENTINEL_ACCESS_REVIEW_SERVERS']), expected)
+            self.assertNotIn('SENHA_OUTRO_MODULO', payload['env'])
+
+    def test_invalid_selection_never_launches_the_service_collector(self):
+        factory = Mock()
+        for invalid in ('null', '"srv01"', '["srv01;whoami"]', '["127.0.0.1"]', 'BROKEN'):
+            self.env['SENTINEL_ACCESS_REVIEW_SERVERS'] = invalid
+            with self.subTest(invalid=invalid), self.assertRaises(ServiceAccountError):
+                start_ad_service_process(self.command, cwd=self.root, env=self.env, store=self.vault, process_factory=factory)
+        factory.assert_not_called()
+
     def test_native_launch_uses_target_profile_and_protected_start(self):
         kernel, advapi = Mock(), Mock()
         secret_buffers = []

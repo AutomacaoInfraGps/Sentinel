@@ -488,6 +488,7 @@ _OPERATOR_ONLY_ENDPOINTS = {
     "executar_completo",
     "revisao_acessos",
     "api_executar_revisao_acessos",
+    "api_servidores_revisao_acessos",
     "api_execucao_ativa_revisao_acessos",
     "api_interromper_revisao_acessos",
     "api_download_revisao_acessos",
@@ -1185,19 +1186,18 @@ def _run_access_review_job(job_id, mode, audit_ids):
                                meta={'execution_started_at': time.time()})
         _append_background_job_event(job_id, 'queue', 'running', 'Item removido da fila e iniciado.')
         from services.access_review_v1.automate import enabled as automate_enabled, dispatch
-        if automate_enabled() and 'windows' in audit_ids and mode == 'completa':
-            if audit_ids != ['windows']:
-                raise AccessReviewRunnerError('Execute AD/servidores separadamente das demais áreas pelo Power Automate.')
+        if automate_enabled() and mode == 'completa':
             from services.access_review_v1.runner import cancellation_path
-            result = dispatch(job_id, access_review_queue.root, update_progress,
-                              lambda: cancellation_path(access_review_queue.root, job_id).exists(),
-                              notify=lambda stage: _update_background_job(job_id, meta={'session_stage': stage}))
+            # Dispatcher persists its own milestones atomically, alongside the PAD state.
+            result = dispatch(job_id, access_review_queue.root, lambda *args: None,
+                              lambda: cancellation_path(access_review_queue.root, job_id).exists())
             _restore_access_review_job(access_review_queue.store.get(job_id))
         else:
             result = run_access_review(
                 mode,
                 audit_ids=audit_ids,
                 windows_output=(_get_background_job(job_id).get('meta') or {}).get('windows_output', 'ambos'),
+                windows_servers=(_get_background_job(job_id).get('meta') or {}).get('windows_servers'),
                 execution_id=job_id,
                 source_execution_id=(_get_background_job(job_id).get('meta') or {}).get('source_execution_id'),
                 attribution=(_get_background_job(job_id).get('meta') or {}).get('attribution'),
@@ -13055,7 +13055,7 @@ def api_download_revisao_acessos():
         return jsonify(success=False, message='Ainda não há documentos disponíveis para download.'), 404
     except (OSError, ValueError, KeyError, TypeError):
         return jsonify(success=False, message='Não foi possível preparar o download. Tente novamente.'), 503
-    name = f'RevAcc_{execution_id}.zip'
+    name = getattr(archive,'review_download_name',f'RevAcc_{execution_id}.zip')
     response = send_file(archive, mimetype='application/zip', as_attachment=True, download_name=name, max_age=0)
     response.call_on_close(archive.close)
     return response
@@ -13079,6 +13079,15 @@ def api_interromper_revisao_acessos(job_id):
     return jsonify(success=True, message='Interrupção solicitada. Aguardando encerramento dos processos.'), 202
 
 
+@app.get('/api/revisao-acessos/windows-servers')
+@login_required
+def api_servidores_revisao_acessos():
+    from services.access_review_v1.server_selection import server_choices
+    response = jsonify(success=True, servers=server_choices(access_review_queue.root, _inventario_servidores()))
+    response.headers['Cache-Control'] = 'no-store'
+    return response
+
+
 @app.post('/api/revisao-acessos/executions')
 @login_required
 def api_executar_revisao_acessos():
@@ -13093,7 +13102,7 @@ def api_executar_revisao_acessos():
     payload = request.get_json(silent=True)
     if not isinstance(payload, dict):
         return jsonify({'success': False, 'message': 'JSON invalido.'}), 400
-    if set(payload) - {'mode', 'audits', 'source_execution_id', 'windows_output'}:
+    if set(payload) - {'mode', 'audits', 'source_execution_id', 'windows_output', 'windows_servers'}:
         return jsonify({'success': False, 'message': 'Campos de execucao invalidos.'}), 400
     mode = str(payload.get('mode') or '').strip().casefold()
     if mode not in {'completa', 'somente_montagem'}:
@@ -13112,6 +13121,13 @@ def api_executar_revisao_acessos():
     if windows_output not in {'evidencias', 'xlsx', 'ambos'} or ('windows' not in normalized_audits and windows_output != 'ambos'):
         return jsonify({'success': False, 'message': 'Seleção da coleta de Servidores Windows inválida.'}), 400
     source_id = payload.get('source_execution_id')
+    from services.access_review_v1.server_selection import normalize_selection
+    try:
+        windows_servers = normalize_selection(payload.get('windows_servers'))
+    except ValueError as exc:
+        return jsonify(success=False, message=str(exc)), 400
+    if windows_servers is not None and (mode != 'completa' or 'windows' not in normalized_audits or windows_output == 'xlsx'):
+        return jsonify(success=False, message='A seleção de servidores se aplica à coleta de evidências Windows.'), 400
     if mode == 'somente_montagem':
         from uuid import UUID
         from services.access_review_v1.recovery import recovery_available
@@ -13137,7 +13153,8 @@ def api_executar_revisao_acessos():
         attribution = manual_attribution(current_user.get_id())
     except ValueError:
         return jsonify(success=False, message='Solicitante autenticado indisponível. Entre novamente no Sentinel.'), 403
-    if 'windows' in normalized_audits and mode == 'completa':
+    from services.access_review_v1.automate import enabled as automate_enabled
+    if mode == 'completa' and ('windows' in normalized_audits or automate_enabled()):
         try:
             if is_service_requester(attribution['requester']):
                 return jsonify(success=False, message='Utilize uma conta pessoal para solicitar a revisão.'), 403
@@ -13153,7 +13170,7 @@ def api_executar_revisao_acessos():
         message='Preparando revisao de acessos...',
         detail='Aguardando a conclusão das revisões anteriores.',
         meta={'mode': mode, 'audits': normalized_audits, 'events': [], 'source_execution_id': source_id,
-              'windows_output': windows_output, 'attribution': attribution},
+              'windows_output': windows_output, 'windows_servers': windows_servers, 'attribution': attribution},
     )
     _update_background_job(job_id, status='queued', message='Revisao adicionada a fila.')
     _append_background_job_event(job_id, 'queue', 'queued', 'Execucao adicionada a fila.')

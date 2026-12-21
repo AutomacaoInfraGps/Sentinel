@@ -28,7 +28,18 @@ function Get-SafeError($ErrorRecord) {
         'FOCO_DA_JANELA_SISTEMA_NAO_CONFIRMADO',
         'BARRA_TAREFAS_NAO_VISIVEL','OUTRA_JANELA_EM_PRIMEIRO_PLANO','INFORMACOES_SISTEMA_FECHADAS',
         'CAPTURA_INDISPONIVEL_SEM_DESKTOP_VALIDADO','CONSOLE_ESTREITO_DEMAIS','ACL_AUSENTE','CAPTURA_UNIFORME_SESSAO_INDISPONIVEL','REGIONAIS_NAO_IDENTIFICADAS')
-    if ($ErrorRecord.Exception.Message -in $known) {return $ErrorRecord.Exception.Message}
+    $known+=@('CAPTURE_PATH_TOO_LONG')
+    $exception=$ErrorRecord.Exception;$operation=''
+    for($depth=0;$null -ne $exception -and $depth -lt 8;$depth++){
+        if($exception.Message -in $known){return $exception.Message}
+        $innerType=$exception.GetType().Name
+        if($innerType -eq 'PathTooLongException'){return 'CAPTURE_PATH_TOO_LONG'}
+        if($innerType -match 'Unauthorized|Security|AccessDenied'){return 'ACESSO_NEGADO'}
+        if($exception.Data.Contains('EvidenceOperation')){$operation=[string]$exception.Data['EvidenceOperation']}
+        $exception=$exception.InnerException
+    }
+    if($operation -eq 'SAVE_PNG'){return 'CAPTURE_FILE_WRITE_FAILED'}
+    if($operation -eq 'COPY_SCREEN'){return 'CAPTURE_SCREEN_READ_FAILED'}
     $type=$ErrorRecord.Exception.GetType().Name
     if ($type -match 'Unauthorized|Security|AccessDenied') { return 'ACESSO_NEGADO' }
     if ($type -match 'IdentityNotFound|ItemNotFound') { return 'OBJETO_NAO_ENCONTRADO' }

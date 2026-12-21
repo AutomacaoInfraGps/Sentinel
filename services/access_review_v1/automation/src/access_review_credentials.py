@@ -8,6 +8,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from core.secret_store import JsonSecretStore, SecretStoreError
+from services.access_review_v1.ad_vault import review_secret_store
 
 
 def load_credentials(path, required, *, store=None):
@@ -21,7 +22,12 @@ def load_credentials(path, required, *, store=None):
             if not isinstance(entry, dict) or set(entry) != {'credential_ref'} or not isinstance(entry['credential_ref'], str):
                 raise ValueError()
             refs[name] = entry['credential_ref']
-        vault = store or JsonSecretStore()
+        vault = store
+        if vault is None:
+            scoped = review_secret_store()
+            # O legado só é consultado enquanto esta identidade não tiver um
+            # cofre web próprio. Falhas no novo cofre nunca caem no legado.
+            vault = scoped if scoped.path.exists() else JsonSecretStore()
         values = vault.get_many(list(refs.values()))
         return {name: values[ref] for name, ref in refs.items()}
     except (OSError, ValueError, KeyError, SecretStoreError) as exc:

@@ -157,6 +157,18 @@ public class LocalReviewTestGroup {
     $second=Add-LocalServerControls $ctx @($servers[0]) $controls $temp $true
     Assert ($second.Comparacao.PossuiReferencia -and @($second.Comparacao.Removidos).Count -eq 2) 'Remocoes nao detectadas'
     Assert ($script:queries.Count -eq 3) 'Planejamento abriu WinRM'
+    $beforeSelection=$script:queries.Count
+    $selectedControls=[Collections.Generic.List[object]]::new()
+    $selected=Add-LocalServerControls $ctx $servers $selectedControls $temp -FilterSelection $true -SelectedServers @('srv03')
+    Assert ($script:queries.Count -eq ($beforeSelection+1) -and $selectedControls.Count -eq 2) 'Selecao consultou servidor fora do pedido'
+    Assert ($selected.Servidores[0].Nome -eq 'SRV03') 'Selecao trocou o alvo'
+    Assert (@($selected.Comparacao.Removidos).Count -eq 0) 'Coleta parcial reduziu o inventario completo'
+    $noneControls=[Collections.Generic.List[object]]::new()
+    $none=Add-LocalServerControls $ctx $servers $noneControls $temp -FilterSelection $true -SelectedServers @()
+    Assert ($script:queries.Count -eq ($beforeSelection+1) -and $noneControls.Count -eq 0) 'Somente AD abriu WinRM'
+    $unknown=Add-LocalServerControls $ctx $servers $noneControls $temp -FilterSelection $true -SelectedServers @('externo.example.invalid')
+    Assert ($script:queries.Count -eq ($beforeSelection+1)) 'Alvo externo foi consultado'
+    Assert (@($unknown.Avisos|Where-Object Codigo -eq 'SERVIDOR_FORA_DO_INVENTARIO_ATUAL').Count -eq 1) 'Alvo removido nao gerou aviso'
     $delta=Compare-LocalServerInventory @($servers[2]) @('srv01.exemplo.invalid')
     Assert ($delta.Adicionados[0] -eq 'srv03.exemplo.invalid' -and $delta.Removidos[0] -eq 'srv01.exemplo.invalid') 'Adicoes/remocoes incorretas'
     & {

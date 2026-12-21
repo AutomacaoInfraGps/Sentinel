@@ -81,7 +81,7 @@ class AdV2IntegrationTest(unittest.TestCase):
         result = ad_v2.publish(work, ad_v2.collection_source(work))
         self.assertEqual(result['Estado'], ad_v2.SUCCESS)
         self.assertTrue(recovery_available(self.root, old, 'windows', verify_hash=True))
-        snapshot = self.root / f'dados/recuperacao/{old}/windows/home'
+        snapshot = self.root / 'runtime/e' / old.replace('-','') / 'w/h'
         next(p for p in ad_v2.evidence_files(snapshot) if p.suffix == '.png').write_bytes(b'alterada')
         self.assertFalse(recovery_available(self.root, old, 'windows', verify_hash=True))
 
