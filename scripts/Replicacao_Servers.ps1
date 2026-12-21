@@ -1,4 +1,8 @@
 ﻿# Define o caminho do relatório usando caminho fixo para evitar problemas de encoding
+$replicationProjectRoot = (Split-Path -Parent $PSScriptRoot)
+. (Join-Path $replicationProjectRoot 'scripts\replicacao\ReplicationPublication.ps1')
+Assert-ReplicationLegacyAllowed $replicationProjectRoot
+
 $caminhoRelatorio = "$env:USERPROFILE\Desktop\Automação\output\replsummary.html"
 $caminhoJson = "$env:USERPROFILE\Desktop\Automação\data\replicacao.json"
 Write-Host "Caminho do relatório: $caminhoRelatorio"
@@ -112,6 +116,7 @@ $htmlCompleto = @"
 "@
 
 # Exporta o HTML
+Assert-ReplicationLegacyAllowed $replicationProjectRoot
 $htmlCompleto | Out-File -FilePath $caminhoRelatorio -Encoding UTF8
 
 # Cria objeto JSON com os dados
@@ -136,6 +141,7 @@ $jsonData = @{
 }
 
 # Exporta o JSON
+Assert-ReplicationLegacyAllowed $replicationProjectRoot
 $jsonData | ConvertTo-Json -Depth 4 | Out-File -FilePath $caminhoJson -Encoding UTF8
 Write-Host "Dados JSON salvos em: $caminhoJson"
 

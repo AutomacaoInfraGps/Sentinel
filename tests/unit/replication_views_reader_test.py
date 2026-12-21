@@ -21,6 +21,7 @@ class ReplicationViewsReaderTest(unittest.TestCase):
 
     def page(self, local, public):
         namespace = {'load_data': lambda group: deepcopy(local), '_load_public_replicacao_json': lambda: deepcopy(public),
+                     'url_for': lambda name: '/api/replicacao/coleta',
                      'render_template': lambda template, **kwargs: kwargs}
         load_function('_get_replicacao_total', namespace)
         load_function('_choose_replicacao_data', namespace)

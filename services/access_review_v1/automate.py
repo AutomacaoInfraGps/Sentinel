@@ -128,8 +128,13 @@ def probe_signed_endpoint():
 
 
 def dispatch(job_id, root, progress, cancelled, *, notify=None, observe=None, request_consent=True):
-    config = configuration()
     store = JobStore(root)
+    def emit(state, message, session_stage=None):
+        LOG.info('execution=%s status=%s message=%s', job_id, state, message)
+        store.append_event(job_id, 'queue', state, message, session_stage=session_stage)
+
+    emit('running', '[AUTOMATE_PREPARING] Conferindo configuração e disponibilidade da sessão gráfica.')
+    config = configuration()
     start_watchdog(job_id, root)
     from .attribution import attribution_author
     requester = attribution_author(store.get(job_id)['meta']['attribution'])
@@ -150,6 +155,7 @@ def dispatch(job_id, root, progress, cancelled, *, notify=None, observe=None, re
                 progress(1, f'[{stage}] {MESSAGES[stage]}')
                 if notify:
                     notify(stage)
+                emit('running', f'[{stage}] {MESSAGES[stage]}', session_stage=stage)
                 last_stage = stage
             if stage == 'SESSION_READY':
                 break
@@ -166,6 +172,7 @@ def dispatch(job_id, root, progress, cancelled, *, notify=None, observe=None, re
             raise SessionError(stop_result(root, job_id)['code'])
         job['meta']['_automate'] = {'state': 'dispatched', 'at': time.time()}
         db.execute('UPDATE jobs SET payload=? WHERE id=?', (json.dumps(job), job_id))
+    emit('running', '[AUTOMATE_DISPATCHING] Enviando a solicitação ao Power Automate; aguardando o executor.')
     try:
         trigger(job_id, config)
     except SessionError:
@@ -173,12 +180,22 @@ def dispatch(job_id, root, progress, cancelled, *, notify=None, observe=None, re
         current = store.get(job_id)
         current['message'] = '[AUTOMATE_DISPATCH_FAILED] Aguardando confirmação do acionamento; não será repetido automaticamente.'
         store.save(current)
+        emit('warning', current['message'])
+    last_state = 'dispatched'
+    last_notice = time.monotonic()
     while True:
         job = store.refresh(job_id)
         if observe:
             observe(job)
         meta = job.get('meta') or {}
         state = meta.get('_automate') or {}
+        if state.get('state') != last_state:
+            last_state = state.get('state')
+            if last_state == 'executing':
+                emit('running', '[AUTOMATE_EXECUTING] Executor assumiu a revisão na sessão gráfica.')
+        if last_state == 'dispatched' and time.monotonic() - last_notice >= 60:
+            last_notice = time.monotonic()
+            emit('running', '[AUTOMATE_WAITING_EXECUTOR] Solicitação enviada; o executor ainda não confirmou o início. Confira o histórico cloud se a espera persistir.')
         if job['status'] in ('completed', 'failed'):
             return job.get('result') or {'success': False, 'outcome': 'failed', 'message': job['message']}
         if state.get('state') == 'dispatched' and time.time() - state['at'] > 600:

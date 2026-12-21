@@ -21,6 +21,13 @@ def status():
 
 
 class OperationalReadersAuditTest(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch('services.server_observation_storage.enabled', return_value=False))
+        self.enterContext(patch('services.switch_observation_storage.enabled', return_value=False))
+        self.enterContext(patch('services.firewall_observation_storage.enabled', return_value=False))
+        self.enterContext(patch('services.certificate_report_storage.enabled', return_value=False))
+        self.enterContext(patch('services.replication_report_storage.enabled', return_value=False))
+
     def summarize(self, value=None, active=True):
         return audit.summarize_status(status() if value is None else value, active=active,
                                       surfaces=('mapa', 'regionais'), max_age=10, now=NOW)
@@ -148,6 +155,7 @@ class OperationalReadersAuditTest(unittest.TestCase):
                         patch.object(Path, 'read_text', return_value=json.dumps(status())), \
                         patch('services.notification_state_primary.enabled', return_value=False), \
                         patch('services.vm_storage.enabled', return_value=False), \
+                        patch('services.admin_observation_storage.enabled', return_value=False), \
                         patch('services.operational_postgres.connect_collector') as connect:
                     self.assertTrue(audit.inspect_reader(domain, module_name, NOW)['prontidao_confirmada'])
                     connect.assert_not_called()

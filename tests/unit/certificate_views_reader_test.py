@@ -16,6 +16,9 @@ from tests.unit.vpn_manager_only_test import load_function
 
 
 class CertificateViewsReaderTest(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch('services.certificate_report_storage.enabled', return_value=False))
+
     def namespace(self, path):
         ns = {'CERTIFICATES_DATA_FILE': path, 'json': json, 'os': os, 're': re,
               'datetime': datetime, 'timedelta': timedelta, 'timezone': timezone,

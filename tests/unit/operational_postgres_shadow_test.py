@@ -39,6 +39,10 @@ class Cursor:
         self.calls.append((sql, parameters))
         if sql.startswith("SELECT current_database"):
             self.result = ("sentinel", "sentinel_collector", 5433)
+        elif "current_setting('transaction_isolation')" in sql:
+            self.result = ('read committed',)
+        elif "to_regclass('operacional.firewall_observation_runtime')" in sql:
+            self.result = (False,)
         elif "FROM operacional.sincronizacoes WHERE" in sql:
             self.result = self.current
         elif "RETURNING id" in sql:

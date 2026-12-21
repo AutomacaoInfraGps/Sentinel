@@ -14,6 +14,42 @@ if str(ROOT) not in sys.path:
 from services import switch_reader as reader
 
 
+def inspect_primary(*, check_database=False):
+    from services import switch_observation_storage
+    from services.switch_observation_repository import SwitchObservationError
+    report = {'modo': 'auditoria_persistencia_primaria_observacoes_switches',
+              'backend': 'postgresql_exclusivo', 'fallback_local_permitido': False,
+              'cadastro_json_lido': False, 'arquivos_modificados': False,
+              'equipamentos_consultados': False, 'coletor_executado': False,
+              'identidades_ips_motivos_e_segredos_exportados': False,
+              'postgresql_acesso_tentado': False, 'postgresql_acessado': False,
+              'estado_sql_confirmado': False, 'prontidao_confirmada': False}
+    try:
+        if not switch_observation_storage.enabled():
+            raise SwitchObservationError('conflito')
+        report['configuracao_confirmada'] = True
+    except SwitchObservationError:
+        report['configuracao_confirmada'] = False
+        return report
+    try:
+        from scripts.database.audit_readers import summarize_switch_primary_status
+        status = json.loads(reader.STATUS_PATH.read_text(encoding='utf-8-sig'))
+        report.update(summarize_switch_primary_status(status, now=datetime.now(timezone.utc),
+                                                          max_age=reader.SNAPSHOT_TTL_SECONDS))
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        report['telemetria_disponivel'] = False
+    if check_database:
+        report.update(postgresql_acesso_tentado=True, postgresql_acessado=None)
+        try:
+            snapshot = switch_observation_storage.read(switch_observation_storage.SOURCE_PATH)
+            report.update(postgresql_acessado=True, estado_sql_confirmado=True, revisao=snapshot.revision,
+                          registros_confirmados=len(snapshot.payload))
+        except Exception:
+            report.update(diagnostico='falha_na_leitura', prontidao_confirmada=False,
+                          registros_confirmados=None, revisao=None)
+    return report
+
+
 def _timestamp(value):
     if value is None:
         return None
@@ -80,6 +116,17 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--check-database', action='store_true')
     args = parser.parse_args(argv)
+    from services import switch_observation_storage as storage
+    from services.switch_observation_repository import SwitchObservationError
+    try:
+        primary = storage.enabled()
+    except SwitchObservationError:
+        primary = True
+    if primary:
+        result = inspect_primary(check_database=args.check_database)
+        print(json.dumps(result, indent=2, ensure_ascii=True))
+        ready = result['estado_sql_confirmado'] if args.check_database else result['prontidao_confirmada']
+        return 0 if ready else 1
     result = {
         'modo': 'auditoria_preparacao_leitor_switches',
         'leitura_postgresql_habilitada': reader.enabled(),

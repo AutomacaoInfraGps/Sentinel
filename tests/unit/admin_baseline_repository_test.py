@@ -29,6 +29,7 @@ class Model:
                            'marker': 'original', 'observations': ['UNCHANGED_PRIVATE']}
         self.fail_projection = False
         self.corrupt_projection = False
+        self.reverse_order = False
 
     @contextmanager
     def connection(self, *, read_only):
@@ -93,7 +94,7 @@ class Cursor:
         return self.result
 
     def fetchall(self):
-        return self.result
+        return list(reversed(self.result)) if self.model.reverse_order else self.result
 
     def project(self, sql, params):
         p = self.projection
@@ -296,6 +297,13 @@ class AdminBaselineRepositoryTest(unittest.TestCase):
         marker_updates = [sql for sql in self.db.sql if sql.startswith('UPDATE operacional.sincronizacoes_monitor_admins')]
         self.assertTrue(marker_updates)
         self.assertTrue(all('lido_em' not in sql and 'sincronizado_em' not in sql for sql in marker_updates))
+
+    def test_projection_comparison_is_independent_of_database_text_collation(self):
+        self.db.reverse_order = True
+        self.repo.initialize(sample())
+        self.assertEqual(self.repo.read().payload, sample())
+        self.repo.save({'A': ['Admin', 'admin', 'conta_\u00e9'], 'a': []}, expected_revision=1)
+        self.assertEqual(self.repo.read().payload, {'A': ['Admin', 'admin', 'conta_\u00e9'], 'a': []})
 
     def test_missing_normalized_source_prevents_initialization_and_projection_divergence_blocks_read(self):
         self.db.projection['source'] = False

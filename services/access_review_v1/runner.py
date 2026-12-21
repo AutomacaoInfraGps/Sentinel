@@ -31,6 +31,7 @@ from .service_account import service_credentials, start_ad_service_process, Serv
 from .errors import ReviewBusyError, MESSAGES, failure_code
 from .persistence import JobStore
 from .outcomes import classify
+from .activity import CollectionActivity, STEPS
 
 ALLOWED_MODES = frozenset({'completa', 'somente_montagem'})
 
@@ -68,6 +69,7 @@ PROGRESS_MESSAGES = {
     'windows_users': 'exportando usuarios habilitados do AD para Excel',
     'windows_inventory': 'atualizando o inventário de Servidores Windows',
     'windows_capture': 'iniciando as capturas de Servidores Windows',
+    'windows_capturing': 'capturando evidências do AD',
     'windows_archive': 'preparando as evidências de Servidores Windows',
     'windows_server_manager': 'capturando o Server Manager',
     'windows_aduc': 'abrindo o Active Directory Users and Computers',
@@ -140,12 +142,12 @@ def _read_progress(path):
 
 def _progress_message(value):
     message = PROGRESS_MESSAGES[value['stage']]
-    if value['stage'] in {'windows_sections', 'firewall_devices'} and value.get('total'):
+    if value['stage'] in {'windows_sections', 'windows_capturing', 'firewall_devices'} and value.get('total'):
         message = f"{message} ({value['current']} de {value['total']})"
     return message
 
 
-def _drain_details(path, offset, report, area, metrics=None):
+def _drain_details(path, offset, report, area, metrics=None, activity=None, progress=None):
     """Le somente eventos produzidos pela tentativa atual, com limites."""
     try:
         if not path.is_file() or path.stat().st_size > 2_000_000:
@@ -153,8 +155,13 @@ def _drain_details(path, offset, report, area, metrics=None):
         with path.open('r', encoding='utf-8') as stream:
             stream.seek(offset)
             for _ in range(500):
+                line_start = stream.tell()
                 line = stream.readline(4096)
                 if not line:
+                    break
+                if not line.endswith('\n'):
+                    # The PowerShell producer may still be appending this event.
+                    stream.seek(line_start)
                     break
                 try:
                     item = json.loads(line)
@@ -162,25 +169,52 @@ def _drain_details(path, offset, report, area, metrics=None):
                         if metrics is not None:
                             metrics.observe(item)
                         continue
-                    stage = str(item.get('stage', ''))[:120]
-                    target = str(item.get('target', ''))[:160]
+                    clean = lambda value, limit: ''.join(c if c.isprintable() else ' ' for c in str(value))[:limit]
+                    code = item.get('code')
+                    if code is not None and code not in STEPS:
+                        continue
+                    stage = STEPS[code] if code else clean(item.get('stage', ''), 120)
+                    target = clean(item.get('target', ''), 160)
                     state = item.get('status')
                     if state not in {'running', 'completed', 'warning', 'failed'}:
                         continue
                     error = str(item.get('error_type', ''))[:64]
                     message = f'{AREAS[area][0]} — {stage}'
+                    if code:
+                        message = f'[{code}] {message}'
+                        current, total = item.get('current'), item.get('total')
+                        if (code == 'AD_CAPTURE_PROGRESS' and state == 'completed' and callable(progress)
+                                and type(current) is int and type(total) is int and 0 <= current <= total <= 100000 and total):
+                            progress(dict(stage='windows_capturing', percent=18 + int(58 * current / total),
+                                          current=current, total=total))
+                        if (type(current) is int and type(total) is int and 0 <= current <= total <= 100000 and total):
+                            message += f' ({current}/{total})'
+                        if state == 'completed':
+                            message += ' — concluído'
+                        elif state in {'warning', 'failed'}:
+                            message += ' — com pendência'
                     if target:
                         message += f' | Alvo: {target}'
                     if error:
-                        code = failure_code(error)
+                        supplied_code = item.get('error_code')
+                        error_code = supplied_code if isinstance(supplied_code, str) and supplied_code in MESSAGES else failure_code(error)
                         logging.getLogger(__name__).warning('review_event=%s area=%s stage=%s target=%s exception_type=%s code=%s',
-                            path.name, area, stage, target, error, code)
+                            path.name, area, stage, target, error, error_code)
+                        if code:
+                            numbers = {key: item[key] for key in ('hresult', 'script_line', 'path_length')
+                                       if type(item.get(key)) is int and abs(item[key]) <= 2**32}
+                            operation = item.get('operation')
+                            operation = operation if operation in {'SAVE_PNG', 'COPY_SCREEN'} else 'UNSPECIFIED'
+                            logging.getLogger(__name__).warning('review_event=%s code=%s operation=%s inner_type=%s native=%s',
+                                path.name, error_code, operation, clean(item.get('inner_type', ''), 64), numbers)
                         hints = {'TimeoutError': 'O elemento ou sistema não respondeu no prazo.',
                                  'ValueError': 'Os dados ou a estrutura encontrada diferem do esperado.',
                                  'PermissionError': 'A conta não possui acesso ao recurso.',
                                  'RuntimeError': 'A operação ou elemento esperado não pôde ser concluído.'}
-                        message += f' | [{code}] {hints.get(error, MESSAGES[code])}'
+                        message += f' | [{error_code}] {hints.get(error, MESSAGES[error_code])}'
                     report(area, state, message)
+                    if activity:
+                        activity.observe(code or 'COLLECTOR_EVENT', message, state)
                 except (ValueError, TypeError, AttributeError):
                     continue
             return stream.tell()
@@ -188,7 +222,7 @@ def _drain_details(path, offset, report, area, metrics=None):
         return offset
 
 
-def _wait_with_progress(process, timeout, progress_file, callback, tick=None, cancelled=None):
+def _wait_with_progress(process, timeout, progress_file, callback, tick=None, cancelled=None, heartbeat=None):
     if not hasattr(process, 'poll'):
         return process.wait(timeout=timeout)
     deadline = time.monotonic() + timeout
@@ -210,6 +244,8 @@ def _wait_with_progress(process, timeout, progress_file, callback, tick=None, ca
             if value != last_value and value and callable(callback):
                 callback(value)
             return returncode
+        if callable(heartbeat):
+            heartbeat()
         if time.monotonic() >= deadline:
             raise subprocess.TimeoutExpired(getattr(process, 'args', 'access-review'), timeout)
         time.sleep(.35)
@@ -273,12 +309,13 @@ def _windows_failure_message(root, started_ns, document_created):
 
 def runner_status(*, root=DATA_ROOT, selected=None, mode='completa'):
     diagnostics = configuration_diagnostics(root, selected, mode)
-    if mode == 'completa' and (selected is None or 'windows' in selected):
+    from .automate import enabled as automate_enabled
+    if mode == 'completa' and (selected is None or 'windows' in selected or automate_enabled()):
         try:
             service_credentials()
         except ServiceAccountError:
-            diagnostics.append({'code': 'ad_service_account_unavailable', 'area': 'windows',
-                'message': 'A conta de serviço do coletor AD não está disponível.',
+            diagnostics.append({'code': 'ad_service_account_unavailable', 'area': 'windows' if selected is None or 'windows' in selected else selected[0],
+                'message': 'A conta de serviço da Revisão de Acessos não está disponível.',
                 'action': 'Cadastre o acesso AD no cofre DPAPI da conta Windows que executa o Sentinel.'})
     issues = [f"{item['message']} {item['action']}" for item in diagnostics]
     return {'configured': not issues, 'available': not issues, 'issues': issues,
@@ -304,7 +341,7 @@ def run_access_review(mode, *, root=DATA_ROOT, **kwargs):
         return _run_access_review(mode, root=root, **kwargs)
 
 
-def _run_access_review(mode, *, audit_ids=None, windows_output='ambos', progress=None, event=None, root=DATA_ROOT,
+def _run_access_review(mode, *, audit_ids=None, windows_output='ambos', windows_servers=None, progress=None, event=None, root=DATA_ROOT,
                       popen_factory=subprocess.Popen, execution_id=None, source_execution_id=None, attribution=None):
     try:
         attribution = validate_attribution(attribution) if attribution is not None else None
@@ -313,6 +350,10 @@ def _run_access_review(mode, *, audit_ids=None, windows_output='ambos', progress
     if mode not in ALLOWED_MODES:
         raise AccessReviewRunnerError('Modo de execucao invalido.')
     selected = _selected_audits(audit_ids)
+    from .server_selection import normalize_selection
+    windows_servers = normalize_selection(windows_servers)
+    if windows_servers is not None and ('windows' not in selected or windows_output == 'xlsx' or mode != 'completa'):
+        raise ValueError('A seleção de servidores se aplica à coleta de evidências Windows.')
     if windows_output not in AD_V2_SUCCESS_BY_OUTPUT or ('windows' not in selected and windows_output != 'ambos'):
         raise AccessReviewRunnerError('Seleção da coleta de Servidores Windows inválida.')
     execution_id = execution_id or str(uuid4())
@@ -342,7 +383,7 @@ def _run_access_review(mode, *, audit_ids=None, windows_output='ambos', progress
     shared_job = {'id': execution_id, 'kind': 'revisao_acessos', 'status': 'running',
                   'created_at': now, 'updated_at': now, 'percent': 1,
                   'message': 'Preparando a revisão.', 'detail': '',
-                  'meta': {'mode': mode, 'audits': selected, 'windows_output': windows_output,
+                  'meta': {'mode': mode, 'audits': selected, 'windows_output': windows_output, 'windows_servers': windows_servers,
                            'attribution': attribution, 'execution_started_at': now, 'events': [],
                            '_external_process': {'pid': os.getpid(), 'created': psutil.Process().create_time()}}}
     try:
@@ -416,9 +457,14 @@ def _run_access_review(mode, *, audit_ids=None, windows_output='ambos', progress
 
             def publish_area_progress(value):
                 nonlocal highest_area_progress, last_progress_value
+                changed_stage = not last_progress_value or last_progress_value['stage'] != value['stage']
                 last_progress_value = value
                 highest_area_progress = max(highest_area_progress, value['percent'])
                 update_progress(area, highest_area_progress, f'{label}: {_progress_message(value)}.')
+                if changed_stage:
+                    message = f'{label}: {_progress_message(value)}.'
+                    report(area, 'running', message)
+                    activity.observe('COLLECTOR_STAGE', message, 'running')
 
             for attempt in range(1, config['tentativas'] + 1):
                 capture_metrics.begin_attempt()
@@ -437,9 +483,10 @@ def _run_access_review(mode, *, audit_ids=None, windows_output='ambos', progress
                 desktop_marker = Path(str(progress_file) + '.desktop-released')
                 detail_file = progress_file.with_suffix('.events.jsonl')
                 detail_offset = 0
+                activity = CollectionActivity(lambda state, message: report(area, state, message))
                 def drain_details():
                     nonlocal detail_offset
-                    detail_offset = _drain_details(detail_file, detail_offset, report, area, capture_metrics)
+                    detail_offset = _drain_details(detail_file, detail_offset, report, area, capture_metrics, activity, publish_area_progress)
                     if area == 'windows' and desktop_marker.is_file():
                         if not desktop_released.is_set():
                             report(area, 'running', f'{label}: etapa visual encerrada; consulta XLSX em segundo plano. O resultado das capturas ainda será validado.')
@@ -448,6 +495,8 @@ def _run_access_review(mode, *, audit_ids=None, windows_output='ambos', progress
                 attempt_env = dict(child_env)
                 attempt_env['SENTINEL_ACCESS_REVIEW_HOME'] = str(work_root.resolve())
                 attempt_env['SENTINEL_ACCESS_REVIEW_PROGRESS_FILE'] = str(progress_file)
+                if area == 'windows' and windows_servers is not None:
+                    attempt_env['SENTINEL_ACCESS_REVIEW_SERVERS'] = json.dumps(windows_servers)
                 command = ['powershell.exe', '-NoLogo', '-NoProfile']
                 if area != 'windows':
                     command += ['-NonInteractive', '-ExecutionPolicy', 'Bypass']
@@ -472,7 +521,8 @@ def _run_access_review(mode, *, audit_ids=None, windows_output='ambos', progress
                         try:
                             returncode = _wait_with_progress(
                                 process, config['timeout_seconds'], progress_file, publish_area_progress, drain_details,
-                                lambda: abort_batch.is_set() or bool(cancel_file and cancel_file.exists())
+                                lambda: abort_batch.is_set() or bool(cancel_file and cancel_file.exists()),
+                                heartbeat=activity.tick
                             )
                         except subprocess.TimeoutExpired:
                             error_code = 'COLLECTION_TIMEOUT'
@@ -586,12 +636,7 @@ def _run_access_review(mode, *, audit_ids=None, windows_output='ambos', progress
             row['metrics'] = capture_metrics.close() if mode == 'completa' else None
             if not ok and collection_complete:
                 try:
-                    preserve_evidence(work_root, execution_id, area)
-                    if work_root != root:
-                        import shutil
-                        source = work_root / 'dados' / 'recuperacao' / execution_id / area
-                        target = root / 'dados' / 'recuperacao' / execution_id / area
-                        shutil.copytree(source, target, dirs_exist_ok=True)
+                    preserve_evidence(root, execution_id, area, source_root=work_root)
                 except (OSError, ValueError):
                     report(area, 'warning', f'{label}: evidências incompletas; nova geração indisponível.')
             if not ok:

@@ -71,6 +71,9 @@ def prepare_admin_snapshot(catalog, baseline_path, captured_at):
 
 
 def read_current_snapshot(source_timezone=None, captured_at=None):
+    from services import admin_observation_storage
+    if admin_observation_storage.enabled():
+        raise SnapshotError('Espelho legado de observacoes bloqueado no modo primario.')
     if source_timezone is None:
         settings = _read(CONFIG_PATH)
         source_timezone = settings.get('source_timezone') if isinstance(settings, dict) else None
@@ -221,11 +224,11 @@ def _verify_rows(cursor, catalog):
         ('divergencias_monitor_admins', 'chave_dispositivo,usuario,categoria', catalog.differences)):
         cursor.execute('SELECT ' + columns + ' FROM operacional.' + table +
                        ' WHERE fonte_id=%s AND presente_na_fonte ORDER BY ' + columns, (SOURCE_ID,))
-        if tuple(cursor.fetchall()) != expected:
+        if tuple(sorted(cursor.fetchall())) != expected:
             raise SnapshotError('Conferencia de admins divergente. Transacao cancelada.')
     cursor.execute('SELECT chave_dispositivo,usuario,evidencia FROM operacional.contas_admins_observadas '
                    'WHERE fonte_id=%s AND presente_na_fonte ORDER BY chave_dispositivo,usuario', (SOURCE_ID,))
-    actual = tuple(cursor.fetchall())
+    actual = tuple(sorted(cursor.fetchall()))
     if not set(catalog.observed).issubset(set(actual)):
         raise SnapshotError('Contas observadas divergentes. Transacao cancelada.')
     complete = {row[0] for row in catalog.devices if row[5] and row[7] is True and row[-1] is not None}
@@ -234,6 +237,9 @@ def _verify_rows(cursor, catalog):
 
 
 def write_admin_snapshot(connection, snapshot, *, validate_source=verify_current):
+    from services import admin_observation_storage
+    if admin_observation_storage.enabled():
+        raise SnapshotError('Espelho legado de observacoes bloqueado no modo primario.')
     catalog = snapshot.catalog
     with connection.cursor() as cursor:
         cursor.execute('SET TRANSACTION ISOLATION LEVEL READ COMMITTED')
@@ -249,6 +255,12 @@ def write_admin_snapshot(connection, snapshot, *, validate_source=verify_current
             require_current_baseline_writer(cursor, snapshot)
         except AdminBaselineError:
             raise SnapshotError('Publicacao legada da baseline bloqueada.') from None
+        from services.admin_observation_write_guard import require_legacy_observation_writer
+        from services.admin_observation_repository import AdminObservationError
+        try:
+            require_legacy_observation_writer(cursor)
+        except AdminObservationError:
+            raise SnapshotError('Publicacao legada das observacoes bloqueada.') from None
         cursor.execute('LOCK TABLE operacional.regionais IN ACCESS SHARE MODE')
         for table in (*TABLES, 'sincronizacoes_monitor_admins'):
             cursor.execute('LOCK TABLE operacional.' + table + ' IN ROW EXCLUSIVE MODE')
@@ -294,6 +306,9 @@ def poll_admin_catalog(logger):
     if os.environ.get('COMPUTERNAME', '').upper() != 'RIGEL' or not shadow_enabled(CONFIG_PATH):
         return False
     try:
+        from services import admin_observation_storage
+        if admin_observation_storage.enabled():
+            return False
         with _InterprocessFileLock(LOCK_PATH, timeout=0.25):
             snapshot = read_current_snapshot()
             save_admin_publication(snapshot, PUBLICATION_PATH)

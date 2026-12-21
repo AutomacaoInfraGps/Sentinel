@@ -1,5 +1,7 @@
 import io
 import sys
+import tempfile
+from pathlib import Path
 from types import ModuleType
 import unittest
 from unittest.mock import Mock, patch
@@ -9,10 +11,16 @@ from services.access_review_v1 import configure_credentials as cli
 
 
 class ConfigureCredentialsTest(unittest.TestCase):
+    def configure_mock_path(self, store):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        store.path = Path(folder.name) / 'scoped.json'
+
     def run_gui(self, system, credentials, store):
+        self.configure_mock_path(store)
         with patch.object(cli, 'credential_dialog', return_value=credentials), \
                 patch.object(cli, 'ad_secret_store', return_value=store) as ad, \
-                patch.object(cli, 'JsonSecretStore', return_value=store) as common, \
+                patch.object(cli, 'review_secret_store', return_value=store) as common, \
                 patch.object(cli, 'getpass', side_effect=AssertionError('No console prompt')), \
                 patch('sys.stdout', new_callable=io.StringIO) as output:
             cli.main([system, '--gui'])
@@ -31,7 +39,7 @@ class ConfigureCredentialsTest(unittest.TestCase):
         self.assertNotIn('SYNTHETIC_SECRET', output)
         self.assertNotIn('TEST\\synthetic', output)
 
-    def test_gui_zabbix_uses_common_store(self):
+    def test_gui_zabbix_uses_sid_web_store(self):
         store = Mock()
         store.get_many.return_value = {'access-review/zabbix/username': 'synthetic',
                                        'access-review/zabbix/password': 'SYNTHETIC'}
@@ -57,7 +65,7 @@ class ConfigureCredentialsTest(unittest.TestCase):
 
     def test_unavailable_gui_does_not_fall_back_to_echoing_input(self):
         with patch.object(cli, 'credential_dialog', side_effect=ImportError('PRIVATE')), \
-                patch.object(cli, 'getpass') as prompt, patch.object(cli, 'JsonSecretStore') as store, \
+                patch.object(cli, 'getpass') as prompt, patch.object(cli, 'review_secret_store') as store, \
                 patch('sys.stderr', new_callable=io.StringIO) as error, self.assertRaises(SystemExit):
             cli.main(['zabbix', '--gui'])
         prompt.assert_not_called()
@@ -78,11 +86,12 @@ class ConfigureCredentialsTest(unittest.TestCase):
 
     def test_terminal_mode_is_preserved_without_loading_gui(self):
         store = Mock()
+        self.configure_mock_path(store)
         values = {'access-review/zabbix/username': 'synthetic', 'access-review/zabbix/password': 'SYNTHETIC'}
         store.get_many.return_value = values
         with patch.object(cli, 'getpass', side_effect=['synthetic', 'SYNTHETIC']), \
                 patch.object(cli, 'credential_dialog') as dialog, \
-                patch.object(cli, 'JsonSecretStore', return_value=store), patch('sys.stdout', io.StringIO()):
+                patch.object(cli, 'review_secret_store', return_value=store), patch('sys.stdout', io.StringIO()):
             cli.main(['zabbix'])
         dialog.assert_not_called()
         store.put_many.assert_called_once_with(values)

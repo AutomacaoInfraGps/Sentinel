@@ -38,7 +38,7 @@ def files(root, values=None):
 def connection(snap, marker=None, *, previous=None, source=None, actual=None):
     conn, cursor = MagicMock(), MagicMock()
     conn.cursor.return_value.__enter__.return_value = cursor
-    cursor.fetchone.side_effect = [('sentinel', 'sentinel_collector', 5433), (True,), (False,),
+    cursor.fetchone.side_effect = [('sentinel', 'sentinel_collector', 5433), (True,), (False,), (False,),
                                    source or (ZONE, snap.catalog.published_at, snap.catalog.hashes[0]), marker]
     changed = not marker or marker[1] != snap.digest
     lists = [[(code,) for code in snap.catalog.regional_codes]]
@@ -171,6 +171,12 @@ class AdminShadowTests(unittest.TestCase):
                           if call.args[0].startswith('INSERT INTO operacional.baseline_admins_aprovada')]
         self.assertNotIn((module.SOURCE_ID, 'FGT_TEST', 'ACCOUNT_PRIVATE'), approved_calls)
         conn.commit.assert_not_called()
+
+    def test_projection_verification_does_not_depend_on_database_collation(self):
+        conn, cursor = connection(self.snap)
+        responses = list(cursor.fetchall.side_effect)
+        cursor.fetchall.side_effect = [list(reversed(rows)) for rows in responses]
+        self.assertEqual(module.write_admin_snapshot(conn, self.snap, validate_source=lambda _: None), 'sincronizado')
 
     def test_only_valid_timestamped_devices_can_mark_observed_accounts_absent(self):
         values = sources()

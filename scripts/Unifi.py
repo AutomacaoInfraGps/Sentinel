@@ -7,6 +7,12 @@ from datetime import datetime
 # Importa as configurações dinâmicas
 from config import UNIFI_HTML, UNIFI_CONFIG, ensure_directories
 from data_store import save_data
+from services import unifi_observation_storage
+from services.unifi_observation_repository import UniFiObservationError
+
+# This older collector has no complete WLAN snapshot; never publish it as primary.
+if unifi_observation_storage.enabled():
+    raise UniFiObservationError('conflito')
 from services.unifi_ap_collection import confirmed_device_response, ap_collection_evidence
 from services.unifi_radio_collection import ap_radio_evidence
 

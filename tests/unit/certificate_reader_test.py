@@ -17,6 +17,7 @@ from tests.unit.operational_certificate_postgres_audit_test import raw
 
 class CertificateReaderTest(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch('services.certificate_report_storage.enabled', return_value=False))
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
         root = Path(self.directory.name)

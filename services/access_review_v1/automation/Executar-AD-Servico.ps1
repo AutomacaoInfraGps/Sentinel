@@ -9,8 +9,8 @@ try{
     $sha=[Security.Cryptography.SHA256]::Create()
     try{$hash=[BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($identity.ToLowerInvariant()))).Replace('-','').ToLowerInvariant()}finally{$sha.Dispose()}
     if($hash -ne $data.identity_hash){throw 'IDENTIDADE_EXECUTOR_INVALIDA'}
-    $allowed=@('SENTINEL_ACCESS_REVIEW_HOME','SENTINEL_ACCESS_REVIEW_CODE','SENTINEL_ACCESS_REVIEW_PYTHON','SENTINEL_ACCESS_REVIEW_PROGRESS_FILE','SENTINEL_ACCESS_REVIEW_TRIGGER','SENTINEL_ACCESS_REVIEW_REQUESTER','SENTINEL_AD_LOCAL_GPO_ID')
-    foreach($name in $allowed | Where-Object {$_ -ne 'SENTINEL_AD_LOCAL_GPO_ID'}){
+    $allowed=@('SENTINEL_ACCESS_REVIEW_HOME','SENTINEL_ACCESS_REVIEW_CODE','SENTINEL_ACCESS_REVIEW_PYTHON','SENTINEL_ACCESS_REVIEW_PROGRESS_FILE','SENTINEL_ACCESS_REVIEW_TRIGGER','SENTINEL_ACCESS_REVIEW_REQUESTER','SENTINEL_AD_LOCAL_GPO_ID','SENTINEL_ACCESS_REVIEW_SERVERS')
+    foreach($name in $allowed | Where-Object {$_ -notin @('SENTINEL_AD_LOCAL_GPO_ID','SENTINEL_ACCESS_REVIEW_SERVERS')}){
         if($null -eq $data.env.PSObject.Properties[$name]){throw 'CONTEXTO_EXECUTOR_INCOMPLETO'}
     }
     if([IO.Path]::GetFullPath($data.env.SENTINEL_ACCESS_REVIEW_CODE).TrimEnd('\') -ine [IO.Path]::GetFullPath($PSScriptRoot).TrimEnd('\')){throw 'CODIGO_EXECUTOR_INVALIDO'}

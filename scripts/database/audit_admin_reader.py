@@ -13,6 +13,43 @@ if str(ROOT) not in sys.path:
 from services import admin_reader as reader
 
 
+def inspect_primary(*, check_database=False):
+    from services import admin_observation_storage
+    from services.admin_observation_repository import AdminObservationError
+    report = {'modo': 'auditoria_persistencia_primaria_observacoes_admins',
+              'backend': 'postgresql_exclusivo', 'fallback_local_permitido': False,
+              'cadastro_json_lido': False, 'arquivos_modificados': False,
+              'equipamentos_consultados': False, 'coletor_executado': False,
+              'contas_motivos_e_eventos_brutos_exportados': False, 'baseline_acessada': False,
+              'ad_consultado': False,
+              'postgresql_acesso_tentado': False, 'postgresql_acessado': False,
+              'estado_sql_confirmado': False, 'prontidao_confirmada': False}
+    try:
+        if not admin_observation_storage.enabled():
+            raise AdminObservationError('conflito')
+        report['configuracao_confirmada'] = True
+    except AdminObservationError:
+        report['configuracao_confirmada'] = False
+        return report
+    try:
+        from scripts.database.audit_readers import summarize_admin_observation_primary_status
+        status = json.loads(reader.STATUS_PATH.read_text(encoding='utf-8-sig'))
+        report.update(summarize_admin_observation_primary_status(status, now=datetime.now(timezone.utc),
+                                                          max_age=reader.SNAPSHOT_TTL_SECONDS))
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        report['telemetria_disponivel'] = False
+    if check_database:
+        report.update(postgresql_acesso_tentado=True, postgresql_acessado=None)
+        try:
+            snapshot = admin_observation_storage.read(admin_observation_storage.SOURCE_PATH)
+            report.update(postgresql_acessado=True, estado_sql_confirmado=True, revisao=snapshot.revision,
+                          contagens_observadas=admin_observation_storage.primary_counts(snapshot.payload))
+        except Exception:
+            report.update(diagnostico='falha_na_leitura', prontidao_confirmada=False,
+                          contagens_observadas=None, revisao=None)
+    return report
+
+
 def _time(value):
     stamp = datetime.fromisoformat(value)
     if stamp.utcoffset() is None:
@@ -50,6 +87,17 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--check-database', action='store_true')
     args = parser.parse_args(argv)
+    from services import admin_observation_storage as storage
+    from services.admin_observation_repository import AdminObservationError
+    try:
+        primary = storage.enabled()
+    except AdminObservationError:
+        primary = True
+    if primary:
+        report = inspect_primary(check_database=args.check_database)
+        print(json.dumps(report, indent=2, ensure_ascii=True))
+        ready = report['estado_sql_confirmado'] if args.check_database else report['prontidao_confirmada']
+        return 0 if ready else 1
     active = reader.enabled()
     report = {'modo': 'auditoria_preparacao_leitor_admins',
               'leitura_postgresql_habilitada': active, 'integracao_telas_ativada': active,

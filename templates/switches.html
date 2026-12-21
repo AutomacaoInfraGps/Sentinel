@@ -609,20 +609,20 @@
             </div>
             <div class="card-body">
                 <div class="row">
-                    <div class="{% if sentinel_access.operator %}col-md-6 col-xl-3{% else %}col-md-6{% endif %} mb-3">
+                    <div class="{% if sentinel_access.operator %}col-md-6 col-xl-4{% else %}col-md-12{% endif %} mb-3">
                         <div class="d-grid">
                             <button type="button" id="btn-verificar-todos" class="btn btn-primary btn-lg quick-action-control" onclick="verificarTodosSwitches(this)">
                                 <span class="btn-loading-spinner spinner-border spinner-border-sm me-2" style="display: none;"></span>
                                 <span class="btn-text">
                                     <i class="bi bi-arrow-clockwise me-2"></i>
-                                    <span class="quick-action-label">Verificar Todos os Switches</span>
+                                    <span class="quick-action-label">Atualizar switches</span>
                                 </span>
                             </button>
                         </div>
                     </div>
 
                     {% if sentinel_access.operator %}
-                    <div class="col-md-6 col-xl-3 mb-3">
+                    <div class="col-md-6 col-xl-4 mb-3">
                         <div class="d-grid">
                             <button type="button" id="btn-verificar-firmwares" class="btn btn-outline-success btn-lg quick-action-control" onclick="verificarFirmwaresSwitches(this)">
                                 <span class="btn-loading-spinner spinner-border spinner-border-sm me-2" style="display: none;"></span>
@@ -635,20 +635,8 @@
                     </div>
                     {% endif %}
 
-                    <div class="{% if sentinel_access.operator %}col-md-6 col-xl-3{% else %}col-md-6{% endif %} mb-3">
-                        <div class="d-grid">
-                            <button type="button" class="btn btn-outline-primary btn-lg quick-action-control" onclick="recarregarSwitchesZabbix(this)">
-                                <span class="btn-loading-spinner spinner-border spinner-border-sm me-2" style="display: none;"></span>
-                                <span class="btn-text">
-                                    <i class="bi bi-cloud-download me-2"></i>
-                                    <span class="quick-action-label">Recarregar inventário do Zabbix</span>
-                                </span>
-                            </button>
-                        </div>
-                    </div>
-
                     {% if sentinel_access.operator %}
-                    <div class="col-md-6 col-xl-3 mb-3">
+                    <div class="col-md-6 col-xl-4 mb-3">
                         <div class="d-grid">
                             <a class="btn btn-outline-primary btn-lg quick-action-control"
                                href="{{ url_for('switch_firmware_v01.firmware_history_page') }}">
@@ -662,11 +650,10 @@
                     {% endif %}
                 </div>
                 <ul class="text-muted small mb-0 ps-3">
-                    <li><strong>Verificar Todos os Switches:</strong> consulta no Zabbix o estado operacional e o horário da verificação.</li>
+                    <li><strong>Atualizar switches:</strong> busca inventário, IPs, regionais, estados, manutenções e alertas no Zabbix e salva os dados no Sentinel.</li>
                     {% if sentinel_access.operator %}
                     <li><strong>Verificar Firmwares:</strong> consulta a versão na WebUI pública de cada switch, sem utilizar credenciais, e atualiza o horário da consulta.</li>
                     {% endif %}
-                    <li><strong>Recarregar inventário do Zabbix:</strong> atualiza hosts, IPs e regionais a partir dos host groups.</li>
                     {% if sentinel_access.operator %}
                     <li><strong>Histórico de atualizações:</strong> mostra os agendamentos concluídos, com falha ou que precisam de revisão.</li>
                     {% endif %}
@@ -1507,7 +1494,7 @@ function verificarTodosSwitches(button, options = {}) {
     }
 
     if (config.exibirToast) {
-        showToast('Verificando todos os switches...', 'info');
+        showToast('Atualizando inventario e estados no Zabbix...', 'info');
     }
 
     $.ajax({
@@ -1530,14 +1517,14 @@ function verificarTodosSwitches(button, options = {}) {
                     setSwitchesSyncProgress(100);
 
                     if (config.exibirToast) {
-                        const online = lerNumero('#stats-online');
                         const total = lerNumero('#stats-total-switches');
-                        showToast(`Verificação concluída: ${online}/${total} switches online`, 'success');
+                        showToast(`Atualizacao concluida: ${result.total || total} switches recebidos do Zabbix`, 'success');
                     }
 
                     setTimeout(() => {
                         hideLoading(button);
                         hideLoadingOverlay();
+                        window.location.reload();
                     }, 250);
                 },
                 onError: function(job) {
@@ -1551,6 +1538,10 @@ function verificarTodosSwitches(button, options = {}) {
                     hideLoadingOverlay();
                 }
             });
+        }).fail(function(xhr) {
+            showToast((xhr.responseJSON || {}).message || 'Falha ao iniciar a atualizacao dos switches.', 'danger');
+            hideLoading(button);
+            hideLoadingOverlay();
         });
 }
 
@@ -1609,45 +1600,6 @@ function verificarFirmwaresSwitches(button) {
             hideLoading(button);
             hideLoadingOverlay();
         });
-}
-
-function recarregarSwitchesZabbix(button) {
-    showLoading(button);
-    showLoadingOverlay(
-        'Recarregando inventário',
-        'Buscando hosts, interfaces e host groups diretamente no Zabbix.'
-    );
-    showToast('Recarregando inventário do Zabbix...', 'info');
-
-    $.ajax({
-        url: '/api/switches/recarregar',
-        method: 'POST',
-        contentType: 'application/json',
-        data: JSON.stringify({ async: true })
-    }).done(function(response) {
-        if (!response.success || !response.job_id) {
-            showToast(`Erro: ${response.message || 'Não foi possível recarregar o inventário'}`, 'danger');
-            hideLoading(button);
-            hideLoadingOverlay();
-            return;
-        }
-
-        acompanharJobSwitches(response.job_id, {
-            onComplete: function(result) {
-                showToast(`Inventário atualizado: ${result.total || 0} switches em ${result.regionais || 0} regionais`, 'success');
-                setTimeout(() => window.location.reload(), 500);
-            },
-            onError: function(job) {
-                showToast(job.error || job.message || 'Falha ao recarregar o inventário.', 'danger');
-                hideLoading(button);
-                hideLoadingOverlay();
-            }
-        });
-    }).fail(function() {
-        showToast('Erro de conexão ao recarregar o inventário.', 'danger');
-        hideLoading(button);
-        hideLoadingOverlay();
-    });
 }
 
 function verificarRegional(regional, button) {

@@ -45,11 +45,22 @@ def allowed_runtime():
 def enabled():
     if not allowed_runtime():
         return False
+    if _primary_or_invalid():
+        return False
     try:
         value = json.loads(CONFIG_PATH.read_text(encoding='utf-8-sig'))
         return isinstance(value, dict) and value.get('enabled') is True
     except (OSError, ValueError):
         return False
+
+
+def _primary_or_invalid():
+    from services import certificate_report_storage
+    from services.certificate_report_repository import CertificateReportError
+    try:
+        return certificate_report_storage.enabled()
+    except CertificateReportError:
+        return True
 
 
 def prepare_snapshot(raw, source, rows):
@@ -62,6 +73,8 @@ def prepare_snapshot(raw, source, rows):
 def fetch_snapshot():
     if not allowed_runtime():
         raise CertificateReadError('contexto_nao_autorizado')
+    if _primary_or_invalid():
+        raise CertificateReadError('falha_na_leitura')
     try:
         raw = SOURCE_PATH.read_bytes()
         from services.operational_postgres import connect_collector
@@ -83,14 +96,19 @@ def read_audit_snapshot():
                 'contagens_sao_payloads_nao_certificados_unicos': True}
 
 
-def _publish_status(mode, diagnostic):
+def _publish_status(mode, diagnostic, *, primary=None):
     STATUS_PATH.parent.mkdir(parents=True, exist_ok=True)
     descriptor, temporary = tempfile.mkstemp(dir=STATUS_PATH.parent, prefix='.certificates-read-', suffix='.tmp')
     try:
         with os.fdopen(descriptor, 'w', encoding='utf-8') as stream:
-            json.dump({'modo': mode, 'consultado_em_utc': datetime.now(timezone.utc).isoformat(),
-                       'diagnostico': diagnostic if diagnostic in FAILURE_CODES else None,
-                       'leituras_observadas': read_audit_snapshot()}, stream, allow_nan=False)
+            status = {'modo': mode, 'consultado_em_utc': datetime.now(timezone.utc).isoformat(),
+                      'diagnostico': diagnostic if diagnostic in FAILURE_CODES else None,
+                      'leituras_observadas': read_audit_snapshot()}
+            if primary is not None:
+                status.update(primary)
+                status['leituras_observadas'] = {
+                    'desde_inicio_processo_em_utc': _started_at, 'por_superficie': {}}
+            json.dump(status, stream, allow_nan=False)
         os.replace(temporary, STATUS_PATH)
     finally:
         if os.path.exists(temporary):
@@ -99,6 +117,13 @@ def _publish_status(mode, diagnostic):
 
 def refresh(logger=None):
     global _snapshot, _loaded_at
+    from services import certificate_report_storage
+    from services.certificate_report_repository import CertificateReportError
+    try:
+        if certificate_report_storage.enabled():
+            return _refresh_primary(logger)
+    except CertificateReportError:
+        return _refresh_primary(logger, invalid_config=True) if allowed_runtime() else False
     snapshot, diagnostic = None, None
     if enabled():
         try:
@@ -117,6 +142,32 @@ def refresh(logger=None):
             if logger:
                 logger.warning('Telemetria SQL de certificados indisponivel; relatorio local preservado.')
     return snapshot is not None
+
+
+def _refresh_primary(logger=None, *, invalid_config=False):
+    global _snapshot, _loaded_at
+    from services import certificate_report_storage
+    data = {'backend': 'postgresql_exclusivo', 'fallback_local_permitido': False,
+            'registros_confirmados': None, 'revisao': None, 'relatorio_persistido_em': None}
+    diagnostic = None
+    with _lock:
+        _snapshot, _loaded_at = None, None
+    try:
+        if invalid_config or not allowed_runtime():
+            raise CertificateReadError('falha_na_leitura')
+        snapshot = certificate_report_storage.read(SOURCE_PATH)
+        data.update(registros_confirmados=len(snapshot.payload) if isinstance(snapshot.payload, list) else 1,
+                    revisao=snapshot.revision, relatorio_persistido_em=snapshot.stored_at.isoformat())
+    except Exception:
+        diagnostic = 'falha_na_leitura'
+    if allowed_runtime():
+        try:
+            _publish_status('persistencia_sql_preparada' if diagnostic is None else 'indisponivel',
+                            diagnostic, primary=data)
+        except Exception:
+            if logger:
+                logger.warning('Telemetria primaria de certificados indisponivel.')
+    return diagnostic is None
 
 
 def project_payload(payload, *, audit_surface):

@@ -1,5 +1,15 @@
 # Cobertura e proximas etapas de persistencia
 
+## Escopo atualizado em 18/12/2026
+
+O estado historico abaixo nao comprova migracao integral. As 15 autoridades
+primarias conferidas no Rigel sao somente parte do escopo. As unicas excecoes
+autorizadas sao SLA no Excel e credenciais no DPAPI. Agendamentos/historico de
+firmware (051) ja foram ativados no SQL. Revisao de Acessos e as demais fronteiras
+da matriz continuam pendentes de levantamento/migracao.
+A matriz atual e os criterios de encerramento estao em
+[SENTINEL_POSTGRESQL_ESCOPO_INTEGRAL.md](SENTINEL_POSTGRESQL_ESCOPO_INTEGRAL.md).
+
 Auditoria por tela atualizada em 18/11/2026:
 [SENTINEL_POSTGRESQL_AUDITORIA_TELAS_20261118.md](SENTINEL_POSTGRESQL_AUDITORIA_TELAS_20261118.md).
 Inclui lacunas de campos nas telas ja espelhadas e bancos separados (SQLite e SofIA).

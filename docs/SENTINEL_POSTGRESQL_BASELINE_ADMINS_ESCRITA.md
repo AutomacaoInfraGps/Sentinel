@@ -159,9 +159,44 @@ globais. Exige a mesma conta Windows da tarefa web e fonte normalizada ja
 existente. Se 041 ja existir em producao, interrompe sem repetir DDL.
 `-SomentePlano` nao exige Rigel, senha ou acesso ao PostgreSQL.
 
-Nao executar `--apply` nem ativar flags nesta etapa. Depois de publicar todos
-os arquivos pendentes e atualizar Rigel, executar somente o ensaio isolado com
-o digest da simulacao revisada. Falha exige conferencia da etapa sanitizada.
+Nao executar `--apply` avulso nem criar flags manualmente. O ensaio isolado
+precisa estar aprovado antes do corte abaixo. Falha exige conferencia da etapa
+sanitizada, sem repeticao automatica.
+
+## Corte Controlado
+
+`activate_admin_baseline.ps1 -EnsaioDirectory PASTA -ExpectedDigest DIGEST`
+exige PowerShell elevado na mesma conta Windows da tarefa web, Rigel/producao,
+confirmacao do ensaio aprovado e de que outros escritores foram pausados.
+Aceita apenas pasta imediata no diretorio de backups com nome e ACL restritos.
+Confere a copia do ensaio e a origem configurada contra o digest revisado.
+Origem precisa estar no projeto, com caminho absoluto e sem pastas redirecionadas.
+
+O corte cria uma pasta privada nova, registra caminho/digest para retomada,
+congela a origem e faz dump NOVO antes da 041. Confere catalogo nao vazio/legivel;
+a restauracao real ja testada e a do ensaio, nao a desse dump mais recente.
+Aplica 041 somente se a tabela ainda nao existir. Desabilita a tarefa, para web
+e confere a parada. Mudanca de bytes da origem bloqueia a carga.
+
+Consulta SQL antes de qualquer inicializacao: autoridade presente nunca e
+recarregada. Carga vazia exige origem presente, flags ausentes e confirmacoes.
+Depois confere documento inteiro, digest, revisao inicial 1 e projecao. Somente
+entao cria flags exclusivas, retira JSON para a pasta privada com ACL explicita,
+reinicia a tarefa/web e exige HTTP 200 mais leitura SQL. Nao altera contas nos
+equipamentos e nao valida CRUD pelo navegador.
+
+`-Retomar -BackupDirectory PASTA -ExpectedDigest DIGEST` exige a mesma origem
+configurada e digest do contexto privado. Tolera flags parciais corretas e JSON
+ja retirado. Consulta schema antes de DDL e autoridade antes de carga; dado
+presente e conferido, nunca substituido. Revisao posterior a 1 interrompe o
+corte para conferencia, sem sobrescrever edicoes feitas depois da ativacao.
+
+Falha anterior a tentativa de carga pode solicitar reinicio legado. Depois de
+uma tentativa, nao ha retorno automatico ao JSON: tarefa permanece desabilitada
+ate conferencia se a selecao SQL ainda nao foi confirmada. Se SQL ja estiver
+selecionado, mantem flags/JSON retirado mesmo se o healthcheck falhar. Arquivos
+preexistentes divergentes nao sao sobrescritos. Nao apagar backups nem flags.
+`-SomentePlano` nao altera arquivos, tarefas ou banco.
 
 ## Cobertura Local
 
@@ -181,3 +216,9 @@ rollback de autoridade/projecao, falha de commit, origem alterada e isolamento.
 `admin_baseline_rehearsal_script_test.py` confere parser PowerShell, plano sem
 efeitos e contratos de ACL/destino isolado. Nao substituem o ensaio PostgreSQL
 real, ainda nao executado por estes testes.
+`admin_baseline_activation_script_test.py` executa o fluxo PowerShell real com
+fronteiras sinteticas para PostgreSQL, tarefas, servico e HTTP: carga inicial,
+retomada sem nova carga/DDL, flags parciais, origem retirada, contexto divergente,
+commit incerto, revisao posterior e falha de healthcheck. Nao executa o corte real.
+Comparacao de linhas SQL e independente da collation do banco; ordem das listas
+da autoridade permanece preservada, sem fundir contas por maiusculas/acentos.

@@ -263,6 +263,9 @@ def start_reader(logger=None):
     global _worker
     if not allowed_runtime():
         return None
+    from services import unifi_observation_storage
+    if unifi_observation_storage.enabled():
+        return None
     with _startup_lock:
         if _worker is not None and _worker.is_alive():
             return _worker
@@ -282,6 +285,9 @@ def validate_catalog(payload, regionals, resolve_regional, *, audit_surface):
     """Validate native records only in an already authorized, explicitly bound scope."""
     if audit_surface not in READ_SURFACES:
         raise ValueError('Superficie RF desconhecida.')
+    from services import unifi_observation_storage
+    if unifi_observation_storage.enabled():
+        return unifi_observation_storage.validate_catalog(payload, regionals)
     if not enabled() or not regionals or not isinstance(payload, dict):
         return
     sites = {}

@@ -1,5 +1,18 @@
 # Carga inicial de contatos SLA (014)
 
+## Decisao de escopo em 17/12/2026
+
+Os contatos SLA permanecem com a planilha Excel compartilhada como fonte
+principal, por decisao do responsavel. O outro projeto tambem utiliza essa
+planilha. Nao sera necessario conectar esse projeto ao PostgreSQL para concluir
+o escopo atual da migracao do Sentinel.
+
+As tabelas/rotinas SQL de espelhamento existentes nao passam a ser autoridade.
+Esta decisao nao altera as rotas de leitura/escrita, o caminho da planilha ou a
+integracao externa; tambem nao desabilita automaticamente espelhamentos atuais.
+Manter a planilha e uma excecao deliberada, nao uma carga pendente. A auditoria
+consolidada das autoridades SQL nao abre a planilha nem valida sua integracao.
+
 ## Limite da mudanca
 
 Espelhar os contatos da planilha existente no PostgreSQL. Nao substituir

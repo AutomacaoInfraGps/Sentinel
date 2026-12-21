@@ -88,6 +88,9 @@
         <i class="bi bi-file-earmark-text" aria-hidden="true"></i>
         {% if inventory.state == 'empty' %}
         <strong>Nenhum certificado no relatório</strong>
+        {% elif inventory.state == 'unavailable' %}
+        <strong>Relatório temporariamente indisponível</strong>
+        <p>Não foi possível confirmar os dados. Nenhuma ausência de certificados foi confirmada.</p>
         {% elif inventory.state == 'unreadable' %}
         <strong>Relatório indisponível para leitura</strong>
         <p>Tente atualizar a coleta. Se o erro persistir, consulte o histórico nesta tela.</p>
@@ -103,6 +106,6 @@
     <p data-certificate-count role="status">Exibindo {{ inventory.certificates|length }} de {{ inventory.certificates|length }}</p>
     {% endif %}
     {% if inventory.updated_at %}
-    <p>Arquivo atualizado em {{ inventory.updated_at }}</p>
+    <p>{% if inventory.storage|default('json') == 'postgresql' %}Relatório persistido em{% else %}Arquivo atualizado em{% endif %} {{ inventory.updated_at }}</p>
     {% endif %}
 </div>

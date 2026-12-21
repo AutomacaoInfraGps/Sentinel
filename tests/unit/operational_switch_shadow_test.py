@@ -52,6 +52,10 @@ class Cursor:
             raise RuntimeError('PRIVATE_DRIVER')
         if sql.startswith('SELECT current_database'):
             self.result = ('sentinel', 'sentinel_collector', 5433)
+        elif "current_setting('transaction_isolation')" in sql:
+            self.result = ('read committed',)
+        elif "to_regclass('operacional.switch_observation_runtime')" in sql:
+            self.result = (False,)
         elif sql.startswith('SELECT publicado_em'):
             self.result = self.current
         elif sql.startswith('SELECT codigo'):

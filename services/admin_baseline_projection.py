@@ -16,12 +16,12 @@ def verify_projection(cursor, payload):
     cursor.execute('SELECT chave_dispositivo,usuario FROM operacional.baseline_admins_aprovada '
                    'WHERE fonte_id=%s AND presente_na_fonte ORDER BY chave_dispositivo,usuario', (SOURCE_ID,))
     expected = tuple(sorted((key, account) for key, accounts in payload.items() for account in accounts))
-    if tuple(cursor.fetchall()) != expected:
+    if tuple(sorted(cursor.fetchall())) != expected:
         raise AdminBaselineError('conflito')
     cursor.execute('SELECT chave_dispositivo FROM operacional.dispositivos_monitor_admins '
                    'WHERE fonte_id=%s AND presente_na_fonte AND presente_na_baseline '
                    'ORDER BY chave_dispositivo', (SOURCE_ID,))
-    if tuple(cursor.fetchall()) != tuple((key,) for key in sorted(payload)):
+    if tuple(sorted(cursor.fetchall())) != tuple((key,) for key in sorted(payload)):
         raise AdminBaselineError('conflito')
     cursor.execute('SELECT baseline_sha256 FROM operacional.fontes_monitor_admins WHERE id=%s', (SOURCE_ID,))
     if cursor.fetchone() != (hashlib.sha256(baseline_bytes(payload)).hexdigest(),):

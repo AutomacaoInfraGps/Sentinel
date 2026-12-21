@@ -171,6 +171,10 @@ def _batch_snapshot():
 def project_sites(sites, *, controller, regional, audit_surface):
     if audit_surface not in READ_SURFACES:
         raise ValueError('Superficie WLAN desconhecida.')
+    from services import unifi_observation_storage
+    if unifi_observation_storage.enabled():
+        unifi_observation_storage.validate_catalog({'sites': sites}, {regional: {}})
+        return deepcopy(sites)
     if not sites:
         return deepcopy(sites)
     return _project_sites(sites, controller=controller, regional=regional,
@@ -240,6 +244,9 @@ def start_reader(logger=None):
     global _worker
     if not allowed_runtime():
         return None
+    from services import unifi_observation_storage
+    if unifi_observation_storage.enabled():
+        return None
     with _startup_lock:
         if _worker is not None and _worker.is_alive():
             return _worker
@@ -257,6 +264,9 @@ def start_reader(logger=None):
 @timed_stage('wlan_validation')
 def validate_catalog(payload, regionals, resolve_regional, *, audit_surface):
     """Validate only native configuration within a caller's already authorized scope."""
+    from services import unifi_observation_storage
+    if unifi_observation_storage.enabled():
+        return unifi_observation_storage.validate_catalog(payload, regionals)
     if not enabled() or not regionals:
         return
     batches = {}
