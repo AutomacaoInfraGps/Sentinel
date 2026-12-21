@@ -1,4 +1,5 @@
 import json
+import io
 import os
 from pathlib import Path
 import tempfile
@@ -28,6 +29,45 @@ def document(path):
 
 
 class AccessReviewRunnerTest(unittest.TestCase):
+    def test_web_process_failure_reaches_front_with_sanitized_diagnostic(self):
+        events = []
+        class Process:
+            stdout = io.BytesIO(b'PRIVATE_OUTPUT')
+            stderr = io.BytesIO(b"ModuleNotFoundError: No module named 'playwright'\nSECRET")
+            def wait(self, timeout):
+                return 1
+        def spawn(command, **options):
+            self.assertEqual(options['stdout'], subprocess.PIPE)
+            self.assertEqual(options['stderr'], subprocess.PIPE)
+            return Process()
+        with patch('services.access_review_v1.runner.configuration_issues', return_value=[]):
+            result = run_access_review('completa', audit_ids=['linux'], root=self.root,
+                                       popen_factory=spawn, event=lambda *event: events.append(event))
+        self.assertFalse(result['success'])
+        files = list((self.root / 'runtime').glob('*-collector-linux-1.json'))
+        self.assertEqual(len(files), 1)
+        payload = files[0].read_text(encoding='utf-8')
+        self.assertEqual(json.loads(payload)['code'], 'COLLECTOR_DEPENDENCY_MISSING')
+        self.assertIn('COLLECTOR_DEPENDENCY_MISSING', str(events))
+        self.assertIn(files[0].name, str(events))
+        self.assertNotIn('SECRET', payload + str(events))
+        self.assertNotIn('PRIVATE_OUTPUT', payload + str(events))
+
+    def test_web_launch_failure_is_recorded_before_collector_can_start(self):
+        events = []
+        def spawn(command, **options):
+            raise PermissionError(13, 'SECRET')
+        with patch('services.access_review_v1.runner.configuration_issues', return_value=[]):
+            result = run_access_review('completa', audit_ids=['firewalls'], root=self.root,
+                                       popen_factory=spawn, event=lambda *event: events.append(event))
+        self.assertFalse(result['success'])
+        files = list((self.root / 'runtime').glob('*-collector-firewalls-1.json'))
+        self.assertEqual(len(files), 1)
+        payload = files[0].read_text(encoding='utf-8')
+        self.assertEqual(json.loads(payload)['code'], 'ACCESS_DENIED')
+        self.assertIn('ACCESS_DENIED', str(events))
+        self.assertNotIn('SECRET', payload + str(events))
+
     def test_cancel_terminates_process_tree(self):
         from unittest.mock import Mock
         process = Mock()
@@ -349,6 +389,8 @@ class AccessReviewRunnerTest(unittest.TestCase):
                                        popen_factory=lambda *a, **k: Process())
         self.assertFalse(result['success'])
         terminate.assert_called_once()
+        diagnostic=next((self.root/'runtime').glob('*-collector-linux-1.json'))
+        self.assertEqual(json.loads(diagnostic.read_text(encoding='utf-8'))['code'],'COLLECTION_TIMEOUT')
 
     def test_queue_restores_pending_and_marks_interrupted_running(self):
         queue = AccessReviewQueue(root=self.root)

@@ -160,6 +160,8 @@ A conta técnica pode aparecer nos dados auditados quando pertencer aos grupos c
 
 ## Referências e testes
 
+Os coletores web registram o resultado de cada subprocesso em `instance/access_review/runtime/<execução>-collector-<área>-<tentativa>.json`. O diagnóstico identifica o Python, os diretórios utilizados, a presença dos arquivos de entrada, a etapa, a duração, o código de saída e categorias conhecidas do erro. A fila apresenta o código e o nome do diagnóstico em caso de falha; o log do executor também recebe o resumo técnico. As saídas são drenadas em paralelo com memória limitada; seu conteúdo bruto, URLs e mensagens livres não são gravados. Erros não reconhecidos permanecem como `COLLECTION_FAILED`, sem inferir a causa. Os relatórios acompanham a retenção das manuais. Não há alteração nas configurações HTTPS ou nos cofres.
+
 - [AD V2: funcionamento e escopo](AD-V2.md).
 - [Coletor AD: execução e resultados](automation/ad_v2/LEIA-ME.md).
 

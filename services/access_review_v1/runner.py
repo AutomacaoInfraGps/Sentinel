@@ -32,6 +32,7 @@ from .errors import ReviewBusyError, MESSAGES, failure_code
 from .persistence import JobStore
 from .outcomes import classify
 from .activity import CollectionActivity, STEPS
+from .collector_diagnostics import CollectorOutput, launch_failure, save_diagnostic
 
 ALLOWED_MODES = frozenset({'completa', 'somente_montagem'})
 
@@ -88,6 +89,25 @@ def _child_environment(root):
     result.update(SENTINEL_ACCESS_REVIEW_HOME=str(root.resolve()), SENTINEL_ACCESS_REVIEW_CODE=str(CODE_ROOT),
                   SENTINEL_ACCESS_REVIEW_PYTHON=sys.executable, PYTHONUTF8='1', PYTHONIOENCODING='utf-8')
     return result
+
+
+def _record_collector_diagnostic(root, work_root, execution_id, area, attempt, diagnostic):
+    """Registra contexto de execução e códigos, sem conteúdo dos arquivos de entrada."""
+    diagnostic = dict(diagnostic, python=sys.executable, python_version=sys.version.split()[0],
+                      working_directory=str(root), collection_directory=str(work_root),
+                      script_present=(CODE_ROOT / 'execute.ps1').is_file(),
+                      config_present=(work_root / 'config' / f'{area}.json').is_file(),
+                      credential_manifest_present=(work_root / 'credentials' / 'credentials.json').is_file())
+    logger = logging.getLogger(__name__)
+    logger.log(logging.WARNING if diagnostic.get('returncode') != 0 else logging.INFO,
+               'review=%s area=%s stage=subprocess attempt=%s diagnostic=%s',
+               execution_id, area, attempt, json.dumps(diagnostic, ensure_ascii=False))
+    try:
+        return save_diagnostic(root, execution_id, area, attempt, diagnostic)
+    except OSError as exc:
+        logger.warning('review=%s area=%s code=COLLECTOR_DIAGNOSTIC_WRITE_FAILED exception_type=%s',
+                       execution_id, area, type(exc).__name__)
+        return None
 
 
 class AccessReviewRunnerError(RuntimeError):
@@ -505,13 +525,25 @@ def _run_access_review(mode, *, audit_ids=None, windows_output='ambos', windows_
                     command.append('-SomenteMontagem')
                 if area == 'windows':
                     command += ['-SaidaAD', windows_output]
+                capture_output = area != 'windows'
+                output_capture = None
+                diagnostic = None
+                diagnostic_file = None
+                returncode = None
                 try:
+                    if capture_output:
+                        logging.getLogger(__name__).info(
+                            'review=%s area=%s stage=subprocess_starting attempt=%s python=%s cwd=%s collection_home=%s',
+                            execution_id, area, attempt, sys.executable, root, work_root)
                     process_options = dict(cwd=str(root), env=attempt_env, stdin=subprocess.DEVNULL,
-                                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                                           stdout=subprocess.PIPE if capture_output else subprocess.DEVNULL,
+                                           stderr=subprocess.PIPE if capture_output else subprocess.DEVNULL)
                     if area == 'windows' and mode == 'completa' and os.name == 'nt':
                         process_options = dict(cwd=str(root), env=attempt_env, creationflags=subprocess.CREATE_NEW_CONSOLE)
                     isolated_ad = area == 'windows' and mode == 'completa' and popen_factory is subprocess.Popen
                     process = start_ad_service_process(command, **process_options) if isolated_ad else popen_factory(command, **process_options)
+                    if capture_output:
+                        output_capture = CollectorOutput(process)
                     guard = None
                     try:
                         if popen_factory is subprocess.Popen:
@@ -538,6 +570,15 @@ def _run_access_review(mode, *, audit_ids=None, windows_output='ambos', windows_
                     finally:
                         if guard:
                             guard.close()
+                        if output_capture:
+                            diagnostic = output_capture.finish(returncode)
+                            if error_code == 'COLLECTION_TIMEOUT':
+                                diagnostic['code'] = error_code
+                            stage = last_progress_value.get('stage') if last_progress_value else 'preparing'
+                            diagnostic['stage'] = stage if stage in PROGRESS_MESSAGES else 'unknown'
+                            diagnostic['elapsed_seconds'] = round((time.time_ns() - process_started_ns) / 1e9, 3)
+                            diagnostic_file = _record_collector_diagnostic(
+                                root, work_root, execution_id, area, attempt, diagnostic)
                         if getattr(process, 'context_path', None):
                             process.close()
                             process.context_path.unlink(missing_ok=True)
@@ -581,12 +622,27 @@ def _run_access_review(mode, *, audit_ids=None, windows_output='ambos', windows_
                                     if area == 'windows' and mode == 'completa' else _failure_message(area, mode))
                         if last_progress_value:
                             friendly += f' Etapa em andamento quando ocorreu a falha: {_progress_message(last_progress_value)}.'
+                        if diagnostic and diagnostic['code'] != 'COLLECTION_FAILED':
+                            error_code = diagnostic['code']
+                            friendly = MESSAGES.get(error_code, friendly)
+                            if last_progress_value:
+                                friendly += f' Etapa: {_progress_message(last_progress_value)}.'
+                        if diagnostic_file:
+                            friendly += f' Diagnóstico técnico: {diagnostic_file}.'
                 except OSError as exc:
                     error_code = getattr(exc, 'code', failure_code(type(exc).__name__))
                     logging.getLogger(__name__).warning('review=%s area=%s stage=launch code=%s exception_type=%s winerror=%s',
                         execution_id, area, error_code, type(exc).__name__, getattr(exc, 'winerror', None))
                     progress_file.unlink(missing_ok=True)
                     friendly = MESSAGES.get(error_code, MESSAGES['COLLECTION_FAILED'])
+                    if capture_output and output_capture is None:
+                        diagnostic = launch_failure(exc)
+                        error_code = diagnostic['code']
+                        diagnostic_file = _record_collector_diagnostic(
+                            root, work_root, execution_id, area, attempt, diagnostic)
+                        friendly = MESSAGES.get(error_code, MESSAGES['COLLECTION_FAILED'])
+                        if diagnostic_file:
+                            friendly += f' Diagnóstico técnico: {diagnostic_file}.'
                 if friendly.startswith('['):
                     reported_code = friendly[1:].split(']', 1)[0]
                     if reported_code in MESSAGES:
