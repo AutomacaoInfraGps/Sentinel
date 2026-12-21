@@ -63,6 +63,12 @@ open('SECRET_PRIVATE', 'wb')
         self.assertEqual(report['arquivos_nao_examinados'], 1)
         self.assertNotIn('PRIVATE', json.dumps(report))
 
+    def test_new_modules_are_identified_without_claiming_powershell_coverage(self):
+        self.assertEqual(audit.family('services/ad_maintenance/notify.py'), 'manutencao_ad')
+        self.assertEqual(audit.family('services/replication_runtime.py'), 'replicacao_diagnosticos')
+        report = audit.audit_code(files=[])
+        self.assertTrue(report['fontes_powershell_nao_examinadas'])
+
 
 if __name__ == '__main__':
     unittest.main()

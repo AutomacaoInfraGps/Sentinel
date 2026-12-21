@@ -14,6 +14,9 @@ FAMILIES = (
     ('revisao_acessos', 'services/access_review_v1/'),
     ('alertad_v1', 'services/alertad_v1/'),
     ('alertad_v2', 'services/alertad_v2/'),
+    ('manutencao_ad', 'services/ad_maintenance/'),
+    ('replicacao_diagnosticos', 'services/replication_'),
+    ('replicacao_diagnosticos', 'scripts/replicacao/'),
     ('sofia', 'sofia/'),
     ('permissoes_regionais', 'regional_access.py'),
     ('credenciais_dpapi_excecao_autorizada', 'core/secret_store.py'),
@@ -83,6 +86,7 @@ def audit_code(root=ROOT, *, files=None):
               'ocorrencia_no_codigo_nao_prova_uso_ativo': True,
               'ausencia_de_ocorrencias_nao_prova_migracao_integral': True,
               'caches_logs_e_artefatos_exigem_classificacao': True}
+    result['fontes_powershell_nao_examinadas'] = True
     try:
         if files is None:
             listed = subprocess.run(['git', '-C', str(root), 'ls-files', '-z', '--', '*.py', '*.js'],
