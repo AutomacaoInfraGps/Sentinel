@@ -6,7 +6,7 @@ O cadastro de vínculos de grupos a regionais ainda tem base estática em `regio
 
 O levantamento foi conferido no Rigel em 21/12/2026: base estática com 31 grupos e 44 vínculos; dois vínculos adicionais, uma exclusão, dois grupos aprovados e quatro eventos administrativos. Não foram encontrados campos desconhecidos, BOM ou duplicados exatos. Não houve consulta AD/SQL ou alteração de permissões.
 
-O modelo 053 e seu repositório agora estão preparados e inativos. O SQL não foi aplicado e o aplicativo não importa esse repositório. A fila e o histórico da Revisão de Acessos já migrados em 052 permanecem fora de qualquer recarga.
+O modelo 053 foi aplicado somente no banco isolado do ensaio, com carga revertida. A integração dos consumidores agora está preparada e depende de seleção explícita, ainda ausente em produção. A fila e o histórico da Revisão de Acessos já migrados em 052 permanecem fora de qualquer recarga.
 
 ## Conferência no Rigel
 
@@ -56,7 +56,7 @@ O digest público inclui vínculos, estados e datas, mas exclui ator, nome exibi
 
 O repositório guarda o conjunto completo em um único documento JSONB versionado, para atualizar vínculos, exclusões, descobertas e auditoria na mesma transação. Usa revisão esperada para recusar concorrência obsoleta, valida todo o estado lido de volta e admite verificação das fontes antes de confirmar a inicialização. Não há grants públicos nem autorização SQL para apagar a autoridade pelo coletor.
 
-Não execute `053_regional_access_repository.sql` diretamente em produção nesta etapa. O ensaio isolado está preparado abaixo; integração dos leitores/escritores, atualização transacional dos eventos administrativos e ativação continuam pendentes.
+Não execute `053_regional_access_repository.sql` diretamente em produção nesta etapa. O ensaio da carga foi confirmado abaixo; os consumidores e a atualização transacional dos eventos estão preparados, mas seu ensaio nativo e a ativação continuam pendentes.
 
 ## Ensaio isolado com rollback
 
@@ -84,7 +84,35 @@ O dump é restaurado com seus proprietários e ACLs em um banco novo `sentinel_r
 
 Não há `--apply` neste utilitário. O schema e a restauração são confirmados no banco isolado; `commit_dados_executado: false` refere-se à carga ensaiada. Produção, leitores, escritores, regras de acesso e arquivos originais continuam intactos. O banco isolado, dump e cópia são mantidos para diagnóstico. Se houver interrupção, envie a etapa e o retorno sanitizado; não repita a carga automaticamente.
 
-O resultado nativo deste ensaio ainda precisa ser confirmado no Rigel. Passaram 57 testes locais: conexões simuladas, plano/guardas PowerShell e ACL real em arquivos temporários sintéticos (cópia privada aceita e leitura pública recusada), sem acesso ao AD ou ao PostgreSQL real.
+O ensaio nativo foi confirmado no Rigel em 21/12/2026: conteúdo integral retornado confere, rollback confirmado, autoridade vazia após rollback e 83 tabelas preservadas. Banco mantido: `sentinel_regional_access_rehearsal_20261221_164001_215`; backup e cópia em `E:\Sentinel\PostgreSQL\backups\regional-access-rehearsal-20261221_164001_215`. Produção não ativada. A preparação anterior passou 57 testes locais, inclusive ACL real em arquivos temporários sintéticos.
+
+## Integração dos consumidores — preparada, sem ativação
+
+`services/regional_access_storage.py` mantém uma cópia consistente por operação, com base, vínculos, exclusões, descobertas e auditoria da mesma revisão SQL. `regional_access.py` conserva as regras de normalização, precedência, grupos administrativos e escopo. Quando selecionado, o backend não lê/escreve os três JSONs nem usa a base estática como fallback. Sob falha SQL, até o cálculo de escopo de um grupo com visão completa é interrompido; não há ampliação de acesso.
+
+O formulário administrativo envia alteração e autor para `change_group_mapping`. Adição, remoção, restauração ou edição e seu evento são salvos em uma única atualização com revisão esperada. Conflito concorrente e falha de auditoria não gravam uma alteração parcial. Escritores administrativos individuais sem a transação externa são recusados no modo SQL. Descobertas continuam pendentes e não concedem acesso; a retenção atual de mil eventos é preservada.
+
+Sem os dois arquivos de seleção, o comportamento legado continua ativo. Uma seleção parcial, inválida ou fora do Rigel de produção é recusada. Os arquivos serão `instance/regional-access-storage.json` (`{"backend":"postgresql"}`) e `instance/regional-access-sql-only.json` (`{"version":1}`). **Não os crie manualmente nesta etapa**: migração inicial, backup, conferência e ativação controlada ainda serão preparados.
+
+Antes da ativação, execute os consumidores reais com dados sintéticos na autoridade vazia do banco isolado já conferido:
+
+```powershell
+& {
+    $ErrorActionPreference = 'Stop'
+    if ($env:COMPUTERNAME -ne 'RIGEL') { throw 'Execute no Rigel.' }
+    Set-Location 'C:\Automacao'
+    git pull --ff-only origin main
+    if ($LASTEXITCODE -ne 0) { throw 'Atualizacao falhou.' }
+    $py = Join-Path (Get-Location).Path '.venv31410\Scripts\python.exe'
+    & $py -B -X utf8 scripts/database/rehearse_regional_access_consumers.py `
+        --database sentinel_regional_access_rehearsal_20261221_164001_215
+    if ($LASTEXITCODE -ne 0) { throw 'Ensaio nao confirmado. Preserve o banco e envie o retorno.' }
+}
+```
+
+Esse segundo ensaio confirma dados sintéticos apenas na tabela 053 do banco isolado. Recusa autoridade já inicializada, confere as outras tabelas antes/depois e mantém o resultado para diagnóstico. Usa o DPAPI SQL existente, não pede a senha administrativa, não consulta AD, não cria flags e não muda a fonte da web. Se falhar, não repita automaticamente no mesmo banco: parte dos dados sintéticos pode já estar confirmada. Esse ensaio tem commits sintéticos; ele é diferente do teste anterior de rollback da cópia real.
+
+A integração passou duas baterias locais de regressão (111 e 128 testes, com sobreposição) envolvendo as permissões legadas, autenticação com consultas simuladas, filtros de mapas, alertas e segurança da Revisão de Acessos. O conjunto específico final cobre também seleção parcial ou `null`, isolamento do contexto, precedência entre exclusão e vínculo adicional, retenção, autoria obrigatória, conflito concorrente, falha de commit e respostas HTTP 403/409/503. O ensaio nativo dos consumidores ainda depende do retorno do Rigel.
 
 ## Contratos para as próximas etapas
 
