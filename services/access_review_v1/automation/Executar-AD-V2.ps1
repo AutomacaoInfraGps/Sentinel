@@ -15,7 +15,12 @@ if($SomenteMontagem){
     . (Join-Path $package 'Coletar-PilotoAD.ps1') -PastaSaida $runs
     $filterServers=[bool]$env:SENTINEL_ACCESS_REVIEW_SERVERS
     $selectedServers=@()
-    if($filterServers){$selectedServers=@($env:SENTINEL_ACCESS_REVIEW_SERVERS|ConvertFrom-Json)}
+    if($filterServers){
+        # No Windows PowerShell 5.1, @(... | ConvertFrom-Json) pode aninhar o array.
+        # Enumere os nomes antes de vincular ao parametro string[] do coletor.
+        $decodedServers=$env:SENTINEL_ACCESS_REVIEW_SERVERS|ConvertFrom-Json
+        $selectedServers=@($decodedServers|ForEach-Object{$_})
+    }
     $folder=Invoke-RegionalCollection '' $runs ($SaidaAD -eq 'xlsx') $true $true 'Automatico' $SaidaAD -FiltrarServidores $filterServers -ServidoresLocais $selectedServers
     $coleta=Join-Path $folder 'Coleta-Piloto.json'
 }
