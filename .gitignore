@@ -176,3 +176,18 @@ instance/
 
 # Acompanhamento operacional local; não integra a documentação publicada.
 /services/access_review_v1/TESTES-SESSAO.md
+
+# Configuracao operacional das manutencoes AD; dados em instance/.
+/services/ad_maintenance/config.local.json
+# Baseline regional gerada com metadados internos do AD.
+baseline-regionais.json
+regional-decisions.jsonl
+# Relatorios locais de Pager e conversoes com dados pessoais.
+/outputs/pager-*/
+# Estado e relatorios de manutencao AD, mesmo quando gerados fora de output/.
+actions.jsonl
+outbox.jsonl
+execution.lock
+Resultado-AD-*/
+Resultado-Usuarios-*/
+Resultado-Completo-*/
