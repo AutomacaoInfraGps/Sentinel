@@ -44,6 +44,7 @@ class SwitchNotificationsReaderTest(unittest.TestCase):
             row for row in rows if row.get('regional') in permitted])
         builder = MagicMock(wraps=self.center.build_notifications)
         namespace = {'switch_reader': reader}
+        load_function('_notification_current_switches', namespace)
         helper = load_function('_projetar_switches_notificacoes', namespace)
         projector = MagicMock(side_effect=helper)
         namespace.update({

@@ -120,6 +120,10 @@ Os outros identificadores são `zabbix`, `grafana`, `admanager`, `fortianalyzer`
 - **Sistemas web:** cadastro pela conta técnica que executa o PAD, em `.credentials/access-review-web/<SID>/secrets.json`.
 - **URL do Automate:** cadastro exclusivamente pela conta Windows do backend, com `python -m services.access_review_v1.configure_automate sas`.
 
+No primeiro cadastro web para a conta Windows atual, o configurador preserva os acessos web existentes que essa mesma conta consegue ler no cofre antigo. Somente as referências de usuário e senha dos cinco sistemas web são copiadas; o cofre antigo permanece intacto. A URL do Automate, os acessos SQL e os acessos AD permanecem nos seus cofres existentes.
+
+Se o cofre antigo existir e não puder ser lido, o cadastro é interrompido antes de criar um cofre web incompleto. Para uma identidade Windows nova, que deve cadastrar seus próprios acessos sem importar o cofre antigo, use `python -m services.access_review_v1.configure_credentials zabbix --gui --skip-legacy-import` e cadastre também os demais sistemas necessários. Depois que o cofre por conta existe, os leitores usam exclusivamente esse cofre web; referências ausentes exigem cadastro nessa conta.
+
 A URL assinada funciona como um segredo e permanece no cofre. O navegador do Sentinel envia apenas o pedido da revisão ao backend. Copiar o cofre entre identidades Windows não transfere a capacidade de descriptografá-lo.
 
 ### Power Automate

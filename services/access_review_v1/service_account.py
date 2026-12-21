@@ -21,6 +21,7 @@ CONTEXT_ENV = frozenset({
     'SENTINEL_ACCESS_REVIEW_PYTHON', 'SENTINEL_ACCESS_REVIEW_PROGRESS_FILE',
     'SENTINEL_ACCESS_REVIEW_TRIGGER', 'SENTINEL_ACCESS_REVIEW_REQUESTER',
     'SENTINEL_AD_LOCAL_GPO_ID',
+    'SENTINEL_ACCESS_REVIEW_SERVERS',
 })
 
 
@@ -169,9 +170,19 @@ def start_ad_service_process(command, *, cwd, env, store=None, process_factory=W
     output = command[command.index('-SaidaAD') + 1]
     if output not in {'evidencias', 'xlsx', 'ambos'}:
         raise ServiceAccountError('Saída AD inválida.')
+    safe_env = {key: value for key, value in env.items() if key in CONTEXT_ENV}
+    if 'SENTINEL_ACCESS_REVIEW_SERVERS' in safe_env:
+        from .server_selection import normalize_selection
+        try:
+            selected = json.loads(safe_env['SENTINEL_ACCESS_REVIEW_SERVERS'])
+            if not isinstance(selected, list):
+                raise ValueError()
+            safe_env['SENTINEL_ACCESS_REVIEW_SERVERS'] = json.dumps(normalize_selection(selected))
+        except (ValueError, TypeError):
+            raise ServiceAccountError('Seleção de servidores inválida no contexto do coletor AD.') from None
     with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', prefix='ad-context-', suffix='.json', dir=runtime, delete=False) as stream:
         path = Path(stream.name)
-        json.dump({'env': {key: value for key, value in env.items() if key in CONTEXT_ENV},
+        json.dump({'env': safe_env,
                    'identity_hash': hashlib.sha256(username.lower().encode('utf-8')).hexdigest()}, stream)
     try:
         launch = [str(powershell), '-NoLogo', '-NoProfile', '-File', str(code / 'Executar-AD-Servico.ps1'),

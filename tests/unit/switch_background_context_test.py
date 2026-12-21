@@ -50,11 +50,18 @@ class SwitchBackgroundContextTest(unittest.TestCase):
         self.manager.autenticar.side_effect = authenticate
         self.manager.verificar_switch.side_effect = verify_single
         self.manager.verificar_todos_switches.side_effect = verify_all
+        def refresh(manager):
+            assert_context()
+            if not manager.autenticar():
+                raise RuntimeError('Authentication failed')
+            return {'SW1': dict(self.result)}
         self.published = Mock(side_effect=assert_context)
         self.completed = Mock(side_effect=assert_context)
         self.failed = Mock(side_effect=assert_context)
         self.namespace = {
             'app': self.app, 'GerenciadorSwitches': create_manager,
+            '_novo_manager_atualizacao_switches': lambda: self.namespace['GerenciadorSwitches'](),
+            '_atualizar_switches_zabbix': refresh,
             '_publicar_switches_atualizados': self.published,
             '_update_background_job': Mock(side_effect=assert_context),
             '_complete_background_job': self.completed,

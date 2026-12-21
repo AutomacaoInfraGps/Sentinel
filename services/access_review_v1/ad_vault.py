@@ -66,3 +66,28 @@ def ad_secret_store():
 def review_secret_store():
     """Acessos web da revisão; não compartilha arquivo com a URL do backend."""
     return _identity_store('access-review-web')
+
+
+def save_review_credentials(values, *, store=None, legacy=None, import_legacy=True):
+    """Initialize a scoped vault without dropping other working web credentials."""
+    from filelock import FileLock
+    systems = ('zabbix', 'grafana', 'admanager', 'fortianalyzer', 'fortimanager')
+    allowed = {f'access-review/{system}/{field}' for system in systems for field in ('username', 'password')}
+    if not values or set(values) - allowed:
+        raise SecretStoreError('Referencias fora do cofre web da revisao.')
+    store = store if store is not None else review_secret_store()
+    store.path.parent.mkdir(parents=True, exist_ok=True)
+    # Serialize first initialization across registrations for different systems.
+    # Never copy the shared HTTP/SQL/AD credentials into this identity's web vault.
+    with FileLock(str(store.path)+'.migration.lock').acquire(timeout=10):
+        combined = {}
+        if import_legacy and not store.path.exists():
+            legacy = legacy if legacy is not None else JsonSecretStore()
+            if legacy.path.exists():
+                references = [reference for reference in sorted(allowed) if legacy.contains(reference)]
+                if references:
+                    combined.update(legacy.get_many(references))
+        combined.update(values)
+        store.put_many(combined)
+        if store.get_many(combined) != combined:
+            raise SecretStoreError('Leitura de confirmacao divergente.')

@@ -26,7 +26,10 @@ _worker_lock = threading.Lock()
 
 
 def automatic_enabled():
-    return os.environ.get('COMPUTERNAME', '').upper() == 'RIGEL' and shadow_enabled(CONFIG_PATH)
+    if os.environ.get('COMPUTERNAME', '').upper() != 'RIGEL':
+        return False
+    from services import switch_firmware_inventory_storage
+    return not switch_firmware_inventory_storage.enabled() and shadow_enabled(CONFIG_PATH)
 
 
 def read_current_catalog(captured_at=None):
@@ -80,6 +83,9 @@ def poll_firmware_catalog(logger):
 
 def start_firmware_sync_worker(logger=None):
     global _worker
+    from services import switch_firmware_inventory_storage
+    if switch_firmware_inventory_storage.enabled():
+        return None
     logger = logger or logging.getLogger(__name__)
     with _worker_lock:
         if _worker is not None and _worker.is_alive():

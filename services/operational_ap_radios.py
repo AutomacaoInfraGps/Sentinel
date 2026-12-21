@@ -26,7 +26,10 @@ _worker_lock = threading.Lock()
 
 
 def automatic_enabled():
-    return os.environ.get('COMPUTERNAME', '').upper() == 'RIGEL' and shadow_enabled(CONFIG_PATH)
+    if os.environ.get('COMPUTERNAME', '').upper() != 'RIGEL':
+        return False
+    from services import unifi_observation_storage
+    return not unifi_observation_storage.enabled() and shadow_enabled(CONFIG_PATH)
 
 
 def read_current_catalog(captured_at=None):

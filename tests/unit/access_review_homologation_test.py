@@ -147,10 +147,10 @@ finally:
   child.wait(timeout=5)
 '''
                 native = subprocess.run([sys.executable, '-B', '-c', supervisor_code], cwd=package_root,
-                                        capture_output=True, text=True, timeout=30)
+                                        capture_output=True, text=True, errors='replace', timeout=30)
                 self.assertEqual(native.returncode, 0, native.stdout + native.stderr)
                 result = subprocess.run([sys.executable, '-B', '-c', code, str(package_root)],
-                                        cwd=package_root, capture_output=True, text=True, timeout=60)
+                                        cwd=package_root, capture_output=True, text=True, errors='replace', timeout=60)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         finally:
             sys.path.remove(tools_dir)

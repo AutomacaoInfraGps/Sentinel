@@ -24,6 +24,9 @@ def stored(snap, present=True):
 
 
 class FirmwareSyncTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch('services.switch_firmware_inventory_write_guard.require_legacy_firmware_inventory_writer'))
+
     def test_initial_state_retained_and_first_sync_not_yet_marked(self):
         snap = catalog()
         conn, cur = connection([IDENTITY, snap.source, None], [stored(snap)])

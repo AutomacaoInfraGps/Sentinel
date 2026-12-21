@@ -5,7 +5,9 @@ from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
+import logging
 import os
+import re
 
 from scripts.database.audit_switch_observation_source import simulate, _identity as source_identity
 
@@ -113,6 +115,10 @@ class SwitchObservationRepository:
         except SwitchObservationError:
             raise
         except Exception as error:
+            state = getattr(error, 'sqlstate', None)
+            safe_state = state if isinstance(state, str) and re.fullmatch('[0-9A-Z]{5}', state) else 'ausente'
+            logging.getLogger(__name__).warning(
+                'switch_sql_failure write=%s type=%s sqlstate=%s', write, type(error).__name__, safe_state)
             raise SwitchObservationError('conflito' if getattr(error, 'sqlstate', None) == '23505'
                                          else 'indisponivel') from None
 

@@ -25,7 +25,9 @@ ROOT = Path(__file__).resolve().parents[2]
 
 def functions(names, namespace):
     from services.vpn_observation_repository import VPNObservationError
+    from services.unifi_observation_repository import UniFiObservationError
     namespace.setdefault('VPNObservationError', VPNObservationError)
+    namespace.setdefault('UniFiObservationError', UniFiObservationError)
     tree = ast.parse((ROOT / 'web_config.py').read_text(encoding='utf-8'))
     selected = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name in names]
     for node in selected:

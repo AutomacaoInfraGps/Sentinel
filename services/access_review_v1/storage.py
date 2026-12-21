@@ -125,7 +125,7 @@ def stored_document_path(root, directory, record, area, name):
 
 
 def migrate_documents(root, directory, record):
-    """Move only manifest-approved files; checkpoint each move for resumable downloads."""
+    """Checkpoint a verified copy before removing its previously indexed source."""
     from .documents import _final_name, publish_manual_archive
     from .settings import AREAS
     directory = inside(root,Path(directory))
@@ -148,22 +148,34 @@ def migrate_documents(root, directory, record):
                 import hashlib
                 if not source.exists() or hashlib.sha256(source.read_bytes()).digest() != hashlib.sha256(target.read_bytes()).digest():
                     raise ValueError('Conflito no documento de destino.')
-                source.unlink()
             else:
                 target.parent.mkdir(parents=True,exist_ok=True)
-                shutil.move(str(source),str(target))
-            try:
-                source.parent.rmdir()
-                if source.parent.parent.name in LEGACY_MONTHLY_AREAS.values():
-                    source.parent.parent.rmdir()
-            except OSError:
-                pass
+                temporary = inside(root, target.with_name('.'+target.name+'.'+UUID(record['id']).hex+'.staging'))
+                try:
+                    shutil.copy2(source, temporary)
+                    import hashlib
+                    if hashlib.sha256(source.read_bytes()).digest() != hashlib.sha256(temporary.read_bytes()).digest():
+                        raise ValueError('Copia de migracao divergente da origem.')
+                    temporary.replace(target)
+                finally:
+                    temporary.unlink(missing_ok=True)
         import hashlib
         stat=target.stat()
         metadata.update(path=target.relative_to(Path(root)).as_posix(),size=stat.st_size,mtime_ns=stat.st_mtime_ns,
                         sha256=hashlib.sha256(target.read_bytes()).hexdigest(),
                         download_name=target.name if record['attribution']['trigger']=='monthly' else SYSTEM_NAMES[area]+target.suffix)
         write_manifest(root,directory,record)
+        # A failed index update must leave the old location downloadable. Any
+        # extra verified copy is retained rather than guessing that an index
+        # replace failed before (rather than after) its durable update.
+        if source != target:
+            source.unlink()
+            try:
+                source.parent.rmdir()
+                if source.parent.parent.name in LEGACY_MONTHLY_AREAS.values():
+                    source.parent.parent.rmdir()
+            except OSError:
+                pass
     record['layout']='flat-v2'
     target_index.mkdir(parents=True,exist_ok=True)
     if record['attribution']['trigger']=='manual' and record.get('documents'):

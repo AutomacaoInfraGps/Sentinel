@@ -246,6 +246,32 @@ class LifecycleTest(unittest.TestCase):
         with build_documents_zip(self.root,execution_id=manual['id']) as stream,ZipFile(stream) as archive:
             self.assertEqual(archive.read('Windows.docx'),b'legacy')
 
+    def test_workspace_remains_readable_when_sql_pointer_save_is_uncertain(self):
+        from services.access_review_history_repository import AccessReviewHistoryError
+        for committed in (False, True):
+            with self.subTest(committed=committed):
+                manual = self.job(ended=self.now)
+                legacy = self.root/'dados/documentos/RevisoesManuais'/manual['id']
+                workspace = legacy/'_coleta'
+                workspace.mkdir(parents=True)
+                (workspace/'original.txt').write_bytes(b'raw-collection')
+                (legacy/'manifest.json').write_text(json.dumps({'id':manual['id'],
+                    'created_at':datetime.fromtimestamp(manual['created_at'],timezone.utc).isoformat(),
+                    'attribution':manual['meta']['attribution'],'documents':{}}))
+                manual['meta']['collection_home'] = workspace.relative_to(self.root).as_posix()
+                self.store.save(manual)
+                save = JobStore.save
+                def fail(store, value):
+                    if committed:
+                        save(store, value)
+                    raise AccessReviewHistoryError()
+                with patch.object(JobStore, 'save', fail):
+                    report = run(self.root,now=self.now,force=True)
+                self.assertTrue(any(error['id']==manual['id'] for error in report['errors']))
+                selected = self.store.get(manual['id'])['meta']['collection_home']
+                self.assertEqual((self.root/selected/'original.txt').read_bytes(), b'raw-collection')
+                self.assertEqual((workspace/'original.txt').read_bytes(), b'raw-collection')
+
     def test_45_day_cleanup_removes_manual_artifacts_and_keeps_monthly_and_recent(self):
         old=self.job(ended=self.now-46*86400)
         recent=self.job(ended=self.now-44*86400)
@@ -352,19 +378,48 @@ class LifecycleTest(unittest.TestCase):
         (directory/'manifest.json').write_text(json.dumps({'id':monthly['id'],
             'created_at':datetime.fromtimestamp(self.now,timezone.utc).isoformat(),
             'attribution':monthly_attribution(),'documents':records}))
-        move=shutil.move
+        copy=shutil.copy2
         def interrupted(source,destination,*args,**kwargs):
             if str(source).endswith('Revisao-linux-20261210-060000-000.docx'):
                 raise PermissionError('Falha de teste')
-            return move(source,destination,*args,**kwargs)
-        with patch('services.access_review_v1.storage.shutil.move',side_effect=interrupted):
+            return copy(source,destination,*args,**kwargs)
+        with patch('services.access_review_v1.storage.shutil.copy2',side_effect=interrupted):
             report=run(self.root,now=self.now,force=True)
         self.assertTrue(report['errors'])
         with build_documents_zip(self.root,execution_id=monthly['id']) as bundle, ZipFile(bundle) as archive:
             self.assertEqual(len(archive.namelist()),2)
+
         self.assertEqual(run(self.root,now=self.now+86400,force=True)['errors'],[])
         with build_documents_zip(self.root,execution_id=monthly['id']) as bundle, ZipFile(bundle) as archive:
             self.assertEqual(len(archive.namelist()),2)
+
+    def test_manifest_checkpoint_failure_never_removes_the_only_downloadable_copy(self):
+        from zipfile import ZipFile
+        from services.access_review_v1 import storage
+        monthly = self.job('monthly', ended=self.now)
+        self.store.save(monthly)
+        directory = self.root / 'dados/documentos/2026' / monthly['id']
+        document = directory / 'ServidoresWindows/Revisao-Acessos-AD.docx'
+        document.parent.mkdir(parents=True)
+        document.write_bytes(b'original evidence before checkpoint')
+        info = document.stat()
+        record = {'id': monthly['id'], 'created_at': datetime.fromtimestamp(self.now, timezone.utc).isoformat(),
+                  'attribution': monthly_attribution(), 'documents': {'ServidoresWindows/' + document.name:
+                      {'area': 'windows', 'size': info.st_size, 'mtime_ns': info.st_mtime_ns}}}
+        (directory / 'manifest.json').write_text(json.dumps(record), encoding='utf-8')
+        write = storage.write_manifest
+
+        def fail_checkpoint(root, target, value):
+            if Path(target) == directory and any(row.get('path') for row in value['documents'].values()):
+                raise PermissionError('Synthetic manifest checkpoint failure')
+            return write(root, target, value)
+
+        with patch.object(storage, 'write_manifest', side_effect=fail_checkpoint):
+            report = run(self.root, now=self.now, force=True)
+        self.assertTrue(report['errors'])
+        with build_documents_zip(self.root, execution_id=monthly['id']) as bundle, ZipFile(bundle) as archive:
+            self.assertEqual(archive.read(archive.namelist()[0]), b'original evidence before checkpoint')
+        self.assertEqual(run(self.root, now=self.now+86400, force=True)['errors'], [])
 
     def test_symlink_outside_root_is_not_followed_or_deleted(self):
         old=self.job(ended=self.now-50*86400)

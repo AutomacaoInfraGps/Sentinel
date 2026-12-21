@@ -30,6 +30,10 @@ def build(destination, source=ROOT, label=None):
     folder.mkdir(parents=True, exist_ok=False)
     package = Path('services/access_review_v1')
     names = [Path('services/__init__.py'), Path('core/secret_store.py')]
+    # JobStore/errors now import the SQL routing contract even when the isolated
+    # package uses SQLite. Include only code, never selection files or SQL secrets.
+    names += [Path('services') / (name + '.py') for name in (
+        'access_review_history_repository', 'access_review_history_storage', 'access_review_history_session')]
     names += [package / (name + '.py') for name in MODULES]
     names += [package / 'automation' / name for name in ('execute.ps1','Executar-AD-V2.ps1','Executar-AD-Servico.ps1','Executar-PAD.ps1')]
     names += [package / 'automation/ad_v2' / name for name in AD_FILES]

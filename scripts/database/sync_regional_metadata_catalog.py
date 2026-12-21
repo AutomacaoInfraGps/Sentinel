@@ -142,6 +142,10 @@ def main(argv=None):
         if args.current:
             if args.apply:
                 raise ImportErrorSafe('--current e somente leitura; gravacao manual exige --source congelado.')
+            from services import regional_structure_storage
+            if regional_structure_storage.enabled():
+                print(json.dumps(inspect_primary_metadata(), indent=2, ensure_ascii=True))
+                return 0
             from services.operational_regional_metadata import read_current_catalog, automatic_enabled
             catalog = read_current_catalog()
         else:
@@ -170,6 +174,41 @@ def main(argv=None):
     except Exception as exc:
         print(str(_database_error(progress.phase, exc)), file=sys.stderr)
     return 1
+
+
+def inspect_primary_metadata():
+    """Audit metadata already stored in authority 039, without consulting mirror 025."""
+    from scripts.database.audit_regional_metadata_sources import audit_catalog
+    from scripts.database.import_regional_metadata_catalog import _rows
+    from services.regional_structure_repository import RegionalStructureRepository, validate_structure
+
+    snapshot = RegionalStructureRepository().read()
+    payload = validate_structure(snapshot.payload)
+    coverage = audit_catalog(payload)
+    incompatible = 0
+    for code, regional in payload['regionais'].items():
+        record = {'codigo': code, **{key: regional.get(key) for key in FIELDS if key != 'codigo'}}
+        try:
+            _rows([record])
+        except ImportErrorSafe:
+            incompatible += 1
+    return {
+        'modo': 'auditoria_metadados_cadastro_primario_somente_leitura',
+        'origem_catalogo_regional': 'postgresql',
+        'revisao_catalogo_regional': snapshot.revision,
+        'cadastro_sql_validado': True,
+        **coverage,
+        'descricao_vazia_preservada': True,
+        'regionais_incompativeis_com_espelho_legado': incompatible,
+        'espelho_legado_consultado': False,
+        'equivalencia_com_espelho_legado_validada': False,
+        'postgresql_acessado': True,
+        'cadastro_json_lido': False,
+        'gravacoes_executadas': False,
+        'cadastro_original_modificado': False,
+        'cofre_acessado': False,
+        'nomes_descricoes_enderecos_e_credenciais_exportados': False,
+    }
 
 
 if __name__ == '__main__':

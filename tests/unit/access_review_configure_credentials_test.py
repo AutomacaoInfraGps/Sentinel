@@ -1,5 +1,7 @@
 import io
 import sys
+import tempfile
+from pathlib import Path
 from types import ModuleType
 import unittest
 from unittest.mock import Mock, patch
@@ -9,7 +11,13 @@ from services.access_review_v1 import configure_credentials as cli
 
 
 class ConfigureCredentialsTest(unittest.TestCase):
+    def configure_mock_path(self, store):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        store.path = Path(folder.name) / 'scoped.json'
+
     def run_gui(self, system, credentials, store):
+        self.configure_mock_path(store)
         with patch.object(cli, 'credential_dialog', return_value=credentials), \
                 patch.object(cli, 'ad_secret_store', return_value=store) as ad, \
                 patch.object(cli, 'review_secret_store', return_value=store) as common, \
@@ -78,6 +86,7 @@ class ConfigureCredentialsTest(unittest.TestCase):
 
     def test_terminal_mode_is_preserved_without_loading_gui(self):
         store = Mock()
+        self.configure_mock_path(store)
         values = {'access-review/zabbix/username': 'synthetic', 'access-review/zabbix/password': 'SYNTHETIC'}
         store.get_many.return_value = values
         with patch.object(cli, 'getpass', side_effect=['synthetic', 'SYNTHETIC']), \
