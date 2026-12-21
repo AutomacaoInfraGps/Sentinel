@@ -76,7 +76,9 @@ function Test-ProtectedObject {
     param($Object, $Config)
     if (Test-IgnoredContainer $Object.DistinguishedName) { return $true }
     if ($Object.ProtectedFromAccidentalDeletion -or $Object.adminCount -eq 1) { return $true }
-    if ($Object.ObjectClass -eq 'computer' -and (([int]$Object.userAccountControl -band 8192) -ne 0)) { return $true }
+    # SERVER_TRUST_ACCOUNT protects writable DCs; PARTIAL_SECRETS_ACCOUNT
+    # protects RODCs, whose account uses WORKSTATION_TRUST_ACCOUNT instead.
+    if ($Object.ObjectClass -eq 'computer' -and (([int]$Object.userAccountControl -band (8192 -bor 67108864)) -ne 0)) { return $true }
     if ([string]$Object.ObjectGUID -in @($Config.ExcludedGuids)) { return $true }
     foreach ($dn in $Config.ExcludedOUs) {
         if ($Object.DistinguishedName.Equals($dn, [StringComparison]::OrdinalIgnoreCase) -or

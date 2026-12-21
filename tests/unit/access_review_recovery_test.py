@@ -35,7 +35,7 @@ class RecoveryTest(unittest.TestCase):
         work = prepare_recovery(self.root, self.source, 'admanager', self.destination)
         self.assertEqual((work / 'dados/evidencias/ADManager/p003_1.png').read_bytes(), b'synthetic-image')
         self.assertFalse(recovery_available(self.root, self.destination, 'admanager'))
-        snapshot = self.root / 'dados/recuperacao' / self.source / 'admanager/home/dados/evidencias/ADManager/p003_1.png'
+        snapshot = self.root / 'runtime/e' / self.source.replace('-','') / 'a/h/dados/evidencias/ADManager/p003_1.png'
         snapshot.write_bytes(b'different-bytes')
         self.assertFalse(recovery_available(self.root, self.source, 'admanager', verify_hash=True))
 

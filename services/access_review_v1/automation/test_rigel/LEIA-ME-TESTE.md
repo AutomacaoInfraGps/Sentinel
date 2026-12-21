@@ -27,6 +27,11 @@ A origem não deve vir do JSON da URL. Criar um cloud de recorrência mensal:
 dia 1, 06h, fuso Brasília; **Compor** com `guid()` uma vez; chamar o mesmo desktop
 não assistido com **Origem = Mensal** e **ExecutionId = saída do Compor**.
 A mensal reserva a execução localmente, usa autoria Sentinel e não lê a URL SAS.
+Seu escopo segue as áreas habilitadas em `config/auditorias.json`. No pacote de
+homologação AD, mantenha apenas `windows`; a instalação completa pode habilitar
+também `linux`, `admanager` e `firewalls`, com modelos, configurações e cofres
+web preparados na ContaServiço. Os roteiros de evidência deste pacote continuam
+específicos do AD; não homologam por si só os demais sistemas.
 Se houver revisão ativa, retorna ocupado sem iniciar outra coleta.
 Não alterar a conexão técnica nem cadastrar a URL no código do fluxo.
 
@@ -35,9 +40,10 @@ o bloqueio; se não iniciar até 06h30, novas manuais são liberadas. A API e o 
 aplicam a regra independentemente da página estar aberta. O watchdog limita
 manuais anteriores para deixar margem de encerramento antes das 06h.
 
-Documentos mensais: `instance/access_review/dados/documentos/<ano>/<mês>/<sistema>/<ID>`
-(Jan–Dez; por exemplo Revisão Windows). O índice e a coleta ficam em `.execucoes/<ID>`
-dentro do mês. Manuais: `.../RevisoesManuais/<ID>`. As mensais são preservadas;
+Documentos mensais: `instance/access_review/dados/documentos/<ano>/<mês>/<sistema>/Sistema_RevisaoMensal_AAAAMMDD.docx`
+(Jan–Dez; sistemas Servidores Windows, Linux, Firewall e ADManager; Windows também pode gerar XLSX).
+Manuais: `.../RevisoesManuais/ID_AAAAMMDD_HHMM.zip`, com os nomes dos sistemas dentro do ZIP.
+Índices, coletas e recuperação ficam em diretórios curtos de `runtime`. As mensais são preservadas;
 manuais encerradas expiram em 45 dias. A manutenção diária remove também histórico,
 logs por execução e recuperação dessas manuais, sem tocar em contas ou credenciais.
 Documentos antigos só são reorganizados quando a origem puder ser comprovada;

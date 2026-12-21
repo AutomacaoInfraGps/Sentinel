@@ -145,17 +145,29 @@ function Update-LocalServerInventory($Context,[object[]]$Servers,[string]$Root) 
     [pscustomobject]@{PossuiReferencia=$hasPrevious;Adicionados=$(if($hasPrevious){@($comparison.Adicionados)}else{@()});Removidos=$(if($hasPrevious){@($comparison.Removidos)}else{@()})}
 }
 
-function Add-LocalServerControls($Context,[object[]]$Servers,$Controls,[string]$Root,[bool]$Planning=$false) {
+function Add-LocalServerControls($Context,[object[]]$Servers,$Controls,[string]$Root,[bool]$Planning=$false,[bool]$FilterSelection=$false,[string[]]$SelectedServers=@()) {
     $warnings=[Collections.Generic.List[object]]::new();$results=[Collections.Generic.List[object]]::new()
     $targets=@($Servers|Where-Object{$_.Papel -eq 'SERVIDOR_MEMBRO' -and $_.Ativo -eq $true}|Sort-Object Nome,DN)
     $comparison=$null;$gpo=$null;$scope=@{}
     try{$comparison=Update-LocalServerInventory $Context $targets $Root}catch{$warnings.Add([pscustomobject]@{Etapa='INVENTARIO_LOCAL';Alvo=$Context.DomainName;Codigo='COMPARACAO_INDISPONIVEL'})}
+    if($FilterSelection){
+        # Selection only narrows a fresh AD inventory; never use client names as WinRM targets.
+        $allTargets=$targets
+        $targets=@($allTargets|Where-Object{$_.Nome -in $SelectedServers -or $_.DNS -in $SelectedServers})
+        foreach($requested in $SelectedServers){
+            if(-not @($allTargets|Where-Object{$_.Nome -ieq $requested -or $_.DNS -ieq $requested}).Count){
+                $warnings.Add([pscustomobject]@{Etapa='SELECAO_SERVIDORES';Alvo=$requested;Codigo='SERVIDOR_FORA_DO_INVENTARIO_ATUAL'})
+            }
+        }
+    }
     if($targets.Count){
-        try{$gpo=Get-LocalReviewGpo $Context}catch{$warnings.Add([pscustomobject]@{Etapa='GPO_SERVIDORES';Alvo=$Context.DomainName;Codigo='ESCOPO_GPO_INDETERMINADO'})}
+        Write-ReviewStep 'AD_GPO'
+        try{$gpo=Get-LocalReviewGpo $Context;Write-ReviewStep 'AD_GPO' -Status 'completed'}catch{Write-ReviewStep 'AD_GPO' -Status 'warning' -Failure $_;$warnings.Add([pscustomobject]@{Etapa='GPO_SERVIDORES';Alvo=$Context.DomainName;Codigo='ESCOPO_GPO_INDETERMINADO'})}
     }
     $index=0
     foreach($server in $targets){
         $index++;$coverage='INDETERMINADO';$reply=$null;$errorCode=$null
+        Write-ReviewStep 'AD_LOCAL_SERVER' $server.Nome -Current $index -Total $targets.Count
         Write-Host ('Servidor {0}/{1}: {2}' -f $index,$targets.Count,$server.Nome) -ForegroundColor Cyan
         try{$coverage=Get-LocalReviewCoverage $Context $gpo $server.DN $scope}catch{$coverage='INDETERMINADO'}
         if($coverage -ne 'VINCULO_NO_ESCOPO_NAO_COMPROVA_APLICACAO'){$warnings.Add([pscustomobject]@{Etapa='GPO_SERVIDORES';Alvo=$server.Nome;Codigo=$coverage})}
@@ -165,7 +177,7 @@ function Add-LocalServerControls($Context,[object[]]$Servers,$Controls,[string]$
                 if(-not $server.DNS -or $server.DNS -notmatch '^[A-Za-z0-9][A-Za-z0-9.-]*$' -or -not $server.DNS.EndsWith('.'+$Context.DomainName,[StringComparison]::OrdinalIgnoreCase)){throw 'DNS_DO_SERVIDOR_INVALIDO'}
                 $reply=Invoke-LocalServerQuery $server.DNS
                 if($reply.Servidor -ine $server.Nome){throw 'IDENTIDADE_REMOTA_DIVERGENTE'}
-            }catch{$reply=$null;$errorCode=Get-SafeError $_;$warnings.Add([pscustomobject]@{Etapa='WINRM_SERVIDORES';Alvo=$server.Nome;Codigo=$errorCode})}
+            }catch{Write-ReviewStep 'AD_LOCAL_SERVER' $server.Nome 'warning' -Current $index -Total $targets.Count -Failure $_;$reply=$null;$errorCode=Get-SafeError $_;$warnings.Add([pscustomobject]@{Etapa='WINRM_SERVIDORES';Alvo=$server.Nome;Codigo=$errorCode})}
         }
         $ip=if($reply -and @($reply.IPs).Count){@($reply.IPs) -join ', '}else{'Não confirmado pelo servidor'}
         if($reply -and -not @($reply.IPs).Count){$warnings.Add([pscustomobject]@{Etapa='WINRM_SERVIDORES';Alvo=$server.Nome;Codigo='IP_REMOTO_NAO_IDENTIFICADO'})}
@@ -184,6 +196,7 @@ function Add-LocalServerControls($Context,[object[]]$Servers,$Controls,[string]$
             if($reply -and $partial){$warnings.Add([pscustomobject]@{Etapa='WINRM_SERVIDORES';Alvo=$server.Nome;Codigo=$failure})}
         }
         $state=if($Planning){'PLANEJADO'}elseif(-not $reply -or @($reply.Falhas).Count){'FALHA_OU_PARCIAL'}elseif($notices.Count){'CONSULTADO_COM_AVISOS'}else{'CONSULTADO'}
+        Write-ReviewStep 'AD_LOCAL_SERVER' $server.Nome $(if($state -eq 'CONSULTADO'){'completed'}else{'warning'}) -Current $index -Total $targets.Count
         $server|Add-Member -NotePropertyName ColetaLocal -NotePropertyValue $state -Force
         $results.Add([pscustomobject]@{Nome=$server.Nome;DNS=$server.DNS;IP=$ip;CoberturaGPO=$coverage;ConsultadoEm=$capturedAt;Estado=$state;Codigo=$errorCode})
     }

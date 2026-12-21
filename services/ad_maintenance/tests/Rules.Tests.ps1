@@ -167,6 +167,8 @@ Export-ModuleMember -Function *
     Assert ((Get-ComputerDecision $global:AdComputerFixtures[4] $config) -eq 'DeleteInactiveComputer') 'inatividade tem prioridade unica'
     Assert ((Get-UnifiedComputerDisposition $global:AdComputerFixtures[5] $config $container) -eq 'DeleteMicrosoftHostname') 'nome Microsoft com mais de seis horas'
     Assert (Test-ProtectedObject $global:AdComputerFixtures[6] $config) 'DC protegido'
+    $rodc=New-TestComputer 'RODC-SYNTHETIC' 'OU=Domain Controllers,DC=example,DC=invalid' 90 (4096 -bor 67108864)
+    Assert (Test-ProtectedObject $rodc $config) 'RODC protegido sem depender de adminCount ou protecao de exclusao'
     Assert ($null -eq (Get-ComputerDecision $forgotten $config)) 'localizacao em Computers nao autoriza exclusao'
     $clock=[datetime]::SpecifyKind([datetime]'2026-12-17T20:00:00',[DateTimeKind]::Utc)
     $ageCase=New-TestComputer 'DESKTOP-ABC1234' 'OU=Devices,DC=example,DC=invalid' 90
@@ -510,6 +512,18 @@ Export-ModuleMember -Function *
     $global:FreshOverrides.Clear()
     & $runner -ConfigPath $configPath -StatePath $temp -Routine Computers -Apply -Confirm:$false | Out-Null
     Assert ($global:Deletes -eq 2 -and @($global:AdComputerFixtures | Where-Object ObjectGUID -eq $forgotten.ObjectGUID).Count -eq 1) 'exclusao segue inatividade ou hostname e nao localizacao'
+    $global:AdComputerFixtures=@($rodc)
+    $beforeDeletes=$global:Deletes
+    & $runner -ConfigPath $configPath -StatePath $temp -Routine ComputerInactivity -Apply -Confirm:$false | Out-Null
+    Assert ($global:Deletes -eq $beforeDeletes) 'rotina de inatividade preserva RODC antigo'
+    $candidate=New-TestComputer 'DESKTOP-ROD1234' 'OU=Devices,DC=example,DC=invalid' 90
+    $global:AdComputerFixtures=@($candidate)
+    $freshRodc=$candidate.PSObject.Copy(); $freshRodc.userAccountControl=(4096 -bor 67108864)
+    $global:FreshOverrides[[string]$candidate.ObjectGUID]=$freshRodc
+    foreach ($routine in @('ComputerInactivity','Computers')) {
+        & $runner -ConfigPath $configPath -StatePath $temp -Routine $routine -Apply -Confirm:$false | Out-Null
+        Assert ($global:Deletes -eq $beforeDeletes) 'releitura RODC impede exclusao por inatividade e por hostname'
+    }
 } finally {
     $env:PSModulePath=$previousModulePath
     Remove-Module ActiveDirectory -ErrorAction SilentlyContinue

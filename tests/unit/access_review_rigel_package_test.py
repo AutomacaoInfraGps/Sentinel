@@ -23,12 +23,14 @@ class RigelPackageTest(unittest.TestCase):
             manifest = verify_package(folder)
             self.assertIn('core/secret_store.py', manifest['files'])
             self.assertIn('services/access_review_v1/service_account.py', manifest['files'])
+            self.assertIn('services/access_review_history_storage.py', manifest['files'])
+            self.assertIn('services/access_review_history_repository.py', manifest['files'])
             self.assertIn('services/access_review_v1/automation/ad_v2/assets/acl-right-names.json', manifest['files'])
             # Carrega os scripts reais do ZIP sem consultar AD nem abrir interface.
             load_script = folder / 'Check-Load.ps1'
             load_script.write_text("$ErrorActionPreference='Stop'\n. (Join-Path $PSScriptRoot 'services/access_review_v1/automation/ad_v2/Coletar-PilotoAD.ps1')\nif($script:KnownAclNames.Count -lt 1){throw 'CATALOGO_VAZIO'}\nWrite-Output 'COLETOR_CARREGADO'\n", encoding='utf-8-sig')
             loaded = subprocess.run(['powershell.exe','-NoProfile','-NonInteractive','-File',str(load_script)],
-                                    cwd=temporary, capture_output=True, text=True, timeout=30)
+                                    cwd=temporary, capture_output=True, text=True, errors='replace', timeout=30)
             self.assertEqual(loaded.returncode, 0, loaded.stdout + loaded.stderr)
             self.assertIn('COLETOR_CARREGADO', loaded.stdout)
             for name in manifest['files']:
@@ -52,7 +54,7 @@ class RigelPackageTest(unittest.TestCase):
                     'importlib.util.find_spec=lambda name: None if name=="lxml" else original_find_spec(name); '
                     'raise SystemExit(main(["verificar"]))')
             result = subprocess.run([sys.executable, '-I', '-c', code, str(folder)],
-                                    cwd=temporary, capture_output=True, text=True, timeout=30)
+                                    cwd=temporary, capture_output=True, text=True, errors='replace', timeout=30)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertFalse((folder / '.credentials').exists())
             self.assertFalse((folder / 'instance').exists())

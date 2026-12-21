@@ -488,12 +488,14 @@ _OPERATOR_ONLY_ENDPOINTS = {
     "executar_completo",
     "revisao_acessos",
     "api_executar_revisao_acessos",
+    "api_servidores_revisao_acessos",
     "api_execucao_ativa_revisao_acessos",
     "api_interromper_revisao_acessos",
     "api_download_revisao_acessos",
     "api_documentos_revisao_acessos",
     "api_logs_revisao_acessos",
     "replicacao_ad",
+    "api_replication_collection_status",
     "executar_replicacao_direto",
     "executar_replicacao",
     "executar_unifi_direto",
@@ -1185,19 +1187,18 @@ def _run_access_review_job(job_id, mode, audit_ids):
                                meta={'execution_started_at': time.time()})
         _append_background_job_event(job_id, 'queue', 'running', 'Item removido da fila e iniciado.')
         from services.access_review_v1.automate import enabled as automate_enabled, dispatch
-        if automate_enabled() and 'windows' in audit_ids and mode == 'completa':
-            if audit_ids != ['windows']:
-                raise AccessReviewRunnerError('Execute AD/servidores separadamente das demais áreas pelo Power Automate.')
+        if automate_enabled() and mode == 'completa':
             from services.access_review_v1.runner import cancellation_path
-            result = dispatch(job_id, access_review_queue.root, update_progress,
-                              lambda: cancellation_path(access_review_queue.root, job_id).exists(),
-                              notify=lambda stage: _update_background_job(job_id, meta={'session_stage': stage}))
+            # Dispatcher persists its own milestones atomically, alongside the PAD state.
+            result = dispatch(job_id, access_review_queue.root, lambda *args: None,
+                              lambda: cancellation_path(access_review_queue.root, job_id).exists())
             _restore_access_review_job(access_review_queue.store.get(job_id))
         else:
             result = run_access_review(
                 mode,
                 audit_ids=audit_ids,
                 windows_output=(_get_background_job(job_id).get('meta') or {}).get('windows_output', 'ambos'),
+                windows_servers=(_get_background_job(job_id).get('meta') or {}).get('windows_servers'),
                 execution_id=job_id,
                 source_execution_id=(_get_background_job(job_id).get('meta') or {}).get('source_execution_id'),
                 attribution=(_get_background_job(job_id).get('meta') or {}).get('attribution'),
@@ -11556,32 +11557,41 @@ def api_fortimanager_adoms():
 @app.route('/replicacao')
 @login_required
 def replicacao_ad():
-    """Página de replicação Active Directory"""
-    # Carrega os dados locais e o caminho público, escolhendo o mais completo
+    """Relatorio autoritativo com detalhes do mesmo ciclo quando comprovados."""
     from services import replication_report_storage as storage
     from services.replication_report_repository import ReplicationReportError
+    from services.replication_details import load_replication_details
+    from services.replication_runtime import compatibility_payload
+    from services.replication_view import build_replication_view
+
+    replication_details = load_replication_details()
+    snapshot = (replication_details or {}).get('snapshot')
+    replicacao_data = {}
     try:
         primary = storage.enabled()
         if primary:
             replicacao_data = storage.selected_payload()
-        else:
-            local_data = load_data("replicacao")
+            if snapshot and ('summary' not in snapshot or compatibility_payload(replication_details) != replicacao_data):
+                replication_details = {**replication_details, 'snapshot': None,
+                    'operational_errors': ['Diagnosticos sem correspondencia com a revisao SQL publicada.']}
+                snapshot = None
+        elif not snapshot or 'summary' not in snapshot:
+            local_data = load_data('replicacao')
             public_data = _load_public_replicacao_json()
             replicacao_data = _choose_replicacao_data(local_data, public_data)
     except ReplicationReportError:
-        from services.replication_view import build_replication_view
         return render_template('replicacao_simples.html',
                                replication={**build_replication_view({}), 'unavailable': True}), 503
-    try:
-        from services.replication_reader import project_payload
-        if not primary:
+    if not primary and (not snapshot or 'summary' not in snapshot):
+        try:
+            from services.replication_reader import project_payload
             replicacao_data = project_payload(replicacao_data, audit_surface='replicacao')
-    except Exception:
-        pass
-    from services.replication_view import build_replication_view
-
+        except Exception:
+            pass
     return render_template('replicacao_simples.html',
-                           replication=build_replication_view(replicacao_data))
+                           replication=build_replication_view(replicacao_data, replication_details),
+                           replication_details=replication_details,
+                           replication_status_url=url_for('api_replication_collection_status'))
 
 def executar_repadmin():
     """Executa o script PowerShell para capturar dados do repadmin"""
@@ -11938,43 +11948,24 @@ def _apply_error_flags(servidores, error_names):
     return servidores
 
 @app.route('/executar_replicacao_direto', methods=['POST'])
+@login_required
 def executar_replicacao_direto():
-    """Executa o comando repadmin diretamente e redireciona para a página de replicação"""
-    try:
-        import json
-        from datetime import datetime
-        from pathlib import Path
-        from config import PROJECT_ROOT
-        
-        from services import replication_report_storage as storage
-        publication = storage.begin()
+    """Solicita o mesmo ciclo do gerenciador sem bloquear a requisicao web."""
+    from services.replication_runtime import request_cycle
+    result = request_cycle()
+    if result['state'] == 'unavailable':
+        flash('A coleta automatica deve ser executada pelo Sentinel no Rigel.', 'warning')
+        return redirect(url_for('replicacao_ad'))
+    flash('Coleta em andamento. A tela sera atualizada ao terminar.' if result['state'] == 'busy'
+          else 'Coleta solicitada. A tela sera atualizada ao terminar.', 'info')
+    return redirect(url_for('replicacao_ad', coleta=1))
 
-        # Executa o comando repadmin e processa a saída
-        flash("Executando verificação de replicação AD...", "info")
-        result = executar_repadmin()
-        
-        if not result["success"]:
-            flash(f"Erro ao executar verificação: {result['error']}", "danger")
-            return redirect(url_for('replicacao_ad'))
-        
-        # Obtém os dados de replicação
-        replicacao_data = result["data"]
-        
-        storage.publish({'local': replicacao_data, 'publica': replicacao_data}, publication)
-        
-        # Mensagem de sucesso
-        servidores_total = replicacao_data["total_servidores"]
-        servidores_ok = replicacao_data["servidores_saudaveis"]
-        servidores_problema = replicacao_data["servidores_problemas"]
-        
-        flash(f"Verificação concluída: {servidores_total} servidores, {servidores_ok} saudáveis, {servidores_problema} com problemas", "success")
-        
-        # Redireciona para a página de replicação
-        return redirect(url_for('replicacao_ad'))
-    except Exception as e:
-        import traceback
-        flash(f"Erro ao atualizar dados de replicação: {str(e)}", "danger")
-        return redirect(url_for('replicacao_ad'))
+
+@app.route('/api/replicacao/coleta')
+@login_required
+def api_replication_collection_status():
+    from services.replication_runtime import collection_status
+    return jsonify(collection_status())
 
 def _deve_ocultar_ap_unifi(ap):
     nome = str(ap.get("nome") or ap.get("name") or "").strip().lower()
@@ -12244,52 +12235,17 @@ def relatorios_infra():
     return render_template('relatorios_infra.html')
 
 @app.route('/api/replicacao/executar', methods=['POST'])
+@login_required
 def executar_replicacao():
-    """Executa verificação de replicação AD usando o novo script"""
-    try:
-        import subprocess
-        import os
-        
-        from services.replication_report_storage import legacy_allowed
-        if not legacy_allowed():
-            return jsonify({'success': False, 'code': 'coleta_legada_bloqueada',
-                            'message': 'Use a atualizacao direta da tela de replicacao.'}), 503
-
-        # Executa o script PowerShell novo
-        script_path = PROJECT_ROOT / "Replicacao_Final.ps1"
-        
-        if not script_path.exists():
-            return jsonify({
-                'success': False,
-                'message': 'Script Replicacao_Final.ps1 não encontrado'
-            })
-        
-        # Executa o PowerShell
-        result = subprocess.run([
-            'powershell.exe', 
-            '-ExecutionPolicy', 'Bypass',
-            '-File', str(script_path)
-        ], capture_output=True, text=True, cwd=str(PROJECT_ROOT))
-        
-        # Verifica se o arquivo JSON foi gerado
-        json_path = os.path.join(os.environ["USERPROFILE"], "Desktop", "replicacao.json")
-        
-        return jsonify({
-            'success': result.returncode == 0,
-            'message': 'Replicação AD verificada com sucesso' if result.returncode == 0 else 'Erro na verificação de replicação',
-            'json_gerado': os.path.exists(json_path),
-            'output': result.stdout,
-            'errors': result.stderr if result.stderr else None
-        })
-            
-    except Exception as e:
-        import traceback
-        print(f"Erro ao executar replicação: {e}")
-        print(traceback.format_exc())
-        return jsonify({
-            'success': False,
-            'message': f'Erro interno: {str(e)}'
-        })
+    """Encaminha clientes existentes para a mesma coleta assincrona."""
+    from services.replication_runtime import request_cycle
+    result = request_cycle()
+    accepted = result['state'] in ('queued', 'busy')
+    return jsonify({'success': accepted, 'state': result['state'],
+                    'message': ('Coleta em andamento' if result['state'] == 'busy' else 'Coleta solicitada')
+                               if accepted else 'Coleta disponivel somente no Rigel',
+                    'json_gerado': False, 'output': '', 'errors': None,
+                    'status_url': url_for('api_replication_collection_status')}), (202 if accepted else 409)
 
 @app.route('/api/antenas/verificar', methods=['POST'])
 def verificar_antenas():
@@ -12358,6 +12314,7 @@ def api_public_status_replicacao():
         import os
         import json
         from datetime import datetime
+        from pathlib import Path
         
         from services import replication_report_storage as storage
         from services.replication_report_repository import ReplicationReportError
@@ -12370,6 +12327,9 @@ def api_public_status_replicacao():
 
         # Caminho para o arquivo JSON
         json_path = os.path.join(os.environ["USERPROFILE"], "Public", "replicacao.json")
+        configured_path = globals().get('REPLICACAO_JSON')
+        if configured_path and Path(configured_path).is_file():
+            json_path = str(configured_path)
         
         # Verifica se o arquivo JSON existe
         if not os.path.exists(json_path):
@@ -13055,7 +13015,7 @@ def api_download_revisao_acessos():
         return jsonify(success=False, message='Ainda não há documentos disponíveis para download.'), 404
     except (OSError, ValueError, KeyError, TypeError):
         return jsonify(success=False, message='Não foi possível preparar o download. Tente novamente.'), 503
-    name = f'RevAcc_{execution_id}.zip'
+    name = getattr(archive,'review_download_name',f'RevAcc_{execution_id}.zip')
     response = send_file(archive, mimetype='application/zip', as_attachment=True, download_name=name, max_age=0)
     response.call_on_close(archive.close)
     return response
@@ -13079,6 +13039,15 @@ def api_interromper_revisao_acessos(job_id):
     return jsonify(success=True, message='Interrupção solicitada. Aguardando encerramento dos processos.'), 202
 
 
+@app.get('/api/revisao-acessos/windows-servers')
+@login_required
+def api_servidores_revisao_acessos():
+    from services.access_review_v1.server_selection import server_choices
+    response = jsonify(success=True, servers=server_choices(access_review_queue.root, _inventario_servidores()))
+    response.headers['Cache-Control'] = 'no-store'
+    return response
+
+
 @app.post('/api/revisao-acessos/executions')
 @login_required
 def api_executar_revisao_acessos():
@@ -13093,7 +13062,7 @@ def api_executar_revisao_acessos():
     payload = request.get_json(silent=True)
     if not isinstance(payload, dict):
         return jsonify({'success': False, 'message': 'JSON invalido.'}), 400
-    if set(payload) - {'mode', 'audits', 'source_execution_id', 'windows_output'}:
+    if set(payload) - {'mode', 'audits', 'source_execution_id', 'windows_output', 'windows_servers'}:
         return jsonify({'success': False, 'message': 'Campos de execucao invalidos.'}), 400
     mode = str(payload.get('mode') or '').strip().casefold()
     if mode not in {'completa', 'somente_montagem'}:
@@ -13112,6 +13081,13 @@ def api_executar_revisao_acessos():
     if windows_output not in {'evidencias', 'xlsx', 'ambos'} or ('windows' not in normalized_audits and windows_output != 'ambos'):
         return jsonify({'success': False, 'message': 'Seleção da coleta de Servidores Windows inválida.'}), 400
     source_id = payload.get('source_execution_id')
+    from services.access_review_v1.server_selection import normalize_selection
+    try:
+        windows_servers = normalize_selection(payload.get('windows_servers'))
+    except ValueError as exc:
+        return jsonify(success=False, message=str(exc)), 400
+    if windows_servers is not None and (mode != 'completa' or 'windows' not in normalized_audits or windows_output == 'xlsx'):
+        return jsonify(success=False, message='A seleção de servidores se aplica à coleta de evidências Windows.'), 400
     if mode == 'somente_montagem':
         from uuid import UUID
         from services.access_review_v1.recovery import recovery_available
@@ -13137,7 +13113,8 @@ def api_executar_revisao_acessos():
         attribution = manual_attribution(current_user.get_id())
     except ValueError:
         return jsonify(success=False, message='Solicitante autenticado indisponível. Entre novamente no Sentinel.'), 403
-    if 'windows' in normalized_audits and mode == 'completa':
+    from services.access_review_v1.automate import enabled as automate_enabled
+    if mode == 'completa' and ('windows' in normalized_audits or automate_enabled()):
         try:
             if is_service_requester(attribution['requester']):
                 return jsonify(success=False, message='Utilize uma conta pessoal para solicitar a revisão.'), 403
@@ -13153,7 +13130,7 @@ def api_executar_revisao_acessos():
         message='Preparando revisao de acessos...',
         detail='Aguardando a conclusão das revisões anteriores.',
         meta={'mode': mode, 'audits': normalized_audits, 'events': [], 'source_execution_id': source_id,
-              'windows_output': windows_output, 'attribution': attribution},
+              'windows_output': windows_output, 'windows_servers': windows_servers, 'attribution': attribution},
     )
     _update_background_job(job_id, status='queued', message='Revisao adicionada a fila.')
     _append_background_job_event(job_id, 'queue', 'queued', 'Execucao adicionada a fila.')

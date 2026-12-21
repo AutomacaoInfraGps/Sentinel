@@ -52,6 +52,8 @@ def main():
                 'url': '/revisao-acessos?execucao=' + source_id, 'duration_seconds': 1500, 'reviews': reviews,
                 'metrics':sample_metrics,'mode':'completa','windows_output':'ambos',
                 'occurred_at': (datetime.now(timezone.utc) - timedelta(days=10)).isoformat()}]+additional_logs}
+        elif path == '/api/revisao-acessos/windows-servers':
+            data = {'success':True, 'servers':[{'id':'srv01.example.invalid','name':'SRV01'}, {'id':'srv02.example.invalid','name':'SRV02'}]}
         elif path == '/api/revisao-acessos/active':
             data = {'success': True, 'job': None, 'manual_policy': {'blocked': False}}
         elif path == '/api/revisao-acessos/documents':
@@ -109,6 +111,35 @@ def main():
             page.locator('label[for="audit-windows"]').click()
             assert abs(page.locator('.run-panel').bounding_box()['height'] - selection_height) < 1
             assert page.locator('#availabilityTitle').inner_text() == 'Tudo certo!'
+            page.locator('#windowsServerSummary').click()
+            page.locator('#windowsServerList input').first.wait_for()
+            assert page.locator('#windowsServerList input').count() == 2
+            assert page.locator('#windowsServerList input:checked').count() == 2
+            page.locator('#toggleAllWindowsServers').click()
+            assert page.locator('#windowsServerList input:checked').count() == 0
+            assert 'somente AD' in page.locator('#windowsServerSummary').inner_text()
+            page.locator('#toggleAllWindowsServers').click()
+            assert page.locator('#windowsServerList input:checked').count() == 2
+            page.locator('#windowsServerList input').first.uncheck()
+            page.locator('#toggleAllWindowsServers').click()
+            assert page.locator('#windowsServerList input:checked').count() == 2
+            page.locator('#windowsServerSearch').fill('SRV02')
+            assert page.locator('#windowsServerList label:visible').count() == 1
+            page.locator('#toggleAllWindowsServers').click()
+            assert page.locator('#windowsServerList input:checked').count() == 0
+            page.locator('#toggleAllWindowsServers').click()
+            assert page.locator('#windowsServerList input:checked').count() == 2
+            page.locator('#windowsServerSummary').click()
+            assert page.locator('#windowsServerList').is_hidden()
+            page.locator('input[name="windowsOutputChoice"][value=xlsx]').check()
+            assert page.locator('#windowsServerOptions').evaluate('(field) => field.disabled'), errors
+            page.locator('input[name="windowsOutputChoice"][value=ambos]').check()
+            assert not page.locator('#windowsServerOptions').evaluate('(field) => field.disabled'), errors
+            assert page.evaluate('''() => {
+                const badge=document.createElement('span'); badge.className='history-status warning';
+                badge.textContent='⚠ Concluído com alertas'; document.body.append(badge);
+                const fits=badge.scrollWidth<=badge.clientWidth; badge.remove(); return fits;
+            }''')
             assert 'bi-check-circle-fill' in page.locator('#availabilityIcon').get_attribute('class')
             page.locator('#selectAllAudits').click()
             assert 'bi-x-circle-fill' in page.locator('#availabilityIcon').get_attribute('class')

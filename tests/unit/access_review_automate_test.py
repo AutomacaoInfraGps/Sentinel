@@ -43,6 +43,8 @@ class AutomateTest(unittest.TestCase):
             self.assertEqual(runner.call_count, 1)
         stored = self.store.get(self.id)
         self.assertEqual(stored['status'], 'completed')
+        self.assertEqual(stored['meta']['event_count'], 1)
+        self.assertIn('occurred_at', stored['meta']['events'][0])
         self.assertFalse(stored['result']['success'])
         self.assertEqual(public_job(stored)['meta']['outcome'], 'warning')
         self.assertNotIn('_automate', public_job(stored)['meta'])
@@ -67,16 +69,43 @@ class AutomateTest(unittest.TestCase):
         self.assertEqual(stored['status'], 'failed')
         self.assertNotIn('SENHA_TESTE', json.dumps(stored))
 
+    def test_executor_accepts_each_web_area_and_mixed_batch(self):
+        for audits in (['linux'], ['admanager'], ['firewalls'], ['windows', 'linux', 'admanager', 'firewalls']):
+            with self.subTest(audits=audits):
+                self.job['status'] = 'running'
+                self.job['meta']['audits'] = audits
+                self.job['meta']['_automate'] = {'state': 'dispatched', 'at': time.time()}
+                self.store.save(self.job)
+                with patch('services.access_review_v1.run_automate.run_access_review',
+                           return_value={'success': True, 'outcome': 'success', 'message': 'OK'}) as runner:
+                    self.assertEqual(execute(self.id, self.root), 0)
+                self.assertEqual(runner.call_args.kwargs['audit_ids'], audits)
+                self.assertEqual(runner.call_args.kwargs['attribution']['requester'], 'pessoa')
+
+    def test_invalid_pad_scopes_do_not_launch_collectors(self):
+        for audits in ([], ['other'], ['linux', 'linux'], 'linux', [None], None):
+            with self.subTest(audits=audits):
+                self.job['status'] = 'running'
+                self.job['meta']['audits'] = audits
+                self.job['meta']['_automate'] = {'state': 'dispatched', 'at': time.time()}
+                self.store.save(self.job)
+                with patch('services.access_review_v1.run_automate.run_access_review') as runner:
+                    self.assertEqual(execute(self.id, self.root), 1)
+                runner.assert_not_called()
+
     def test_backend_dispatch_and_worker_share_the_reserved_job(self):
+        self.job['meta']['audits'] = ['windows', 'linux', 'admanager', 'firewalls']
+        self.store.save(self.job)
         with patch('services.access_review_v1.automate.configuration', return_value=('tenant', 'client', 'url', 'DOMAIN\\svc')), \
              patch('services.access_review_v1.automate.WindowsSessions') as provider, \
              patch('services.access_review_v1.automate.trigger') as trigger, \
              patch('services.access_review_v1.run_automate.run_access_review',
-                   return_value={'success': True, 'outcome': 'success', 'message': 'OK'}):
+                   return_value={'success': True, 'outcome': 'success', 'message': 'OK'}) as runner:
             provider.return_value.sessions.return_value = [Session(7, 'DOMAIN\\svc', 4, 2, 1)]
             trigger.side_effect = lambda job_id, config: execute(job_id, self.root)
             result = dispatch(self.id, self.root, lambda *args: None, lambda: False)
             self.assertTrue(result['success'])
+            self.assertEqual(runner.call_args.kwargs['audit_ids'], ['windows', 'linux', 'admanager', 'firewalls'])
             trigger.assert_called_once()
             provider.return_value.disconnect.assert_not_called()
 

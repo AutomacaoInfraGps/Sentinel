@@ -151,56 +151,19 @@ def update_status(component, next_update_seconds):
         return False
 
 def check_replication():
-    """Verifica replicação AD"""
-    interval = 300  # 5 minutos
-    
+    """Coleta unificada; preserva a espera de cinco minutos entre execucoes."""
+    from services.replication_runtime import INTERVAL_SECONDS, run_cycle
+    interval = INTERVAL_SECONDS
     while True:
         try:
-            log_message("Verificando replicação AD...")
-            
-            # Importa a função executar_repadmin do módulo web_config
-            try:
-                from web_config import executar_repadmin
-                
-                # Executa a função
-                result = executar_repadmin()
-                
-                if result["success"]:
-                    # Obtém os dados de replicação
-                    replicacao_data = result["data"]
-                    
-                    # Salva os dados em formato JSON
-                    import json
-                    json_path = PROJECT_ROOT / "data" / "replicacao.json"
-                    with open(json_path, 'w', encoding='utf-8') as f:
-                        json.dump(replicacao_data, f, indent=2, ensure_ascii=False)
-                    
-                    log_message(f"Dados de replicação AD atualizados: {len(replicacao_data['servidores'])} servidores")
-                    success = True
-                else:
-                    log_message(f"Erro ao executar verificação de replicação: {result['error']}")
-                    success = False
-            except ImportError:
-                log_message("Função executar_repadmin não encontrada, usando script PowerShell")
-                
-                # Executa o script PowerShell (versão web que não abre o HTML)
-                script_path = PROJECT_ROOT / "Replicacao_Servers_Web.ps1"
-                success = run_powershell_script(script_path)
-            
-            # Atualiza o status
+            log_message("Iniciando coleta unificada de replicacao AD...")
+            result = run_cycle()
+            log_message(f"Coleta de replicacao AD: {result['state']}")
+            if result.get('publication', {}).get('state') == 'partial':
+                log_message('Publicacao dos arquivos de compatibilidade ficou parcial; relatorio unificado preservado.')
             update_status('replicacao_ad', interval)
-            
-            # Verifica se o arquivo foi gerado
-            replicacao_json = PROJECT_ROOT / "data" / "replicacao.json"
-            if replicacao_json.exists():
-                log_message(f"Arquivo de replicação gerado: {replicacao_json}")
-            else:
-                log_message("Arquivo de replicação não foi gerado")
-        
-        except Exception as e:
-            log_message(f"Erro ao verificar replicação AD: {str(e)}")
-        
-        # Aguarda o intervalo
+        except Exception:
+            log_message("Falha na coleta unificada de replicacao AD")
         time.sleep(interval)
 
 def check_unifi():

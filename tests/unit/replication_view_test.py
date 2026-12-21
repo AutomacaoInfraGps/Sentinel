@@ -47,7 +47,7 @@ class ReplicationViewTest(unittest.TestCase):
         self.assertEqual(result["timestamp"], "")
 
     def test_alert_card_includes_operational_errors_without_reclassifying_controllers(self):
-        from jinja2 import Environment
+        from jinja2 import Environment, FileSystemLoader
         from html.parser import HTMLParser
 
         class AlertCard(HTMLParser):
@@ -76,7 +76,8 @@ class ReplicationViewTest(unittest.TestCase):
             with self.subTest(failures=failures, errors=errors):
                 view = build_replication_view({'servidores': [
                     dict(nome='A', falhas=failures, parceiros=2)], 'erros_operacionais': errors})
-                rendered = Environment(autoescape=True).from_string(template).render(
+                rendered = Environment(autoescape=True, loader=FileSystemLoader(
+                    Path(__file__).resolve().parents[2] / 'templates')).from_string(template).render(
                     replication=view, url_for=lambda *args, **kwargs: '/',
                     csrf_token=lambda: '', get_flashed_messages=lambda **kwargs: [])
                 card = AlertCard()
