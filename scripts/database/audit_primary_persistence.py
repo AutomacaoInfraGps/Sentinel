@@ -42,6 +42,8 @@ DOMAINS = {
         'FirmwareInventoryRepository', 'autoridade_inicializada'),
     'jobs_tentativas_rascunhos_firmware': ('switch_update_jobs_storage', 'switch_update_jobs',
         'SwitchUpdateJobsRepository', 'autoridade_inicializada'),
+    'fila_historico_revisao_acessos': ('access_review_history_storage', 'access_review_history',
+        'AccessReviewHistoryRepository', 'autoridade_inicializada'),
     'cadastro_vms': ('vm_storage', 'vm_runtime', 'VMRepository', 'marcador_sql_presente'),
     'marcas_notificacoes': ('notification_state_primary', None, None, None),
 }
@@ -52,7 +54,7 @@ COUNTS = frozenset({
     'aps', 'sites', 'wlans_configuradas', 'configuracoes_radio', 'estatisticas_radio',
     'alvos_ativos', 'alvos_sem_observacao', 'arquivos_observacao', 'vms_confirmadas',
     'usuarios', 'marcas_vistas', 'marcas_dispensadas', 'vinculos_switches_conferidos',
-    'agendamentos', 'tentativas', 'rascunhos',
+    'agendamentos', 'tentativas', 'rascunhos', 'jobs', 'execucoes',
 })
 CHECKS = frozenset({
     'cadastro_sql_confere', 'autoridade_inicializada', 'relatorio_sql_validado',
@@ -89,7 +91,7 @@ def inspect_domain(name, spec):
             report.update(postgresql_acesso_tentado=True, postgresql_acessado=None)
             if migration_name == 'vm_runtime':
                 checked = migration.inspect(repo, check_credentials=False)
-            elif migration_name == 'switch_update_jobs':
+            elif migration_name in ('switch_update_jobs', 'access_review_history'):
                 checked = migration.check(repo)
             elif migration_name == 'switch_observation':
                 # Validate current membership in the same snapshot used for this report.
@@ -141,7 +143,7 @@ def audit():
                                               'segredos_de_equipamentos_decifrados': False},
         },
         'pendencias_migracao_fora_dos_dominios_conferidos': {
-            'revisao_acessos_alertad_sofia_permissoes_e_demais_fluxos': {
+            'artefatos_revisao_acessos_alertad_sofia_permissoes_e_demais_fluxos': {
                 'levantamento_integral_pendente': True, 'uso_ativo_no_rigel_conferido': False},
         },
         'somente_sla_e_credenciais_sao_excecoes_autorizadas': True,

@@ -9,8 +9,8 @@ Em 18/12/2026, esses agendamentos/historico foram ativados em SQL (051), com
 10 jobs, 10 tentativas, DPAPI, HTTP/worker e listagem visual conferidos. O mesmo
 criterio de migracao vale para os registros ainda mantidos em SQLite ou JSON.
 
-O conjunto anterior de 14 autoridades foi acrescido da autoridade 051. A auditoria
-`audit_primary_persistence.py` agora confere 15 fronteiras, nao o aplicativo inteiro.
+O conjunto anterior de 14 autoridades foi acrescido das autoridades 051 e 052.
+A auditoria `audit_primary_persistence.py` agora confere 16 fronteiras, nao o aplicativo inteiro.
 Seu sucesso nao encerra as pendencias abaixo. Ela agora diferencia excecoes
 autorizadas de persistencias fora dos dominios conferidos que ainda precisam migrar.
 
@@ -19,11 +19,13 @@ autorizadas de persistencias fora dos dominios conferidos que ainda precisam mig
 | Grupo | Evidencia atual | Proxima conferencia | Contratos a preservar |
 | --- | --- | --- | --- |
 | Agendamentos e historico de firmware | 051 ativado em PostgreSQL exclusivo; 10 jobs/10 tentativas e listagem conferidos; arquivos anteriores preservados | Detalhes/tentativas e abertura dos logs ainda sem conferencia visual; nao repetir carga | Nao repetir flash; exclusao mutua; CORE/retry; revisao manual; retencao e DPAPI |
-| Revisao de Acessos | persistence.py: queue.sqlite3; notifications.py: executions.sqlite3; manutencao e documentos | Rigel: ensaios SQL e conta/Python PAD conferidos; ativacao retomavel da fila/historico preparada, aguarda corte real; manifests/controles/configuracoes ainda pendentes | Admissao multiprocesso, prioridade mensal, cancelamento, autoria, evidencias, autorizacao de downloads e limpeza consistente |
+| Revisao de Acessos | 052 ativado em PostgreSQL exclusivo em 18/12; fila/historico e comparacao integral conferidos; originais SQLite preservados | Em 21/12, acesso SQL/DPAPI confirmado na conta real do PAD; credenciais web cadastradas nessa conta. Nova revisao completa e downloads ainda aguardam teste do operador; manifests/controles/configuracoes permanecem pendentes | Admissao multiprocesso, prioridade mensal, cancelamento, autoria, evidencias, autorizacao de downloads e limpeza consistente |
 | AlertAD V1 | persistence.py e leitores usam SQLite | Identificar instancia ativa e estado de eventos/entregas | Bookmarks, deduplicacao, concorrencia, limites de retentativas e continuidade sem reenviar alertas |
 | AlertAD V2 | database.py e leitores usam SQLite | Identificar journal ativo e fronteira com V1; nao confundir snapshots/HML com producao | Captura, correlacao, cursor, journal, recuperacao de falhas e leituras consistentes |
 | SofIA dentro do Sentinel | chat_requests.py e service_auth.py usam SQLite; audit.py grava arquivo | Configuracao efetiva de requisicoes, nonces, cursores e auditoria | Titularidade de requisicao, cancelamento, TTL, idempotencia e protecao antirreplay HMAC |
 | Permissoes regionais | regional_access.py: mappings/discovered/audit JSON | Fonte efetiva e volume em producao | AD, aprovacoes, autoria, auditoria e escopo por regional; indisponibilidade nunca pode ampliar acesso |
+| Manutencao AD V1 | PR 17 integrado; diario actions/outbox JSONL e entregas SQLite; modulo sem ativacao automatica | Identificar estado/configuracao e tarefas efetivamente ativados; nao iniciar rotinas para levantar dados | Intencao duravel, resultado incerto, protecao DC/RODC, destinatarios Infra e ausencia de reenvio |
+| Diagnosticos de Replicacao AD | PR 16 integrado; resumo continua SQL e detalhes privados ficam em instance/replication-ad/report.json | Conferir uso ativo e volume dos detalhes, sem executar nova coleta | Correspondencia entre ciclo privado e resumo SQL, falhas independentes, datas e ultima captura valida |
 | Demais configuracoes, fluxos e relatorios | Escritores de arquivos no codigo e armazenamento do navegador | Classificar dados mestres, historicos, cache, logs, exportacoes e bootstrap | Preservar integracoes, autoria, rotas, semantica de datas e recuperacao; nao promover cache antigo a fonte |
 
 Essa matriz e um registro vivo. Os grupos foram identificados no codigo, mas
@@ -41,6 +43,9 @@ conferidos. Credenciais nao devem ser copiadas em claro para o PostgreSQL.
 ## Levantamento sem executar o aplicativo
 
 `audit_remaining_persistence.py` examina fontes Python/JS rastreadas pelo Git.
+Classifica tambem os novos modulos de manutencao AD e diagnosticos de replicacao.
+Fontes PowerShell nao sao examinadas por essa ferramenta; a limitacao e explicita
+no resultado e exige revisao separada dos escritores JSONL.
 Identifica candidatos por chamadas SQLite, escritores JSON/arquivos e storage
 do navegador, agrupados por modulo. Nao importa o aplicativo, inicializa banco,
 le configuracoes/credenciais ou abre dados de producao. Le apenas codigo.
@@ -50,6 +55,11 @@ leitura/parse. Ocorrencia de I/O nao comprova uso ativo: inclui leitores SQLite,
 legados com backend SQL selecionado, caches e artefatos. Ausencia de ocorrencia
 tambem nao comprova completude; chamadas indiretas, integracoes e fluxos exigem
 revisao. Nao tratar a contagem de chamadas como quantidade de bancos ou pendencias.
+
+O proximo levantamento de fontes e o das permissoes regionais:
+[SENTINEL_POSTGRESQL_PERMISSOES_REGIONAIS.md](SENTINEL_POSTGRESQL_PERMISSOES_REGIONAIS.md).
+Nao altera regras, consulta o AD ou ativa SQL; confere apenas a base estatica no
+codigo e os tres arquivos padrao existentes, retornando contagens sanitizadas.
 
 ```powershell
 Set-Location 'C:\Automacao'

@@ -26,7 +26,7 @@ class PrimaryPersistenceAuditTest(unittest.TestCase):
         return spec, store, migration, repo, modules
 
     def test_all_fixed_adapters_confirm_sql_without_invoking_cli_or_collectors(self):
-        self.assertEqual(len(audit.DOMAINS), 15)
+        self.assertEqual(len(audit.DOMAINS), 16)
         for name in audit.DOMAINS:
             with self.subTest(domain=name):
                 spec, store, migration, repo, modules = self.adapter(name)
@@ -37,7 +37,7 @@ class PrimaryPersistenceAuditTest(unittest.TestCase):
                 self.assertFalse(result['fallback_local_permitido'])
                 if name == 'cadastro_vms':
                     migration.inspect.assert_called_once_with(repo, check_credentials=False)
-                elif name == 'jobs_tentativas_rascunhos_firmware':
+                elif name in ('jobs_tentativas_rascunhos_firmware', 'fila_historico_revisao_acessos'):
                     migration.check.assert_called_once_with(repo)
                     migration.inspect_database.assert_not_called()
                 elif name == 'observacoes_switches':
@@ -55,6 +55,19 @@ class PrimaryPersistenceAuditTest(unittest.TestCase):
         self.assertFalse(result['postgresql_acesso_tentado'])
         self.assertFalse(result['estado_sql_confirmado'])
         self.assertEqual(imports.call_count, 1)
+
+    def test_access_review_uses_existing_sql_check_and_exports_only_counts(self):
+        name = 'fila_historico_revisao_acessos'
+        checked = {'autoridade_inicializada': True, 'relatorio_sql_validado': True,
+                   'jobs': 9, 'execucoes': 5, 'revisao': 1, 'payload': 'PRIVATE_VALUE'}
+        spec, store, migration, repo, modules = self.adapter(name, checked=checked)
+        with patch.object(audit, 'import_module', side_effect=modules.__getitem__):
+            report = audit.inspect_domain(name, spec)
+        migration.check.assert_called_once_with(repo)
+        migration.inspect_database.assert_not_called()
+        self.assertTrue(report['estado_sql_confirmado'])
+        self.assertEqual(report['contagens'], {'jobs': 9, 'execucoes': 5, 'revisao': 1})
+        self.assertNotIn('PRIVATE', json.dumps(report))
 
     def test_failure_is_sanitized_and_never_claims_success(self):
         spec, store, migration, repo, modules = self.adapter('vpns')
@@ -93,14 +106,15 @@ class PrimaryPersistenceAuditTest(unittest.TestCase):
         with patch.object(audit, 'allowed_runtime', return_value=True), \
                 patch.object(audit, 'inspect_domain', side_effect=result) as inspect:
             report = audit.audit()
-        self.assertEqual(inspect.call_count, 15)
-        self.assertEqual(report['dominios_confirmados'], 14)
+        self.assertEqual(inspect.call_count, 16)
+        self.assertEqual(report['dominios_confirmados'], 15)
         self.assertEqual(report['dominios_a_verificar'], ['vpns'])
         self.assertNotIn('contatos_sla', report['persistencias'])
         self.assertFalse(report['todos_dominios_do_escopo_confirmados'])
         self.assertEqual(report['excecoes_de_escopo']['contatos_sla']['fonte_principal'], 'excel_compartilhado')
         self.assertEqual(set(report['excecoes_de_escopo']), {'contatos_sla', 'credenciais_e_referencias_dpapi'})
         self.assertIn('jobs_tentativas_rascunhos_firmware', report['persistencias'])
+        self.assertIn('fila_historico_revisao_acessos', report['persistencias'])
         self.assertNotIn('jobs_tentativas_rascunhos_firmware', report['pendencias_migracao_fora_dos_dominios_conferidos'])
         self.assertTrue(report['somente_sla_e_credenciais_sao_excecoes_autorizadas'])
         self.assertFalse(report['snapshot_atomico_entre_dominios'])
