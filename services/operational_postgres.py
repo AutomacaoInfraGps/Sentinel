@@ -180,9 +180,9 @@ def prepare_snapshot(payload):
 
 def connect_collector(*, read_only=False):
     import psycopg
-    from core.secret_store import JsonSecretStore
+    from services.operational_postgres_credentials import read_collector_password
 
-    password = JsonSecretStore().get(SECRET_REFERENCE)
+    password = read_collector_password()
     try:
         return psycopg.connect(
             host="127.0.0.1", port=5433, dbname="sentinel", user="sentinel_collector",
