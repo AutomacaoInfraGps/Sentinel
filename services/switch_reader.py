@@ -93,6 +93,9 @@ def allowed_runtime():
 def enabled():
     if not allowed_runtime():
         return False
+    from services import switch_observation_storage
+    if switch_observation_storage.enabled():
+        return False
     try:
         value = json.loads(CONFIG_PATH.read_text(encoding='utf-8-sig'))
         return isinstance(value, dict) and value.get('enabled') is True
@@ -134,6 +137,9 @@ def prepare_snapshot(publication, rows, marker, now):
 def fetch_snapshot():
     if not allowed_runtime():
         raise SwitchReadError('contexto_nao_autorizado')
+    from services import switch_observation_storage
+    if switch_observation_storage.enabled():
+        raise SwitchReadError('falha_na_leitura')
     stage = 'leitura_publicacao'
     try:
         publication = load_switch_publication()
@@ -194,16 +200,20 @@ def read_audit_snapshot():
         }
 
 
-def _publish_status(mode, count, *, diagnostic=None):
+def _publish_status(mode, count, *, diagnostic=None, primary=None):
     STATUS_PATH.parent.mkdir(parents=True, exist_ok=True)
     descriptor, temporary = tempfile.mkstemp(dir=STATUS_PATH.parent, prefix='.switch-read-', suffix='.tmp')
     try:
         with os.fdopen(descriptor, 'w', encoding='utf-8') as stream:
             json.dump({
                 'modo': mode, 'switches': count, 'consultado_em_utc': _now().isoformat(),
-                'leitura_postgresql_habilitada': enabled(), 'fallback_local_preservado': True,
-                'superficies_preparadas': list(READ_SURFACES), 'leituras_observadas': read_audit_snapshot(),
+                'leitura_postgresql_habilitada': True if primary is not None else enabled(),
+                'fallback_local_preservado': primary is None,
+                'superficies_preparadas': list(READ_SURFACES),
+                'leituras_observadas': read_audit_snapshot() if primary is None else {
+                    'desde_inicio_processo_em_utc': _started_at, 'por_superficie': {}},
                 'diagnostico': sanitize_diagnostic(diagnostic),
+                **(primary or {}),
             }, stream, ensure_ascii=True, allow_nan=False)
         os.replace(temporary, STATUS_PATH)
     finally:
@@ -213,6 +223,13 @@ def _publish_status(mode, count, *, diagnostic=None):
 
 def refresh(logger=None):
     global _snapshot, _loaded_at
+    from services import switch_observation_storage as storage
+    from services.switch_observation_repository import SwitchObservationError
+    try:
+        if storage.enabled():
+            return _refresh_primary(logger)
+    except SwitchObservationError:
+        return _refresh_primary(logger, invalid_config=True) if allowed_runtime() else False
     if not enabled():
         _clear()
         if STATUS_PATH.exists():
@@ -243,6 +260,30 @@ def refresh(logger=None):
         except Exception:
             pass
         return False
+
+
+def _refresh_primary(logger=None, *, invalid_config=False):
+    from services import switch_observation_storage as storage
+    _clear()
+    data = {'backend': 'postgresql_exclusivo', 'fallback_local_permitido': False,
+            'registros_confirmados': None, 'revisao': None, 'relatorio_persistido_em': None}
+    diagnostic = None
+    try:
+        if invalid_config or not allowed_runtime():
+            raise ValueError()
+        snapshot = storage.read(storage.SOURCE_PATH)
+        data.update(registros_confirmados=len(snapshot.payload), revisao=snapshot.revision,
+                    relatorio_persistido_em=snapshot.stored_at.isoformat())
+    except Exception as exc:
+        diagnostic = failure_summary(exc)
+    if allowed_runtime():
+        try:
+            _publish_status('persistencia_sql_preparada' if diagnostic is None else 'indisponivel',
+                            data['registros_confirmados'], diagnostic=diagnostic, primary=data)
+        except Exception:
+            if logger:
+                logger.warning('Telemetria primaria de switches indisponivel.')
+    return diagnostic is None
 
 
 def _batch_snapshot():
@@ -347,6 +388,9 @@ def project_records(records, *, cache_keys=None, audit_surface='switches', regio
     keys = list(cache_keys) if cache_keys is not None else [None] * len(records)
     if len(keys) != len(records):
         raise ValueError('Quantidade de chaves de switches divergente.')
+    from services import switch_observation_storage
+    if switch_observation_storage.enabled():
+        return _project_primary(records, keys, regional_scope=regional_scope)
     if not records:
         return []
     snapshot = _batch_snapshot()
@@ -383,6 +427,57 @@ def project_records(records, *, cache_keys=None, audit_surface='switches', regio
 
 def project(record, *, cache_key=None):
     return project_records([record], cache_keys=[cache_key])[0]
+
+
+def _project_primary(records, keys, *, regional_scope):
+    from copy import deepcopy
+    from services import switch_observation_storage as storage
+    from services.switch_observation_repository import SwitchObservationError, source_identity
+    from services.switch_metadata_storage import project as metadata
+    snapshot, bindings = storage.read_projection()
+    index = {source_identity(name, item): item for name, item in snapshot.payload.items()}
+    result = []
+    for original, cache_key in zip(records, keys):
+        name = cache_key or original.get('host') or original.get('nome')
+        try:
+            identity = source_identity(name, original)
+        except (ValueError, AttributeError):
+            raise SwitchObservationError('conflito') from None
+        item = index.get(identity)
+        if item is None:
+            raise SwitchObservationError('conflito')
+        binding_matches = (bindings.get(identity) == regional_scope if regional_scope is not None else
+                           original.get('regional') in {item.get('regional'), bindings.get(identity)})
+        if not binding_matches:
+            raise SwitchObservationError('conflito')
+        projected = deepcopy(original)
+        projected.update(deepcopy(item))
+        if regional_scope is not None:
+            projected['regional'] = original.get('regional', regional_scope)
+        if original.get('em_manutencao') is True or original.get('ativo') is False:
+            for field in ('status', 'ativo', *MAINTENANCE_FIELDS):
+                if field in original:
+                    projected[field] = deepcopy(original[field])
+        result.append(projected)
+    return metadata(result)
+
+
+def primary_regional_groups(codes):
+    """Build regional inventory from one authoritative snapshot and its SQL bindings."""
+    from copy import deepcopy
+    from services import switch_observation_storage as storage
+    from services.switch_observation_repository import source_identity
+    snapshot, bindings = storage.read_projection()
+    groups = {code: [] for code in codes}
+    for name, item in snapshot.payload.items():
+        code = bindings[source_identity(name, item)]
+        if code not in groups:
+            continue
+        record = deepcopy(item)
+        record['host'] = name
+        record['regional'] = code
+        groups[code].append(record)
+    return groups
 
 
 def start_reader(logger=None):

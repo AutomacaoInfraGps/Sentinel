@@ -1,121 +1,103 @@
-﻿# Revisão de Acessos
+# Revisão de Acessos
 
-A Revisão de Acessos reúne evidências de usuários, grupos e permissões dos sistemas corporativos. Pela página `/revisao-acessos` do Sentinel, o operador seleciona o escopo, acompanha a coleta e baixa os documentos de cada revisão.
+Reúne evidências de usuários, grupos e permissões dos sistemas corporativos. Na página `/revisao-acessos` do Sentinel, o operador define o escopo, acompanha a execução e baixa os documentos.
 
-## Escopo das coletas
+## Coletas
 
-| Área | O que consulta | Saída |
+| Área | Escopo | Documentos |
 | --- | --- | --- |
-| Servidores Windows | Usuários, grupos, membros e delegações do Active Directory; usuários locais e membros diretos de Administradores dos servidores | DOCX de evidências, XLSX de usuários do AD ou ambos |
+| Servidores Windows | Grupos, membros e permissões do AD; usuários locais e membros diretos de Administradores dos servidores | DOCX de evidências, XLSX de usuários do AD ou ambos |
 | Linux | Usuários e perfis de acesso do Zabbix e Grafana | DOCX |
 | ADManager Plus | Configuração de conexão com o AD e delegações administrativas | DOCX |
-| Firewalls | Dispositivos e administradores do FortiManager, contas do FortiAnalyzer e firewalls regionais | DOCX |
+| Firewalls | Dispositivos, contas e administradores dos sistemas de gerenciamento e firewalls regionais | DOCX |
 
-### Active Directory e servidores
+O inventário Windows é consultado no AD a cada execução. O WinRM retorna todas as contas locais, inclusive desativadas, e os membros diretos de Administradores. A cobertura da GPO é informativa: falhas nessa verificação geram alertas e permitem continuar a consulta. SIDs não resolvidos são preservados para conferência.
 
-O coletor descobre o domínio e os objetos do escopo a cada execução. Consulta grupos administrativos, associações e delegações de suporte e bloqueio. A busca dos grupos de bloqueio utiliza `GGS_Bloqueio_OU_*`.
+Um menu expansível apresenta os servidores cadastrados no Sentinel, excluindo os identificados como Linux e suas distribuições. Há busca e seleção individual. O botão marca todos quando a seleção está vazia ou parcial e desmarca quando completa, inclusive os itens ocultos pela busca. Nenhum marcado mantém somente a coleta do AD. A seleção é conferida contra o inventário atualizado antes do WinRM e não altera os grupos, permissões ou usuários do XLSX.
 
-As evidências mostram o console real do PowerShell, a identificação do ambiente e a barra de tarefas com o relógio do Windows. O DOCX organiza permissões, membros e capturas por alvo. O XLSX inclui contas ativas e desativadas, nome, login, e-mail, cargo, departamento, grupos e último logon aproximado.
+As evidências Windows mostram o console real do PowerShell, a identificação do ambiente e o relógio da barra de tarefas. Nome e IPv4 identificam os servidores nas capturas e no documento. O XLSX reúne contas ativas e desativadas, dados cadastrais, grupos e último logon aproximado. Consulte o [escopo técnico do AD](AD-V2.md) para os critérios e limites dessas consultas.
 
-Na coleta visual, o inventário de servidores membros ativos é renovado no AD. Cada servidor é consultado por WinRM para listar todas as contas locais, inclusive desativadas, e os membros diretos de Administradores. Grupos do domínio não são expandidos nesse bloco. Nome e um IPv4 do servidor identificam os títulos e as evidências; interfaces virtuais são aceitas, endereços automáticos e de loopback são descartados.
+## Execução e acompanhamento
 
-A verificação da GPO informa a cobertura do acesso remoto. Servidores fora dos vínculos ou uma falha nessa verificação geram alertas; a consulta pelo inventário continua. Membros com SID não resolvido são preservados com essa identificação, sem descartar os demais membros. Consulte o [escopo técnico do AD](AD-V2.md) para detalhes e limites.
+As coletas completas utilizam uma sessão Windows da conta técnica, administrada pelo Power Automate Desktop em modo não assistido. As áreas podem rodar isoladamente ou em lote, com coordenação das capturas para evitar disputa pelo desktop.
 
-## Execução pelo Sentinel e Power Automate
+- **Manual:** o usuário autenticado solicita pelo Sentinel. O backend reserva a execução e chama o fluxo cloud por HTTP autenticado. Documentos e histórico identificam o solicitante.
+- **Mensal:** um fluxo cloud agendado chama o mesmo desktop flow com origem `Mensal`. O escopo vem das áreas habilitadas em `config/auditorias.json`, inclui todos os servidores elegíveis e registra autoria **Sentinel**.
 
-A coleta AD/servidores é executada em uma sessão Windows da conta técnica, administrada pelo Power Automate Desktop em modo não assistido. O Sentinel coordena a solicitação, a reserva de execução, o progresso e os resultados.
+O agendamento é no **dia 1, às 06h, em Brasília**. Novos pedidos manuais ficam bloqueados a partir das **04h30**. A conclusão da mensal libera os pedidos; se ela não iniciar até **06h30**, a janela é liberada e a ausência de início gera um aviso. A reserva compartilhada em SQLite permite apenas uma revisão pendente ou em execução.
 
-- **Manual:** o operador autenticado solicita pelo Sentinel. O backend reserva a revisão e aciona o fluxo cloud por HTTP. O fluxo desktop recebe o identificador e executa a coleta na sessão técnica.
-- **Mensal:** um fluxo cloud agendado chama o mesmo fluxo desktop com origem `Mensal` e um identificador próprio. A entrada mensal registra a revisão na mesma reserva do Sentinel, sem chamar a URL manual.
+Quando faltam vagas RDP, o executor apresenta um aviso com o solicitante. Cada operador tem 90 segundos para responder. Um aceite autoriza desconectar a conexão após três minutos, com nova conferência da identidade e da sessão. Basta liberar uma vaga; o procedimento preserva o login do operador sem executar logoff.
 
-O responsável registrado nos documentos e no histórico é o solicitante autenticado. Nas mensais, a autoria é **Sentinel**. A conta técnica é usada para executar a coleta e não substitui o responsável no documento.
+Todos os usuários autorizados veem o mesmo progresso, solicitante, etapa, duração e log em tempo real. Na coleta Windows, a barra acompanha as capturas salvas em relação ao plano, reservando o final para montagem e validação. Consultas anteriores ao plano são identificadas por etapa.
 
-Linux, ADManager Plus e Firewalls utilizam os coletores web do módulo e podem ser selecionados em conjunto. Com o executor Power Automate configurado, a coleta completa de Windows deve ser solicitada separadamente dessas áreas.
-
-### Progresso e concorrência
-
-Só uma revisão pode ficar pendente ou em execução. A reserva é persistida em SQLite e compartilhada pelas entradas manual e mensal; pedidos simultâneos são recusados no backend.
-
-Todos os operadores autorizados veem o mesmo progresso, solicitante, duração, etapa e eventos. Atualizar a página mantém o acompanhamento. O progresso usa os marcos enviados pelos coletores. Histórico e métricas permitem consultar resultados, duração, capturas, tentativas e comparação com a coleta anterior de mesmo escopo.
-
-### Prioridade mensal
-
-O agendamento mensal é no **dia 1, às 06h, no fuso de Brasília**. Novas solicitações manuais ficam bloqueadas a partir das **04h30**. Enquanto a mensal estiver ativa, a reserva continua impedindo outra execução.
-
-Uma mensal encerrada libera os pedidos. Se ela não iniciar até **06h30**, a janela é liberada e a ausência de início gera um aviso. A conferência ocorre no servidor, inclusive para páginas abertas antes do horário de bloqueio.
-
-### Sessão gráfica
-
-O executor verifica as sessões RDP antes de acionar a coleta. Uma sessão desconectada da conta técnica pode ser reutilizada pelo Power Automate; uma sessão ativa ou conflitante exige tratamento antes do início.
-
-Se o limite de conexões estiver ocupado, os operadores recebem um aviso com o nome do solicitante e podem responder **Sim** ou **Não** em até 90 segundos. Um aceite autoriza desconectar aquela conexão após três minutos. A identidade e a sessão são conferidas novamente antes da ação; basta liberar uma vaga. O processo não faz logoff dos operadores.
-
-A coleta utiliza um bloqueio de desktop compartilhado pelos processos do módulo. Outros processos precisam adotar esse mesmo bloqueio para participar dessa coordenação.
+Os eventos informam inventário, grupos, usuários, regionais, GPO, consultas por servidor e capturas. Um aviso por minuto registra o tempo sem novo marco; após três minutos, `COLLECTOR_WAITING` indica espera prolongada, sem afirmar travamento. Os logs técnicos incluem códigos, operação e tipo de falha, sem mensagens brutas de exceções ou credenciais.
 
 ## Resultados e interrupção
 
-Uma revisão pode terminar com sucesso, com alertas, com falha, cancelada ou interrompida. Pendências de consulta do AD/servidores permitem disponibilizar os documentos gerados, mas mantêm a revisão **não aprovada**, com os alertas reunidos ao final do relatório.
+A revisão pode terminar com sucesso, alertas, falha, cancelamento ou interrupção. Pendências do AD e dos servidores podem disponibilizar documentos com os alertas reunidos ao final, mantendo a revisão **não aprovada**.
 
-O painel apresenta mensagens de orientação e códigos de erro. Os logs técnicos registram a etapa e o motivo disponível. Falhas de uma consulta não descartam automaticamente os resultados dos outros alvos.
+O painel solicita o encerramento da revisão e das áreas restantes. Um supervisor independente aplica o limite global, de uma hora por padrão, e acompanha os processos identificados pela execução. Cancelar apenas o fluxo cloud não garante o encerramento imediato do processo Windows. Se o término não puder ser confirmado, a reserva permanece protegida e exige intervenção.
 
-A interrupção pelo painel solicita o encerramento da revisão e das áreas restantes. Um supervisor independente aplica o limite global de execução, de uma hora por padrão, e acompanha o término. Processos do coletor são identificados pelo PID, instante de criação e revisão antes de um encerramento forçado. Outras sessões RDP e processos externos não são alvos dessa ação.
+Quando a coleta foi preservada e a montagem falhou, **Gerar documentos novamente** reutiliza os insumos e verifica sua integridade, sem consultar os sistemas novamente. Os hashes SHA-256 permitem conferir integridade; não constituem assinatura digital.
 
-Se o término não puder ser confirmado, a reserva permanece protegida e exige intervenção. Perda de comunicação do navegador não é tratada como confirmação de encerramento. Cancelar apenas o fluxo cloud também não garante o término imediato do processo local; o supervisor continua responsável por verificar a execução.
+## Documentos e armazenamento
 
-## Documentos, evidências e histórico
+Os documentos usam a logo do projeto e classificação **Restrita**. O rodapé identifica o responsável e o horário da coleta, preservados nas remontagens.
 
-Os documentos usam a logo do projeto e classificação **Restrita**. O rodapé identifica o responsável e o horário da coleta. Gerar os documentos novamente preserva esses dados.
-
-O download reúne os documentos disponíveis da revisão em um ZIP, sem incluir configurações, modelos, cofre ou logs técnicos. Resultados com alertas continuam identificados como tal no histórico.
-
-Os arquivos ficam em `instance/access_review/dados/documentos/`:
+Os arquivos finais ficam em `instance/access_review/dados/documentos/`:
 
 ```text
-2026/
-  Jan/
-  Fev/
-  Mar/
-    Revisão Windows/
-      <ID da revisão>/
-    Revisão Linux/
-      <ID da revisão>/
-  ...
-  Dez/
 2027/
-...
+  Jan/
+    Servidores Windows/
+      Windows_RevisaoMensal_20270101.docx
+      Windows_RevisaoMensal_20270101.xlsx
+    Linux/
+      Linux_RevisaoMensal_20270101.docx
+    Firewall/
+      Firewall_RevisaoMensal_20270101.docx
+    ADManager/
+      ADManager_RevisaoMensal_20270101.docx
+  Fev/
+  ...
 RevisoesManuais/
-  <ID da revisão>/
+  <ID>_AAAAMMDD_HHMM.zip
 ```
 
-As mensais são organizadas por ano, mês e sistema e permanecem no histórico sem expiração automática. As manuais ficam em `RevisoesManuais`, sem divisão por data, e são removidas **45 dias após o encerramento**.
+O ZIP manual contém documentos com nomes de sistema, como `Windows.docx`, `Windows.xlsx`, `Linux.docx`, `Firewall.docx` e `ADManager.docx`, conforme o escopo. Os nomes usam o início da revisão em Brasília. Reexecuções mensais do mesmo sistema e dia recebem um identificador adicional para preservar as anteriores.
 
-A manutenção diária remove os documentos, capturas, arquivos de recuperação e registros associados às manuais vencidas. Execuções ativas e registros cuja origem não pode ser confirmada são preservados. Falhas de limpeza ficam registradas para nova tentativa.
+As mensais permanecem no histórico sem expiração automática. As manuais são removidas **45 dias após o encerramento**, incluindo documentos, capturas, recuperação, logs e registros associados. Execuções ativas e origens não confirmadas são preservadas. Capturas, índices e arquivos de trabalho ficam separados em caminhos curtos de `runtime`.
 
-Quando a coleta foi preservada e a montagem falhou, **Gerar documentos novamente** reutiliza os insumos, confere sua integridade e trabalha em uma pasta isolada. Não consulta novamente os sistemas. Os hashes SHA-256 permitem conferir integridade; não constituem assinatura digital.
+O download permite escolher as áreas disponíveis e reúne somente os documentos. Configurações, cofres, modelos e logs técnicos ficam fora do ZIP.
 
-## Preparação e configuração
+### Publicação mensal no SharePoint
 
-O módulo utiliza o Python e as dependências do `requirements.txt` do Sentinel. Não instala pacotes durante as coletas. Na raiz do projeto, com esse ambiente Python:
+As mensais podem preparar uma fila de publicação para o conector SharePoint do Power Automate Desktop. Os documentos locais permanecem preservados. A fila contém somente DOCX/XLSX registrados, com integridade conferida por SHA-256; manuais e revisões canceladas ou sem documentos não são publicadas.
+
+O destino segue ano, mês e sistema. Os nomes remotos acrescentam o ID da execução para preservar revisões distintas. Uma cópia baixada pelo conector é conferida antes de registrar cada confirmação. Falhas deixam o envio pendente no log, sem repetir a coleta nem alterar seu resultado. Consulte a [configuração de publicação](SHAREPOINT.md).
+
+## Configuração
+
+O módulo utiliza o Python e as dependências do `requirements.txt` do Sentinel. Para preparar a instância, execute na raiz do projeto:
 
 ```powershell
 python -m services.access_review_v1.setup
 ```
 
-A preparação cria a estrutura e copia exemplos apenas quando ausentes. Os arquivos preenchidos ficam em `instance/access_review/`:
+A preparação cria os diretórios e copia exemplos ausentes. Preencha em `instance/access_review/`:
 
-| Local | Configuração |
+| Local | Conteúdo |
 | --- | --- |
-| `config/auditorias.json` | Áreas, tentativas, limites e limpeza de capturas |
+| `config/auditorias.json` | Áreas habilitadas, tentativas, limites e limpeza de capturas |
 | `config/linux.json` | URLs e navegador de Zabbix/Grafana |
 | `config/admanager.json` | URL e navegador do ADManager Plus |
-| `config/firewalls.json` | Acessos e ADOMs do FortiManager/FortiAnalyzer |
-| `config/notifications.json` | Notificações do módulo |
+| `config/firewalls.json` | Sistemas de gerenciamento e ADOMs |
+| `config/notifications.json` | Notificações |
+| `config/sharepoint.json` | Habilitação da fila, endereço do site e pasta-base na biblioteca; sem credenciais |
 | `credentials/credentials.json` | Referências de acesso, sem senhas |
-| `modelos/` | Modelos DOCX de Linux, ADManager e Firewalls |
+| `modelos/` | Modelos DOCX de Linux, ADManager e Firewalls; o AD gera seu próprio documento |
 
-O coletor AD gera seu próprio DOCX e dispensa modelo externo.
-
-### Credenciais e identidades
+### Cofres e identidades
 
 O cadastro solicita usuário e senha com entrada oculta:
 
@@ -123,45 +105,36 @@ O cadastro solicita usuário e senha com entrada oculta:
 python -m services.access_review_v1.configure_credentials ad
 ```
 
-Para usar janela com usuario visivel, senha mascarada e botao **Colar**, execute:
+Para usar uma janela com usuário visível, senha mascarada e botão **Colar**:
 
 ```powershell
 python -m services.access_review_v1.configure_credentials ad --gui
 python -m services.access_review_v1.configure_credentials zabbix --gui
 ```
 
-A janela requer Tkinter e uma sessao grafica. Se nao abrir, o comando falha sem
-gravar e sem voltar automaticamente a outro modo de entrada. Cancelar nao abre
-o cofre. O cadastro atualiza as referencias do sistema selecionado e rele os
-valores para confirmar a gravacao, sem exibir usuario ou senha no resultado.
-Isso nao testa autenticacao nem dispara coleta. Nao passe senhas em argumentos,
-codigo `-c`, historico de comandos ou arquivos temporarios. O botao Colar acessa
-a area de transferencia apenas quando acionado; limpe seu historico depois.
+A janela requer Tkinter e sessão gráfica. Cancelar não abre o cofre; falhas na abertura não acionam outro modo de entrada. O cadastro confirma a leitura dos valores gravados, sem testar autenticação ou iniciar coleta. Não passe senhas por argumentos, código, histórico ou arquivos temporários. O botão Colar acessa a área de transferência apenas quando acionado; limpe seu histórico depois.
 
 Os outros identificadores são `zabbix`, `grafana`, `admanager`, `fortianalyzer` e `fortimanager`. Os segredos são protegidos por **DPAPI CurrentUser**, vinculado à identidade Windows que os cadastrou.
 
-O acesso AD usa um cofre separado por SID em `.credentials/access-review-ad/<SID>/secrets.json`. O cadastro deve ser feito tanto pela conta Windows do backend quanto pela conta técnica usada no desktop flow. Cada identidade mantém seu próprio arquivo protegido; cadastrar uma não substitui o cadastro da outra. As ACLs devem permitir à conta técnica alterar apenas seu diretório de cofre e os diretórios de dados necessários.
+- **AD:** cadastro pela conta do backend e pela conta técnica, cada uma em `.credentials/access-review-ad/<SID>/secrets.json`.
+- **Sistemas web:** cadastro pela conta técnica que executa o PAD, em `.credentials/access-review-web/<SID>/secrets.json`.
+- **URL do Automate:** cadastro exclusivamente pela conta Windows do backend, com `python -m services.access_review_v1.configure_automate sas`.
 
-Para a chamada manual ao Power Automate, o backend usa uma URL assinada cadastrada com entrada oculta:
+No primeiro cadastro web para a conta Windows atual, o configurador preserva os acessos web existentes que essa mesma conta consegue ler no cofre antigo. Somente as referências de usuário e senha dos cinco sistemas web são copiadas; o cofre antigo permanece intacto. A URL do Automate, os acessos SQL e os acessos AD permanecem nos seus cofres existentes.
 
-```powershell
-python -m services.access_review_v1.configure_automate sas
-```
+Se o cofre antigo existir e não puder ser lido, o cadastro é interrompido antes de criar um cofre web incompleto. Para uma identidade Windows nova, que deve cadastrar seus próprios acessos sem importar o cofre antigo, use `python -m services.access_review_v1.configure_credentials zabbix --gui --skip-legacy-import` e cadastre também os demais sistemas necessários. Depois que o cofre por conta existe, os leitores usam exclusivamente esse cofre web; referências ausentes exigem cadastro nessa conta.
 
-Para colagem em janela com campo mascarado e botao Colar:
+A URL assinada funciona como um segredo e permanece no cofre. O navegador do Sentinel envia apenas o pedido da revisão ao backend. Copiar o cofre entre identidades Windows não transfere a capacidade de descriptografá-lo.
+
+### Power Automate
+
+Para cadastrar a URL em janela com campo mascarado e botão Colar:
 
 ```powershell
 python -m services.access_review_v1.configure_automate sas --gui
 ```
 
-O cadastro valida o formato e confirma a leitura no cofre, sem chamar o fluxo.
-Cancelar nao grava acesso. A URL deve ser colada integralmente, sem aspas,
-espacos ou Markdown; entradas invalidas nao sao corrigidas automaticamente.
-`--gui` nao pode ser combinado com `test-sas`, que executa uma chamada HTTP.
-
-Essa URL permanece no cofre do dono do backend e não deve aparecer em código, argumentos, logs ou no navegador do Sentinel. A conta técnica não precisa lê-la. Copiar arquivos de cofre para outra identidade não transfere a capacidade de descriptografá-los.
-
-### Configuração do executor AD
+O cadastro valida o formato e confirma a leitura no cofre, sem chamar o fluxo. Cancelar não grava acesso. Cole a URL integralmente, sem aspas, espaços ou Markdown. `--gui` não pode ser combinado com `test-sas`, que executa uma chamada HTTP.
 
 O processo do backend deve receber estas configurações, sem segredos:
 
@@ -171,38 +144,32 @@ SENTINEL_AUTOMATE_AUTH=sas
 SENTINEL_AUTOMATE_WINDOWS_ACCOUNT=DOMINIO\conta.tecnica
 ```
 
-O desktop flow recebe `ExecutionId` e `Origem` (`Manual` ou `Mensal`) e chama `automation/Executar-PAD.ps1` com o caminho explícito do Python do Sentinel. O iniciador seleciona a entrada correspondente e devolve o código de saída: `0` para término normal ou cancelamento tratado, `2` para conclusão com alertas e outros códigos para falhas.
+`SENTINEL_AD_EXECUTOR` habilita o Automate para todas as coletas completas do módulo. O desktop flow recebe `ExecutionId` e `Origem` (`Manual` ou `Mensal`) e chama `automation/Executar-PAD.ps1` com o Python do Sentinel. A origem mensal pertence ao fluxo agendado, sem ser definida pelo navegador. O iniciador retorna `0` para término normal ou cancelamento tratado, `2` para alertas e outros códigos para falhas.
 
-O fluxo manual encaminha o identificador recebido pelo gatilho HTTP; o mensal gera seu identificador uma única vez. A origem mensal pertence à configuração confiável do fluxo agendado, não ao pedido enviado pelo navegador.
+## Requisitos
 
-## Requisitos de acesso e segurança
+- Windows com PowerShell 5.1, módulos ActiveDirectory e GroupPolicy e leitura do domínio.
+- Power Automate Desktop e Machine Runtime registrados, conexão da conta técnica e capacidade de RPA não assistido.
+- Logon RDP autorizado e desktop disponível durante as capturas; permissões WTS para os avisos e desconexões autorizadas.
+- WinRM do coletor aos servidores, com permissão de consultar contas locais e Administradores.
+- Microsoft Edge, acesso aos sistemas web e modelos DOCX preenchidos.
+- Leitura do código/Python e alteração nos diretórios de dados, runtime, cofres próprios e banco SQLite, incluindo os arquivos auxiliares.
+- Autenticação, autorização e CSRF no Sentinel, além de ACLs NTFS para os arquivos operacionais.
 
-- Windows com PowerShell 5.1, módulos ActiveDirectory e GroupPolicy e acesso de consulta ao domínio.
-- Power Automate Desktop e Machine Runtime registrados, conexão Windows da conta técnica e capacidade de RPA não assistido disponível.
-- Direito de logon RDP no coletor e vaga de sessão para a conta técnica. As evidências exigem um desktop disponível durante as capturas.
-- WinRM autorizado do coletor aos servidores do escopo e permissões para consultar contas locais e Administradores.
-- Permissões WTS de consulta, envio de mensagens e desconexão para o processo responsável pelos avisos.
-- Leitura do código/Python e alteração nos diretórios de dados, runtime e banco SQLite, incluindo seus arquivos auxiliares.
-- Microsoft Edge e acessos de leitura aos sistemas web; modelos preenchidos para as áreas que os utilizam.
-- Autenticação e autorização no Sentinel, proteção CSRF e ACLs NTFS para configurações, cofres e resultados.
-
-As capturas incluem o desktop, portanto a sessão deve ser dedicada à coleta. A conta técnica pode aparecer nos dados auditados se pertencer a algum grupo consultado. Validar a estrutura dos documentos não substitui conferir a qualidade visual das evidências.
+A conta técnica pode aparecer nos dados auditados quando pertencer aos grupos consultados. A qualidade visual das evidências e as permissões do ambiente precisam ser conferidas no Windows de destino.
 
 ## Referências e testes
 
 - [AD V2: funcionamento e escopo](AD-V2.md).
 - [Coletor AD: execução e resultados](automation/ad_v2/LEIA-ME.md).
-- [Revisão de segurança](SECURITY_REVIEW.md).
 
-Os testes automatizados usam dados sintéticos e cobrem coleta, autoria, reserva, sessão, cancelamento, documentos e retenção. Na raiz do repositório:
+Os testes usam dados sintéticos e cobrem execução, cofres, escopo, progresso, documentos, recuperação e retenção. Na raiz do repositório:
 
 ```powershell
-python -m unittest discover -s tests/unit -p "access_review*test.py"
+python -m unittest discover -s tests/unit -p "access_review*_test.py"
 git diff --check
 ```
 
-Permissões do ambiente, comportamento da sessão não assistida e qualidade das capturas exigem validação no Windows de destino.
-
 ## Futuras melhorias
 
-- Classificar contas como CLT, Terceiro ou Genérico a partir de uma fonte corporativa confirmada para esse vínculo.
+- Classificar contas como CLT, Terceiro ou Genérico a partir de uma fonte corporativa confirmada.

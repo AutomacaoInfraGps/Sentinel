@@ -54,11 +54,7 @@ def execute(execution_id, root=DATA_ROOT):
             current.update(percent=percent, message=message, updated_at=time.time())
             store.save(current)
         def event(area, status, message):
-            current = store.get(execution_id)
-            events = current['meta'].setdefault('events', [])
-            events.append({'audit_id': area, 'status': status, 'message': message})
-            current['meta']['events'] = events[-1000:]
-            store.save(current)
+            store.append_event(execution_id, area, status, message)
         handler = None
         logger = logging.getLogger('services.access_review_v1')
         previous_level = logger.level
@@ -71,11 +67,22 @@ def execute(execution_id, root=DATA_ROOT):
             logger.setLevel(logging.INFO)
             start_watchdog(execution_id, root)
             meta = job['meta']
-            if meta['audits'] != ['windows'] or meta['mode'] != 'completa':
+            from .settings import AREAS
+            audits = meta.get('audits')
+            output = meta.get('windows_output', 'ambos')
+            from .server_selection import normalize_selection
+            servers = normalize_selection(meta.get('windows_servers'))
+            if (meta.get('mode') != 'completa' or not isinstance(audits, list)
+                    or not audits or len(audits) > len(AREAS)
+                    or any(not isinstance(area, str) or area not in AREAS for area in audits)
+                    or len(set(audits)) != len(audits)
+                    or output not in ('ambos', 'xlsx', 'evidencias')
+                    or ('windows' not in audits and output != 'ambos')
+                    or meta.get('source_execution_id')):
                 raise ValueError('Escopo não permitido ao executor PAD.')
             result = run_access_review(meta['mode'], audit_ids=meta['audits'], root=root,
                                        execution_id=execution_id, attribution=meta['attribution'],
-                                       windows_output=meta['windows_output'], progress=update, event=event)
+                                       windows_output=output, windows_servers=servers, progress=update, event=event)
         except Exception as exc:
             from .errors import exception_code, MESSAGES
             import traceback
@@ -108,11 +115,35 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--execution-id', required=True, type=lambda value: str(UUID(value)))
     args = parser.parse_args()
+    from pathlib import Path
+    from .errors import exception_code
+    logger = logging.getLogger('services.access_review_v1.startup')
+    handler = None
+    previous_level = logger.level
     try:
-        return execute(args.execution_id)
+        # Record startup before opening/claiming SQLite: permission failures must be visible too.
+        directory = Path(DATA_ROOT) / 'runtime'
+        directory.mkdir(parents=True, exist_ok=True)
+        handler = logging.FileHandler(directory / ('automate-' + args.execution_id + '.log'), encoding='utf-8')
+        handler.setFormatter(logging.Formatter('%(asctime)s %(levelname)s %(name)s %(message)s'))
+        logger.addHandler(handler)
+        logger.setLevel(logging.INFO)
+        logger.info('execution=%s code=AUTOMATE_EXECUTOR_STARTING stage=claim_reservation', args.execution_id)
+        result = execute(args.execution_id)
+        logger.info('execution=%s code=AUTOMATE_EXECUTOR_FINISHED exit_code=%s', args.execution_id, result)
+        return result
     except Exception as exc:
-        print(f'Executor indisponível: {type(exc).__name__}. Confira a reserva e os logs.')
+        code = exception_code(exc)
+        logger.error('execution=%s code=%s stage=startup exception_type=%s winerror=%s sqlite_name=%s',
+                     args.execution_id, code, type(exc).__name__, getattr(exc, 'winerror', None),
+                     getattr(exc, 'sqlite_errorname', None))
+        print(f'[{code}] Executor indisponível: {type(exc).__name__}. Confira a reserva e os logs.')
         return 1
+    finally:
+        if handler:
+            logger.removeHandler(handler)
+            handler.close()
+        logger.setLevel(previous_level)
 
 
 if __name__ == '__main__':

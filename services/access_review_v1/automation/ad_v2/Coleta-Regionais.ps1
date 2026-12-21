@@ -183,7 +183,7 @@ function Get-RegionalCaptureEstimate($Metadata,$Control,[string]$DomainDN) {
     $blocks=@(Get-EvidenceBlocks $Control.Registros $width $DomainDN)
     return @(Get-EvidenceBlockPages $blocks $capacity).Count
 }
-function Invoke-RegionalCollection([string]$ServidorAD,[string]$PastaSaida,[bool]$Planejar=$false,[bool]$IncludeStandards=$false,[bool]$ExportReview=$false,[string]$ModoExecucao='Automatico',[ValidateSet('evidencias','xlsx','ambos')][string]$Saida='ambos',[bool]$SemInterface=$false) {
+function Invoke-RegionalCollection([string]$ServidorAD,[string]$PastaSaida,[bool]$Planejar=$false,[bool]$IncludeStandards=$false,[bool]$ExportReview=$false,[string]$ModoExecucao='Automatico',[ValidateSet('evidencias','xlsx','ambos')][string]$Saida='ambos',[bool]$SemInterface=$false,[bool]$FiltrarServidores=$false,[string[]]$ServidoresLocais=@()) {
     if($SemInterface){$Planejar=$true}
     $exportUsers=$ExportReview -and $Saida -ne 'evidencias'
     $exportDocument=$ExportReview -and $Saida -ne 'xlsx'
@@ -212,6 +212,7 @@ function Invoke-RegionalCollection([string]$ServidorAD,[string]$PastaSaida,[bool
     Write-ReviewMetric 'start'
     try{
         $meta.InicioConsultas=(Get-Date).ToString('o')
+        Write-ReviewStep 'AD_DOMAIN'
         Import-Module ActiveDirectory -ErrorAction Stop
         $initial=@{ErrorAction='Stop'};if($ServidorAD){$initial.Server=$ServidorAD}
         $domain=Get-ADDomain @initial
@@ -219,16 +220,25 @@ function Invoke-RegionalCollection([string]$ServidorAD,[string]$PastaSaida,[bool
         $ctx.DomainDN=$domain.DistinguishedName;$ctx.DomainSID=$domain.DomainSID.Value;$ctx.Server=$ServidorAD;$ctx.DomainName=$domain.DNSRoot
         $meta.Dominio=$domain.DNSRoot;$meta.ServidorConsultado=$ServidorAD;$meta.IPServidorConsultado=Resolve-EvidenceDCAddress $ServidorAD
         $q=@{Server=$ServidorAD;ErrorAction='Stop'}
+        Write-ReviewStep 'AD_DOMAIN' $ServidorAD 'completed'
         Write-Host 'Descobrindo regionais e grupos; nenhuma captura de subpastas sera gerada.' -ForegroundColor Cyan
         $root=$null
-        if($Saida -ne 'xlsx'){$root=Get-ADRootDSE @q;Initialize-AclNames $ctx $root}
+        if($Saida -ne 'xlsx'){
+            Write-ReviewStep 'AD_SCHEMA'
+            $root=Get-ADRootDSE @q;Initialize-AclNames $ctx $root
+            Write-ReviewStep 'AD_SCHEMA' -Status 'completed'
+        }
+        Write-ReviewStep 'AD_GROUPS'
         foreach($g in @(Get-ADGroup -SearchBase $ctx.DomainDN -Filter * -Properties member @q)){$ctx.Catalog[$g.DistinguishedName]=$g;$ctx.Names[$g.SID.Value]=$g}
+        Write-ReviewStep 'AD_GROUPS' -Status 'completed' -Current $ctx.Catalog.Count -Total $ctx.Catalog.Count
+        Write-ReviewStep 'AD_USERS_STATE'
         try{
             # Uma consulta de estado, nao uma consulta individual por usuario.
             $userProperties=@('Enabled')
             if($exportUsers -and ($Saida -eq 'xlsx' -or $SemInterface)){$userProperties+=@('DisplayName','EmailAddress','Title','Department','LastLogonDate','whenCreated','primaryGroupID','SamAccountName')}
             foreach($u in @(Get-ADUser -SearchBase $ctx.DomainDN -Filter * -Properties $userProperties @q)){$ctx.Users[$u.DistinguishedName]=$u}
-        }catch{$ctx.Issues.Add([pscustomobject]@{Etapa='ESTADO_USUARIOS';Alvo=$meta.Dominio;Codigo=(Get-SafeError $_)})}
+            Write-ReviewStep 'AD_USERS_STATE' -Status 'completed' -Current $ctx.Users.Count -Total $ctx.Users.Count
+        }catch{Write-ReviewStep 'AD_USERS_STATE' -Status 'warning' -Failure $_;$ctx.Issues.Add([pscustomobject]@{Etapa='ESTADO_USUARIOS';Alvo=$meta.Dominio;Codigo=(Get-SafeError $_)})}
         if($exportUsers){
             try{
                 if($Saida -eq 'ambos' -and -not $SemInterface){
@@ -236,13 +246,16 @@ function Invoke-RegionalCollection([string]$ServidorAD,[string]$PastaSaida,[bool
                     $meta.ExportacaoUsuariosEmParalelo=$true
                     Write-Host 'Consulta completa do XLSX em outro PowerShell minimizado; preparando evidencias.' -ForegroundColor Cyan
                 }else{
+                    Write-ReviewStep 'AD_USERS_EXPORT'
                     $usersExport=Get-ReviewUsers $ctx
+                    Write-ReviewStep 'AD_USERS_EXPORT' -Status 'completed'
                     if(@($ctx.Issues|Where-Object Etapa -eq 'ESTADO_USUARIOS').Count){$usersExport.Resumo.Estado='INCOMPLETO_CONSULTA_DE_USUARIOS_FALHOU'}
                 }
-            }catch{$ctx.Issues.Add([pscustomobject]@{Etapa='EXPORTACAO_USUARIOS';Alvo=$meta.Dominio;Codigo=(Get-SafeError $_)})}
+            }catch{Write-ReviewStep 'AD_USERS_EXPORT' -Status 'warning' -Failure $_;$ctx.Issues.Add([pscustomobject]@{Etapa='EXPORTACAO_USUARIOS';Alvo=$meta.Dominio;Codigo=(Get-SafeError $_)})}
         }
         if($exportDocument){
-            try{$serversExport=@(Get-ReviewServers $ctx);$serverInventoryComplete=$true}catch{$ctx.Issues.Add([pscustomobject]@{Etapa='INVENTARIO_SERVIDORES';Alvo=$meta.Dominio;Codigo=(Get-SafeError $_)})}
+            Write-ReviewStep 'AD_SERVERS'
+            try{$serversExport=@(Get-ReviewServers $ctx);$serverInventoryComplete=$true;Write-ReviewStep 'AD_SERVERS' -Status 'completed' -Current $serversExport.Count -Total $serversExport.Count}catch{Write-ReviewStep 'AD_SERVERS' -Status 'warning' -Failure $_;$ctx.Issues.Add([pscustomobject]@{Etapa='INVENTARIO_SERVIDORES';Alvo=$meta.Dominio;Codigo=(Get-SafeError $_)})}
         }
         if($Saida -ne 'xlsx'){
         if($IncludeStandards){
@@ -254,6 +267,7 @@ function Invoke-RegionalCollection([string]$ServidorAD,[string]$PastaSaida,[bool
             $rootPartial=$ctx.Issues.Count -gt $before
             $ancestorCache[$ctx.DomainDN]=@($ctx.AclRows|Where-Object Alvo -eq $ctx.DomainDN);$ctx.AclFailures[$ctx.DomainDN]=$rootPartial
             foreach($spec in $specs){
+                Write-ReviewStep 'AD_STANDARD_GROUP' $spec.Code
                 try{
                     $g=Get-ADGroup -Identity $spec.SID -Properties nTSecurityDescriptor @q
                     $before=$ctx.Issues.Count;Add-PilotAcl $ctx $g 'GRUPO';$globalTargets.Add($g.DistinguishedName)
@@ -263,10 +277,12 @@ function Invoke-RegionalCollection([string]$ServidorAD,[string]$PastaSaida,[bool
                     $controls.Add((New-RegionalControl ($spec.Code+'-permissoes') 'padrao-permissoes' 'Permissões do grupo padrão na raiz/objeto do grupo' 'Bloco geral do domínio' $g $rules $partial))
                     $members=@(Get-ExpandedMembers $ctx $g)
                     $controls.Add((New-RegionalControl ($spec.Code+'-membros') 'padrao-membros' 'Membros do grupo administrativo padrão (sem filtro de ativos)' 'Bloco geral do domínio' $g $members $ctx.MembershipIncomplete))
-                }catch{$ctx.Issues.Add([pscustomobject]@{Etapa='GRUPO_PADRAO';Alvo=$spec.Code;Codigo=(Get-SafeError $_)})}
+                    Write-ReviewStep 'AD_STANDARD_GROUP' $spec.Code 'completed'
+                }catch{Write-ReviewStep 'AD_STANDARD_GROUP' $spec.Code 'warning' -Failure $_;$ctx.Issues.Add([pscustomobject]@{Etapa='GRUPO_PADRAO';Alvo=$spec.Code;Codigo=(Get-SafeError $_)})}
             }
             $meta.AlvosGlobaisACLConsultados=@($globalTargets.ToArray()|Sort-Object -Unique)
         }
+        Write-ReviewStep 'AD_REGIONAL_DISCOVERY'
         $optionalGroups=@($ctx.Catalog.Values|Where-Object{$_.Name -like 'GGS_Suporte_*' -or $_.Name -like 'GGS_Bloqueio_OU_*' -or $_.Name -ieq 'GGS_Computadores_Dominio'})
         $meta.QuantidadeGruposOpcionais=$optionalGroups.Count
         $ous=@()
@@ -306,8 +322,10 @@ function Invoke-RegionalCollection([string]$ServidorAD,[string]$PastaSaida,[bool
             if($nearest.Count){$locations[$g.SID.Value]=$nearest[0].DN}
         }
         $alvos=[Collections.Generic.List[string]]::new();$index=0
+        Write-ReviewStep 'AD_REGIONAL_DISCOVERY' -Status 'completed' -Current $regionals.Count -Total $regionals.Count
         foreach($regional in $regionals){
             $index++;$regionalDn=$regional.DN;$regionalCode='R{0:D4}' -f $index
+            Write-ReviewStep 'AD_REGIONAL' $regional.Nome -Current $index -Total $regionals.Count
             $before=$ctx.Issues.Count
             $localRules=@(Get-ScopedOuAcl $ctx $regionalDn 'OU_REGIONAL' $ancestorCache);$alvos.Add($regionalDn)
             $aclPartial=$ctx.AclFailures.ContainsKey($regionalDn) -and $ctx.AclFailures[$regionalDn]
@@ -383,30 +401,40 @@ function Invoke-RegionalCollection([string]$ServidorAD,[string]$PastaSaida,[bool
                 }
             }
         }
+        Write-ReviewStep 'AD_REGIONAL' -Status 'completed' -Current $index -Total $regionals.Count
         if($exportDocument -and -not $SemInterface -and $serverInventoryComplete){
-            $localReview=Add-LocalServerControls $ctx $serversExport $controls $PastaSaida $Planejar
+            $localReview=Add-LocalServerControls $ctx $serversExport $controls $PastaSaida $Planejar $FiltrarServidores $ServidoresLocais
+            $meta.EscopoServidoresLocais=if($FiltrarServidores){@($ServidoresLocais)}else{'TODOS_DO_INVENTARIO'}
             foreach($warning in $localReview.Avisos){$ctx.Issues.Add($warning)}
             $meta.Escopo+=' Inclui usuários locais e membros diretos de Administradores dos servidores membros ativos; GPO verificada apenas como cobertura informativa.'
         }
         $meta.AlvosACLConsultados=@($alvos.ToArray());$meta.QuantidadeRegionais=$regionals.Count
         $meta.AlvosSuperioresACLConsultados=@($ancestorCache.Keys|Where-Object{$_ -ne $ctx.DomainDN -and $_ -notin $regionals.DN}|Sort-Object)
         $meta.TiposEvidencia=@($controls|Select-Object -ExpandProperty TipoEvidencia -Unique|Sort-Object)
+        Write-ReviewStep 'AD_CAPTURE_PLAN'
         foreach($ctl in $controls){$ctl.EstimativaCapturas=if($SemInterface -or $ctl.ReutilizadaDe){0}else{Get-RegionalCaptureEstimate $meta $ctl $ctx.DomainDN}}
+        Write-ReviewStep 'AD_CAPTURE_PLAN' -Status 'completed' -Current $controls.Count -Total $controls.Count
         $meta.EstimativaCapturas=if($controls.Count){($controls|Measure-Object -Property EstimativaCapturas -Sum).Sum}else{0}
         $meta.EstimativaResolucao='120 colunas / 50 linhas; capturas reais podem variar conforme console/dados. Sem limite que descarte registros.'
         $meta.QuantidadeControles=$controls.Count
+        $script:ReviewCaptureDone=0
+        $script:ReviewCaptureExpected=[int]$meta.EstimativaCapturas
         Write-ReviewMetric 'scope' -Count $regionals.Count
         Write-Host ('Plano: {0} regionais, {1} evidencias, aproximadamente {2} capturas; listas compartilhadas reaproveitadas.' -f $regionals.Count,$controls.Count,$meta.EstimativaCapturas) -ForegroundColor Green
         if(-not $Planejar -and $controls.Count){
             $desktopReady=$false
+            Write-ReviewStep 'AD_DESKTOP'
             try{$state=Initialize-EvidenceDesktop;if(-not $state){throw 'CAPTURA_INDISPONIVEL_SEM_DESKTOP_VALIDADO'};$desktopReady=$true}catch{
+                Write-ReviewStep 'AD_DESKTOP' -Status 'warning' -Failure $_
                 $state=$_.Exception.Data['EvidenceDesktopState']
                 $visualCode=Get-SafeError $_
                 $ctx.Issues.Add([pscustomobject]@{Etapa='PREPARACAO_VISUAL';Alvo=$meta.Coletor;Codigo=$visualCode})
                 Write-Warning ('Capturas NAO iniciadas. Falha na preparacao visual: '+$visualCode)
             }
-            $done=@{}
+            if($desktopReady){Write-ReviewStep 'AD_DESKTOP' -Status 'completed'}
+            $done=@{};$captureIndex=0
             foreach($ctl in $controls){
+                $captureIndex++
                 if(-not $desktopReady){$ctl.FalhaCaptura='PREPARACAO_VISUAL_NAO_CONCLUIDA';continue}
                 if($ctl.ReutilizadaDe){
                     $original=$done[$ctl.ReutilizadaDe]
@@ -414,9 +442,11 @@ function Invoke-RegionalCollection([string]$ServidorAD,[string]$PastaSaida,[bool
                     $done[$ctl.Id]=$ctl;continue
                 }
                 $ctl.ApresentacaoSolicitadaEm=(Get-Date).ToString('o')
+                Write-ReviewStep 'AD_CAPTURE' $ctl.Id -Current $captureIndex -Total $controls.Count
                 $captureWatch=[Diagnostics.Stopwatch]::StartNew()
                 try{$ctl.Capturas=@(Write-Evidence $state $shots $ctl.Id @(Get-RegionalHeader $meta $ctl) $ctl.Registros $ctx.DomainDN)}
-                catch{$ctl.Capturas=@(Get-PartialEvidenceImages $_);$ctl.FalhaCaptura=Get-SafeError $_;$ctx.Issues.Add([pscustomobject]@{Etapa='CAPTURA';Alvo=$ctl.Id;Codigo=$ctl.FalhaCaptura})}
+                catch{Write-ReviewStep 'AD_CAPTURE' $ctl.Id 'warning' -Current $captureIndex -Total $controls.Count -Failure $_;$ctl.Capturas=@(Get-PartialEvidenceImages $_);$ctl.FalhaCaptura=Get-SafeError $_;$ctx.Issues.Add([pscustomobject]@{Etapa='CAPTURA';Alvo=$ctl.Id;Codigo=$ctl.FalhaCaptura})}
+                if(-not $ctl.FalhaCaptura){Write-ReviewStep 'AD_CAPTURE' $ctl.Id 'completed' -Current $captureIndex -Total $controls.Count}
                 if($ctl.Regional -in @($regionals.DN)){Write-ReviewMetric 'region_time' -Seconds $captureWatch.Elapsed.TotalSeconds}
                 $done[$ctl.Id]=$ctl
             }
@@ -462,7 +492,9 @@ function Invoke-RegionalCollection([string]$ServidorAD,[string]$PastaSaida,[bool
             $result.Documento=[pscustomobject]@{Estado='PENDENTE_MONTAGEM';ColetaLocalServidores=$(if($localReview){$localReview.Estado}else{'NAO_SOLICITADA'})}
             if($localReview){$result.ColetaServidoresLocais=$localReview}
         }
+        Write-ReviewStep 'AD_SAVE'
         $result|ConvertTo-Json -Depth 18|Set-Content -LiteralPath (Join-Path $folder 'Coleta-Piloto.json') -Encoding UTF8
+        Write-ReviewStep 'AD_SAVE' -Status 'completed'
         $desktopClosed=$true
         try{if(-not $SemInterface -and -not (Close-EvidenceDesktop $state)){throw 'ENCERRAMENTO_INCOMPLETO'}}catch{
             $desktopClosed=$false
@@ -486,7 +518,9 @@ function Invoke-RegionalCollection([string]$ServidorAD,[string]$PastaSaida,[bool
                 }else{
                     Write-Host ('Capturas concluidas; imagens salvas: '+$meta.TotalImagens+'. Aguardando a consulta completa do XLSX.') -ForegroundColor Cyan
                 }
+                Write-ReviewStep 'AD_USERS_EXPORT'
                 $completed=Complete-ReviewUsersExport $usersTask
+                Write-ReviewStep 'AD_USERS_EXPORT' -Status 'completed'
                 $usersExport=$completed.Exportacao
                 foreach($issue in $completed.Falhas){$ctx.Issues.Add($issue)}
             }catch{$ctx.Issues.Add([pscustomobject]@{Etapa='EXPORTACAO_USUARIOS';Alvo=$meta.Dominio;Codigo=(Get-SafeError $_)})}

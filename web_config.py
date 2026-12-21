@@ -98,6 +98,10 @@ from data_store import load_data, is_data_fresh
 from gerenciar_regionais import GerenciadorRegionais
 from services.regional_structure_storage import RegionalStructureError
 from services.switch_metadata_repository import SwitchMetadataError
+from services.switch_observation_repository import SwitchObservationError
+from services.vpn_observation_repository import VPNObservationError
+from services.unifi_observation_repository import UniFiObservationError
+from services.switch_firmware_inventory_repository import FirmwareInventoryError
 from services.admin_baseline_repository import AdminBaselineError
 from services.admin_observation_repository import AdminObservationError
 from services.firewall_observation_repository import FirewallObservationError
@@ -117,6 +121,7 @@ from maintenance_status import (
 )
 from operational_state import load_operational_state, publish_group_records, publish_map_snapshot
 from services import server_connectivity
+from services.server_observation_repository import ServerObservationError
 from services import fortimanager_vpn_reader
 from services import switch_reader
 from notification_center import (
@@ -255,11 +260,39 @@ def switch_metadata_unavailable(error):
                     'message': 'Metadados de switches nao confirmados. Nenhuma leitura local substituiu o SQL.'}), status
 
 
+@app.errorhandler(SwitchObservationError)
+def switch_observation_unavailable(error):
+    status = {'conflito': 409, 'dados_invalidos': 400}.get(error.code, 503)
+    return jsonify({'success': False, 'code': error.code,
+                    'message': 'Estado SQL de switches nao confirmado. Nenhuma acao foi confirmada.'}), status
+
+
 @app.errorhandler(AdminBaselineError)
 def admin_baseline_unavailable(error):
     status = {'conflito': 409, 'dados_invalidos': 400}.get(error.code, 503)
     return jsonify({'success': False, 'code': error.code,
                     'message': 'Alteracao da baseline nao confirmada. Confira o estado antes de repetir.'}), status
+
+
+@app.errorhandler(VPNObservationError)
+def vpn_observation_unavailable(error):
+    status = {'conflito': 409, 'dados_invalidos': 400}.get(error.code, 503)
+    return jsonify({'success': False, 'code': error.code,
+                    'message': 'Estado SQL de VPNs nao confirmado. Sem fallback local; confira antes de repetir.'}), status
+
+
+@app.errorhandler(UniFiObservationError)
+def unifi_observation_unavailable(error):
+    status = {'conflito': 409, 'dados_invalidos': 400}.get(error.code, 503)
+    return jsonify({'success': False, 'code': error.code,
+                    'message': 'Snapshot UniFi SQL nao confirmado. Sem fallback local; confira antes de repetir.'}), status
+
+
+@app.errorhandler(FirmwareInventoryError)
+def firmware_inventory_unavailable(error):
+    status = {'conflito': 409, 'dados_invalidos': 400}.get(error.code, 503)
+    return jsonify({'success': False, 'code': error.code,
+                    'message': 'Inventario SQL de firmware indisponivel. Nenhuma consulta foi confirmada.'}), status
 
 
 @app.errorhandler(AdminObservationError)
@@ -274,6 +307,14 @@ def firewall_observation_unavailable(error):
     status = {'conflito': 409, 'dados_invalidos': 400}.get(error.code, 503)
     return jsonify({'success': False, 'code': error.code,
                     'message': 'Observacoes de firewalls nao confirmadas. Sem fallback local; confira antes de repetir.'}), status
+
+
+@app.errorhandler(ServerObservationError)
+def server_observation_unavailable(error):
+    status = {'conflito': 409, 'dados_invalidos': 400}.get(error.code, 503)
+    return jsonify({'success': False, 'code': error.code,
+                    'message': 'Conectividade SQL nao confirmada. Confira o estado antes de repetir.'}), status
+
 
 @login_manager.user_loader
 @timed_stage('user_session')
@@ -447,6 +488,7 @@ _OPERATOR_ONLY_ENDPOINTS = {
     "executar_completo",
     "revisao_acessos",
     "api_executar_revisao_acessos",
+    "api_servidores_revisao_acessos",
     "api_execucao_ativa_revisao_acessos",
     "api_interromper_revisao_acessos",
     "api_download_revisao_acessos",
@@ -798,6 +840,9 @@ def _build_switches_resumo(resultados):
 
 def _switches_da_regional_manager(manager, regional):
     """Resolve uma regional Sentinel ou Zabbix para os switches do manager."""
+    from services import switch_observation_storage
+    if switch_observation_storage.enabled():
+        manager._carregar_switches_sql()
     regional_text = str(regional or "").strip()
     if regional_text in manager.regionais:
         return list(manager.regionais.get(regional_text) or [])
@@ -839,6 +884,9 @@ def _verificar_switches_manager_regional(manager, regional, progress_callback=No
 
 def _publicar_switches_atualizados(manager):
     """Propaga a leitura mais recente do Zabbix para o estado comum do Sentinel."""
+    from services import switch_observation_storage
+    if switch_observation_storage.enabled():
+        manager._carregar_switches_sql()
     with gerenciador_switches._switches_load_lock:
         gerenciador_switches.switches = [dict(item) for item in manager.switches]
         gerenciador_switches.regionais = {
@@ -855,23 +903,41 @@ def _run_switches_job(job_id, mode='all', regional=None, host=None):
         _execute_switches_job(job_id, mode=mode, regional=regional, host=host)
 
 
+def _novo_manager_atualizacao_switches():
+    from services.switch_refresh import ZabbixSwitchRefresh
+    return ZabbixSwitchRefresh()
+
+
+def _atualizar_switches_zabbix(manager):
+    from services.switch_observation_repository import SwitchObservationError
+    if not manager._carregar_switches_api():
+        raise SwitchObservationError()
+    fields = ('status', 'ultima_verificacao', 'status_reason', 'status_details',
+              'warning_problemas', 'warning_resumo', 'em_manutencao')
+    return {item['host']: {key: item.get(key) for key in fields}
+            for item in manager.switches if item.get('host')}
+
+
 def _execute_switches_job(job_id, mode='all', regional=None, host=None):
     try:
-        manager = GerenciadorSwitches()
-        if mode == 'reload':
-            _update_background_job(
-                job_id,
-                total=len(manager.switches),
-                message='Publicando inventário do Zabbix...',
-                detail='Atualizando hosts, IPs e host groups na base compartilhada.',
-            )
+        if mode in {'all', 'reload'}:
+            _update_background_job(job_id, message='Atualizando switches pelo Zabbix...',
+                detail='Consultando inventario, host groups, estados, manutencoes e alertas em lote.')
+            manager = _novo_manager_atualizacao_switches()
+            resultados = _atualizar_switches_zabbix(manager)
             _publicar_switches_atualizados(manager)
-            _complete_background_job(job_id, result={
-                'success': True,
-                'total': len(manager.switches),
-                'regionais': len(manager.regionais),
-            }, message='Inventário recarregado do Zabbix.', detail='Host groups e regionais atualizados no Sentinel.')
+            _update_background_job(job_id, completed=len(resultados), total=len(resultados),
+                patch_results=resultados, message='Atualizacao dos switches confirmada.')
+            _complete_background_job(job_id, result={'success': True, 'resultados': resultados,
+                'resumo': _build_switches_resumo(resultados), 'total': len(resultados),
+                'regionais': len(manager.regionais), 'inventario_atualizado': True},
+                message='Switches atualizados pelo Zabbix.',
+                detail='Inventario e estados publicados; recarregando a tela com os dados atuais.')
             return
+        manager = GerenciadorSwitches()
+        from services import switch_observation_storage
+        if switch_observation_storage.enabled():
+            manager._carregar_switches_sql()
 
         _update_background_job(job_id, message='Autenticando no Zabbix...', detail='Iniciando verificação dos switches.')
 
@@ -943,34 +1009,7 @@ def _execute_switches_job(job_id, mode='all', regional=None, host=None):
             }, message='Verificação da regional concluída.', detail=f'Regional {regional} processada com sucesso.')
             return
 
-        switches_desconhecidos = [s for s in manager.switches if s.get('status') == 'desconhecido']
-        switches_conhecidos = [s for s in manager.switches if s.get('status') != 'desconhecido']
-        total_switches = len(switches_desconhecidos + switches_conhecidos)
-        _update_background_job(
-            job_id,
-            total=total_switches,
-            message='Consultando switches no Zabbix...',
-            detail='Iniciando verificação de todos os switches cadastrados.'
-        )
-
-        def all_progress(done, total, host_name, resultado):
-            _update_background_job(
-                job_id,
-                completed=done,
-                total=total,
-                current_item=host_name,
-                message=f'Verificando {done} de {total} switches cadastrados',
-                detail=f'Último switch processado: {host_name}',
-                patch_results={host_name: resultado}
-            )
-
-        resultados = manager.verificar_todos_switches(progress_callback=all_progress)
-        _publicar_switches_atualizados(manager)
-        _complete_background_job(job_id, result={
-            'success': True,
-            'resultados': resultados,
-            'resumo': _build_switches_resumo(resultados)
-        }, message='Verificação de switches concluída.', detail='Todos os switches foram processados.')
+        raise ValueError('Modo de atualizacao de switches desconhecido.')
 
     except Exception as exc:
         app.logger.exception('Erro no job de switches %s', job_id)
@@ -1148,19 +1187,18 @@ def _run_access_review_job(job_id, mode, audit_ids):
                                meta={'execution_started_at': time.time()})
         _append_background_job_event(job_id, 'queue', 'running', 'Item removido da fila e iniciado.')
         from services.access_review_v1.automate import enabled as automate_enabled, dispatch
-        if automate_enabled() and 'windows' in audit_ids and mode == 'completa':
-            if audit_ids != ['windows']:
-                raise AccessReviewRunnerError('Execute AD/servidores separadamente das demais áreas pelo Power Automate.')
+        if automate_enabled() and mode == 'completa':
             from services.access_review_v1.runner import cancellation_path
-            result = dispatch(job_id, access_review_queue.root, update_progress,
-                              lambda: cancellation_path(access_review_queue.root, job_id).exists(),
-                              notify=lambda stage: _update_background_job(job_id, meta={'session_stage': stage}))
+            # Dispatcher persists its own milestones atomically, alongside the PAD state.
+            result = dispatch(job_id, access_review_queue.root, lambda *args: None,
+                              lambda: cancellation_path(access_review_queue.root, job_id).exists())
             _restore_access_review_job(access_review_queue.store.get(job_id))
         else:
             result = run_access_review(
                 mode,
                 audit_ids=audit_ids,
                 windows_output=(_get_background_job(job_id).get('meta') or {}).get('windows_output', 'ambos'),
+                windows_servers=(_get_background_job(job_id).get('meta') or {}).get('windows_servers'),
                 execution_id=job_id,
                 source_execution_id=(_get_background_job(job_id).get('meta') or {}).get('source_execution_id'),
                 attribution=(_get_background_job(job_id).get('meta') or {}).get('attribution'),
@@ -1546,7 +1584,8 @@ def _switches_firmware_snapshot():
         if isinstance(switch, dict)
     ]
     from services.switch_metadata_storage import project
-    if cached:
+    from services import switch_observation_storage
+    if cached or switch_observation_storage.enabled():
         return project(cached)
     with gerenciador_switches._switches_load_lock:
         records = [dict(item) for item in gerenciador_switches.switches]
@@ -2125,6 +2164,8 @@ def _resolver_vinculo_regional_vpn(vpn, indice_regionais):
 
 
 def _agrupar_vpns_por_regional(vpns, indice_regionais=None):
+    from services import vpn_observation_storage
+    primary_vpns = vpn_observation_storage.enabled()
     indice_regionais = indice_regionais if indice_regionais is not None else _carregar_indice_regionais_vpn()
     regionais_cadastradas = {item.get("chave") for item in indice_regionais}
     vpns_por_regional = {}
@@ -2136,7 +2177,11 @@ def _agrupar_vpns_por_regional(vpns, indice_regionais=None):
         regional_vpn = _extrair_regional_vpn(tunel)
         nome_exibicao_vpn = _extrair_nome_exibicao_regional_vpn(tunel)
 
-        regional_mapeada, vinculo_origem = _resolver_vinculo_regional_vpn(vpn, indice_regionais)
+        if primary_vpns and 'regional' in vpn:
+            regional_mapeada = next((item for item in indice_regionais if item.get('chave') == vpn['regional']), None)
+            vinculo_origem = vpn.get('vinculo_regional_origem')
+        else:
+            regional_mapeada, vinculo_origem = _resolver_vinculo_regional_vpn(vpn, indice_regionais)
         if regional_mapeada:
             regional = regional_mapeada["chave"]
             nome_exibicao = regional_mapeada["nome_exibicao"]
@@ -4146,6 +4191,10 @@ _MAPA_REGIONAL_ESTADOS = {
 
 
 def _mapa_ler_json_output(nome_arquivo):
+    if nome_arquivo == 'switches_status_cache.json':
+        from services import switch_observation_storage
+        if switch_observation_storage.enabled():
+            return switch_observation_storage.read(PROJECT_ROOT / 'output' / nome_arquivo).payload
     if nome_arquivo == 'dashboard_firewalls_cache.json':
         from services import firewall_observation_storage
         if firewall_observation_storage.enabled():
@@ -4568,6 +4617,9 @@ def _mapa_normalizar_site_unifi(nome):
 
 
 def _mapa_encontrar_regional_unifi(regionais, nome):
+    from services import unifi_observation_storage
+    if unifi_observation_storage.display_enabled():
+        return unifi_observation_storage.resolve_site(regionais, nome)
     alvo = _mapa_normalizar_site_unifi(nome)
     if not alvo:
         return None
@@ -4589,6 +4641,9 @@ def _mapa_encontrar_regional_unifi(regionais, nome):
 
 def _agrupar_antenas_unifi_por_regional(regionais, unifi_data):
     """Agrupa o inventario UniFi usando o mesmo vinculo regional do mapa."""
+    from services import unifi_observation_storage
+    primary_unifi = unifi_observation_storage.display_enabled()
+    bindings = unifi_observation_storage.read_projection()[1] if primary_unifi else {}
     agrupadas = {codigo: [] for codigo in regionais}
     for ap_original in (unifi_data or {}).get("aps") or []:
         ap = normalizar_modelo_ap(ap_original)
@@ -4597,8 +4652,8 @@ def _agrupar_antenas_unifi_por_regional(regionais, unifi_data):
         except (TypeError, ValueError):
             clientes = 0
         referencia = ap.get("site") or ap.get("regional") or ap.get("nome")
-        codigo = _mapa_encontrar_regional_unifi(regionais, referencia)
-        if not codigo or codigo not in agrupadas:
+        codigo = bindings.get(ap.get('site_id')) if primary_unifi else _mapa_encontrar_regional_unifi(regionais, referencia)
+        if not primary_unifi and (not codigo or codigo not in agrupadas):
             codigo = _mapa_encontrar_regional_por_nome(regionais, referencia)
         if not codigo or codigo not in agrupadas:
             continue
@@ -4941,7 +4996,8 @@ def _montar_dados_mapa_monitoramento():
                 })
 
     switches_cache = _mapa_ler_json_output("switches_status_cache.json")
-    switches_fonte = gerenciador_switches.switches or [
+    from services import switch_observation_storage
+    switches_fonte = ([] if switch_observation_storage.enabled() else gerenciador_switches.switches) or [
         {"host": nome_switch, **switch}
         for nome_switch, switch in switches_cache.items()
     ]
@@ -5020,7 +5076,8 @@ def _montar_dados_mapa_monitoramento():
         regionais[codigo]["aps"].append(ap_mapa)
 
     try:
-        resultado_vpn = _obter_vpns_operacionais()
+        from services import vpn_observation_storage
+        resultado_vpn = _collect_and_publish_vpns() if vpn_observation_storage.enabled() else _obter_vpns_operacionais()
         if resultado_vpn.get("success"):
             vpns = resultado_vpn.get("vpns", []) if isinstance(resultado_vpn, dict) and resultado_vpn.get("success") else []
             vpns = [
@@ -5035,14 +5092,14 @@ def _montar_dados_mapa_monitoramento():
                         vpn_sem_regional.update({
                             "nome": vpn.get("tunel") or "VPN",
                             "regional": "SEM_REGIONAL",
-                            "status": "online" if str(vpn.get("status") or "").strip().lower() == "up" else "offline",
+                            "status": "online" if str(vpn.get("status") or "").strip().lower() in {"up", "online"} else "offline",
                             "descricao": "VPN sem vínculo automático com uma regional cadastrada",
                         })
                         unmapped["vpns"].append(vpn_sem_regional)
                     continue
                 regionais[codigo]["vpns"] = []
                 for vpn in dados_vpn.get("tunels") or []:
-                    status = "online" if str(vpn.get("status") or "").strip().lower() == "up" else "offline"
+                    status = "online" if str(vpn.get("status") or "").strip().lower() in {"up", "online"} else "offline"
                     vpn_mapa = dict(vpn)
                     vpn_mapa.update({
                         "nome": vpn.get("tunel") or "VPN",
@@ -5052,6 +5109,8 @@ def _montar_dados_mapa_monitoramento():
                         "ultima_verificacao": vpn.get("ultima_verificacao") or vpn.get("updated_at"),
                     })
                     regionais[codigo]["vpns"].append(vpn_mapa)
+    except VPNObservationError:
+        raise
     except Exception as exc:
         current_app.logger.warning("Falha ao consultar VPNs para o mapa: %s", exc)
 
@@ -5164,6 +5223,44 @@ def _montar_dados_mapa_monitoramento():
 
 def _mapa_projetar_switches_leitura(payload, *, audit_surface):
     from services.switch_metadata_storage import project, DISPLAY_FIELDS
+    from services import switch_observation_storage
+    if switch_observation_storage.enabled():
+        from copy import deepcopy
+        from services.switch_observation_repository import source_identity
+        regionals = {item['codigo']: item for item in payload.get('regionais') or []
+                     if isinstance(item.get('codigo'), str) and item['codigo']
+                     and item['codigo'] == item['codigo'].strip()}
+        # Membership comes from the current SQL inventory and bindings, never
+        # from IDs or regional aliases saved in an older map cache.
+        grouped = switch_reader.primary_regional_groups([*regionals, None])
+        def prepare(records, previous, code):
+            overlays = {}
+            for old in previous:
+                try:
+                    key = source_identity(old.get('host') or old.get('nome'), old)
+                except (ValueError, AttributeError, TypeError):
+                    continue
+                if old.get('regional', code) == code:
+                    overlays[key] = old
+            result = []
+            for item in project(records):
+                row = deepcopy(item)
+                key = source_identity(row.get('host') or row.get('nome'), row)
+                old = overlays.get(key, {})
+                row['regional'] = code if code is not None else 'SEM_REGIONAL'
+                row['nome'] = row.get('host') or row.get('nome') or 'Switch'
+                row['ip'] = row.get('ip') or ''
+                row['descricao'] = row.get('warning_resumo') or row.get('status_reason') or ''
+                if old.get('em_manutencao') is True or old.get('ativo') is False:
+                    for field in ('status', 'ativo', *switch_reader.MAINTENANCE_FIELDS):
+                        if field in old:
+                            row[field] = deepcopy(old[field])
+                result.append(row)
+            return result
+        for code, regional in regionals.items():
+            regional['switches'] = prepare(grouped[code], regional.get('switches') or [], code)
+        payload.setdefault('unmapped', {})['switches'] = prepare(grouped[None], [], None)
+        return True
     changed = False
     all_items = [item for regional in payload.get('regionais') or []
                  for item in regional.get('switches') or []]
@@ -5263,6 +5360,9 @@ def _mapa_projetar_firewalls_leitura(payload, *, audit_surface):
 
 
 def _mapa_projetar_antenas_leitura(payload, *, audit_surface):
+    from services import unifi_observation_storage
+    if unifi_observation_storage.display_enabled():
+        return unifi_observation_storage.replace_map(payload)
     from services.ap_reader import enabled, project_records
     from services.ap_operational import prepare_observations, reconcile_records
 
@@ -5349,6 +5449,10 @@ def _mapa_filtrar_payload_leitura(payload, *, audit_surface='mapa'):
     groups = _current_user_groups()
     available_regionals = _available_regional_codes()
     filtered = filter_map_payload(payload, groups, available_regionals)
+    from services import vpn_observation_storage
+    primary_vpns = vpn_observation_storage.enabled()
+    primary_vpns_changed = (vpn_observation_storage.replace_map(filtered, available_regionals)
+                            if primary_vpns else False)
     from services import admin_observation_storage
     admins_changed = (_mapa_projetar_admins_primarios(filtered, binding_regionals=payload.get('regionais') or [])
                       if admin_observation_storage.enabled() else False)
@@ -5385,8 +5489,8 @@ def _mapa_filtrar_payload_leitura(payload, *, audit_surface='mapa'):
     for item in (filtered.get('unmapped') or {}).get('vpns') or []:
         items.append(item)
         candidates.append(dict(item))
-    projected = fortimanager_vpn_reader.project_records(candidates, audit_surface=audit_surface)
-    changed = False
+    projected = candidates if primary_vpns else fortimanager_vpn_reader.project_records(candidates, audit_surface=audit_surface)
+    changed = primary_vpns_changed
     for original, candidate, observation in zip(items, candidates, projected):
         if observation == candidate:
             continue
@@ -5444,6 +5548,7 @@ def api_mapa_dados():
     """Dados consolidados para o mapa de monitoramento."""
     from services.admin_observation_repository import AdminObservationError
     from services.firewall_observation_repository import FirewallObservationError
+    from services.switch_observation_repository import SwitchObservationError
     try:
         force_refresh = str(request.args.get("refresh") or "").strip().lower() in {"1", "true", "yes", "on"}
         cached, idade = _mapa_carregar_cache()
@@ -5476,7 +5581,7 @@ def api_mapa_dados():
         dados["cache_status"] = "fresh"
         dados["cache_idade_segundos"] = 0
         return jsonify(_mapa_filtrar_payload_leitura(dados))
-    except (AdminObservationError, FirewallObservationError):
+    except (AdminObservationError, FirewallObservationError, SwitchObservationError, ServerObservationError, VPNObservationError, UniFiObservationError):
         raise
     except Exception as exc:
         current_app.logger.exception("Falha ao montar dados do mapa")
@@ -5577,9 +5682,28 @@ def api_operational_state():
     primary_admins = (admin_observation_storage.read(PROJECT_ROOT / 'output/dashboard_admins_cache.json').payload
                       if admin_observation_storage.enabled() else None)
     payload = load_operational_state()
+    from services import unifi_observation_storage
+    if unifi_observation_storage.display_enabled():
+        payload.setdefault('groups', {})['aps'] = {'records': unifi_observation_storage.operational_records(),
+                                                  'fonte': 'postgresql_exclusivo'}
+        response_map = {'regionais': payload.get('regionals') or []}
+        unifi_observation_storage.replace_map(response_map)
+        payload['regionals'] = response_map['regionais']
+    from services import vpn_observation_storage
+    if vpn_observation_storage.enabled():
+        payload.setdefault('groups', {})['vpns'] = vpn_observation_storage.read().payload
+        codes = _available_regional_codes()
+        response_map = {'regionais': payload.get('regionals') or []}
+        vpn_observation_storage.replace_map(response_map, codes)
+        payload['regionals'] = response_map['regionais']
     if not payload:
         return jsonify({"success": False, "message": "Estado operacional ainda nao inicializado."}), 404
     payload = filter_operational_payload(payload, _current_user_groups(), _available_regional_codes())
+    from services import switch_observation_storage
+    if switch_observation_storage.enabled():
+        group = payload.setdefault('groups', {}).setdefault('switches', {})
+        group['records'] = switch_reader.project_records(group.get('records') or [])
+        group['fonte'] = 'postgresql_exclusivo'
     from services import firewall_observation_storage
     if firewall_observation_storage.enabled():
         from services.firewall_reader import project_records
@@ -5596,6 +5720,11 @@ def api_operational_state():
 
 def _notification_orphan_vpn_names(vpns):
     indice_regionais = _carregar_indice_regionais_vpn()
+    from services import vpn_observation_storage
+    if vpn_observation_storage.enabled():
+        registered = {item.get('chave') for item in indice_regionais}
+        return {str(vpn.get('tunel') or vpn.get('nome') or '').strip()
+                for vpn in vpns or [] if vpn.get('regional') not in registered}
     orphan_names = set()
     for vpn in vpns or []:
         tunel = str(vpn.get("tunel") or vpn.get("nome") or "").strip()
@@ -5667,13 +5796,22 @@ def _fresh_operational_records(
     state=None,
     available_regionals=None,
 ):
-    state = state if state is not None else load_operational_state()
-    group_data = (state.get("groups") or {}).get(group) or {}
-    if not snapshot_is_fresh(group_data.get("updated_at")):
+    from services import vpn_observation_storage
+    primary_vpns = group == 'vpns' and vpn_observation_storage.enabled()
+    from services import unifi_observation_storage
+    primary_unifi = group == 'aps' and unifi_observation_storage.display_enabled()
+    if primary_unifi:
+        group_data = {'records': unifi_observation_storage.operational_records()}
+    elif primary_vpns:
+        group_data = vpn_observation_storage.read().payload
+    else:
+        state = state if state is not None else load_operational_state()
+        group_data = (state.get("groups") or {}).get(group) or {}
+    if not primary_vpns and not primary_unifi and not snapshot_is_fresh(group_data.get("updated_at")):
         return []
     records = [dict(item) for item in (group_data.get("records") or [])]
     if group == 'servidores':
-        records = [server_connectivity.project(item, regional=regional or item.get('regional')) for item in records]
+        records = server_connectivity.project_many(records, regional=regional)
     if has_request_context() and current_user.is_authenticated:
         records = filter_records(
             records,
@@ -5726,8 +5864,8 @@ def _reconcile_notification_servers(operational_servers):
             item = project_record(item, regional=regional_code, audit_surface='notificacoes')
         except Exception:
             pass
-        reconciled.append(server_connectivity.project(item, regional=regional_code, audit_surface='notificacoes'))
-    return reconciled
+        reconciled.append(item)
+    return server_connectivity.project_many(reconciled, audit_surface='notificacoes')
 
 
 @timed_stage('notification_switches')
@@ -5746,6 +5884,29 @@ def _projetar_switches_notificacoes(records):
         for index, record in zip(indexes, batch):
             projected[index] = record
     return projected
+
+
+def _notification_current_switches(records, available_regionals):
+    from services.switch_observation_repository import source_identity
+    groups = switch_reader.primary_regional_groups([*available_regionals, None])
+    current = [item for batch in groups.values() for item in batch]
+    previous = {}
+    for item in records:
+        try:
+            key = (source_identity(item.get('host') or item.get('nome'), item), item.get('regional'))
+        except (ValueError, AttributeError):
+            continue
+        previous[key] = item if key not in previous else None
+    for item in current:
+        key = (source_identity(item.get('host'), item), item.get('regional'))
+        old = previous.get(key)
+        # Preserve occurrence metadata only for the exact same observation.
+        # Cached membership, status and maintenance never override primary SQL.
+        if (old and old.get('status') == item.get('status')
+                and old.get('ultima_verificacao') == item.get('ultima_verificacao')
+                and isinstance(old.get('changed_at'), str)):
+            item['changed_at'] = old['changed_at']
+    return current
 
 
 @timed_stage('notification_aps')
@@ -5821,6 +5982,11 @@ def _notification_payload():
             stale_groups.append(group)
     user_groups = _current_user_groups()
     available_regionals = _available_regional_codes()
+    from services import switch_observation_storage
+    primary_switches = switch_observation_storage.enabled()
+    if primary_switches:
+        records_by_group['switches'] = _notification_current_switches(
+            records_by_group.get('switches') or [], available_regionals)
     for group in notification_groups:
         records_by_group[group] = filter_records(
             records_by_group.get(group) or [],
@@ -5837,7 +6003,7 @@ def _notification_payload():
         records_by_group["vpns"] = fortimanager_vpn_reader.project_records(
             records_by_group.get("vpns") or [], audit_surface='notificacoes',
         )
-    if "switches" not in stale_groups and records_by_group.get("switches"):
+    if not primary_switches and "switches" not in stale_groups and records_by_group.get("switches"):
         records_by_group["switches"] = _projetar_switches_notificacoes(records_by_group["switches"])
     if "links" not in stale_groups and records_by_group.get("links"):
         try:
@@ -6398,6 +6564,8 @@ def listar_regionais():
                 regionais_map,
                 unifi_data,
             )
+        except UniFiObservationError:
+            raise
         except Exception as exc:
             current_app.logger.warning(
                 "Falha ao carregar antenas UniFi nos cards regionais: %s",
@@ -6531,7 +6699,7 @@ def listar_regionais():
         log_stage("template")
         return response
         
-    except RegionalStructureError:
+    except (RegionalStructureError, SwitchObservationError, ServerObservationError, VPNObservationError, UniFiObservationError):
         raise
     except Exception as e:
         flash(f'Erro ao carregar regionais: {str(e)}', 'error')
@@ -6622,6 +6790,11 @@ def _agrupar_switches_operacionais_atuais(
     regionais_configuradas=None,
     available_regionals=None,
 ):
+    from services import switch_observation_storage
+    if switch_observation_storage.enabled():
+        if regionais_configuradas is None:
+            regionais_configuradas = _display_regional_catalog()
+        return switch_reader.primary_regional_groups(regionais_configuradas)
     switches_operacionais = _fresh_operational_records(
         "switches",
         state=operational_state,
@@ -6876,6 +7049,8 @@ def detalhar_regional(codigo_regional):
                 regionais_map,
                 unifi_data,
             ).get(codigo_regional, [])
+        except UniFiObservationError:
+            raise
         except Exception as exc:
             current_app.logger.warning(
                 "Erro ao carregar antenas UniFi da regional %s: %s",
@@ -6935,7 +7110,7 @@ def detalhar_regional(codigo_regional):
         log_stage("template")
         return response
 
-    except RegionalStructureError:
+    except (RegionalStructureError, SwitchObservationError, ServerObservationError, VPNObservationError, UniFiObservationError):
         raise
     except Exception as e:
         flash(f'Erro ao carregar regional: {str(e)}', 'error')
@@ -8336,6 +8511,8 @@ def _switch_firmware_inventory_leitura_sql(records, *, audit_surface):
     try:
         from services.switch_firmware_reader import project_records
         return project_records(records, audit_surface=audit_surface)
+    except FirmwareInventoryError:
+        raise
     except Exception:
         return records
 
@@ -8345,7 +8522,8 @@ def _switch_firmware_inventory_leitura_sql(records, *, audit_surface):
 def editar_switch(host):
     """Edita os metadados locais de um switch inventariado pelo Zabbix."""
     switch_atual = gerenciador_switches.obter_switch(host)
-    if not switch_atual and gerenciador_switches._carregar_switches_api():
+    from services import switch_observation_storage
+    if not switch_atual and not switch_observation_storage.enabled() and gerenciador_switches._carregar_switches_api():
         switch_atual = gerenciador_switches.obter_switch(host)
 
     if not switch_atual:
@@ -8425,7 +8603,8 @@ def atualizar_switch(host):
         return redirect(url_for('listar_switches'))
 
     switch = _resolver_switch_update(host)
-    if not switch and gerenciador_switches._carregar_switches_api():
+    from services import switch_observation_storage
+    if not switch and not switch_observation_storage.enabled() and gerenciador_switches._carregar_switches_api():
         switch = _resolver_switch_update(host)
     if not switch:
         flash(f'Switch não encontrado: {host}', 'error')
@@ -8464,6 +8643,22 @@ def atualizar_switch(host):
 @login_required
 def api_excluir_switch(host):
     """API para excluir um switch"""
+    from services import switch_observation_storage as storage
+    if storage.enabled():
+        snapshot, bindings = storage.read_projection()
+        matches = [name for name in snapshot.payload if _normalizar_host_switch(name) == _normalizar_host_switch(host)]
+        if len(matches) != 1:
+            return jsonify({'success': False, 'message': 'Switch nao encontrado ou nome ambiguo.'}), 404
+        name = matches[0]
+        record = snapshot.payload[name]
+        from services.switch_observation_repository import source_identity
+        code = bindings.get(source_identity(name, record))
+        if not code or code not in _filter_regional_dict_for_current_user({code: [record]}):
+            return jsonify({'success': False, 'message': 'Operacao fora do escopo permitido.'}), 403
+        if record.get('local_only') is not True:
+            return jsonify({'success': False, 'message': 'Este switch e gerenciado pelo Zabbix. Remova-o na origem e recarregue o inventario.'}), 409
+        storage.remove_local(name, expected_revision=snapshot.revision)
+        return jsonify({'success': True, 'message': 'Switch local excluido com sucesso.'})
     try:
         gerenciador_switches._carregar_switches()
 
@@ -8524,6 +8719,37 @@ def api_excluir_switch(host):
 @login_required
 def cadastrar_switch():
     """Página para cadastrar um novo switch"""
+    from services import switch_observation_storage as storage
+    if request.method == 'POST' and storage.enabled():
+        import ipaddress
+        name = (request.form.get('host') or '').strip()
+        address = (request.form.get('ip') or '').strip()
+        code = (request.form.get('regional') or '').strip().upper()
+        catalog = _display_regional_catalog()
+        if not name or not address:
+            flash('Nome do host e IP sao obrigatorios.', 'error')
+            return redirect(url_for('cadastrar_switch'))
+        if any(len(value) > 240 for value in (name, request.form.get('modelo') or '', request.form.get('local') or '')):
+            flash('Nome, modelo e local devem ter ate 240 caracteres.', 'error')
+            return redirect(url_for('cadastrar_switch'))
+        try:
+            ipaddress.ip_address(address)
+        except ValueError:
+            flash('Informe um endereco IP valido.', 'error')
+            return redirect(url_for('cadastrar_switch'))
+        if code not in catalog:
+            flash('Cadastre a regional antes de vincular o switch.', 'error')
+            return redirect(url_for('cadastrar_switch'))
+        if code not in _filter_regional_dict_for_current_user({code: []}):
+            return jsonify({'success': False, 'message': 'Operacao fora do escopo permitido.'}), 403
+        snapshot = storage.read(storage.SOURCE_PATH)
+        storage.create_local(name, {'local_only': True, 'hostid': None, 'regional': code,
+            'ip': address, 'modelo': (request.form.get('modelo') or '').strip(),
+            'local': (request.form.get('local') or '').strip(), 'status': 'desconhecido',
+            'ultima_verificacao': None, 'warning_problemas': [], 'em_manutencao': False},
+            expected_revision=snapshot.revision)
+        flash('Switch local cadastrado. Status ainda nao verificado.', 'success')
+        return redirect(url_for('listar_switches'))
     if request.method == 'POST':
         try:
             gerenciador_switches._carregar_switches()
@@ -8620,6 +8846,9 @@ def _projetar_switches_para_exibicao(agrupados):
 @login_required
 def listar_switches():
     """Página de listagem de switches"""
+    from services import switch_observation_storage
+    from services.switch_observation_repository import SwitchObservationError
+    primary_switches = switch_observation_storage.enabled()
     try:
         def _status_offline(status):
             return (status or '').strip().lower() in {'offline', 'não encontrado', 'nao encontrado', 'erro'}
@@ -8648,12 +8877,12 @@ def listar_switches():
             for nome_switch, switch in switches_cache.items()
             if isinstance(switch, dict)
         ]
-        if not switches_fonte:
+        if not switches_fonte and not primary_switches:
             switches_fonte = [dict(switch) for switch in gerenciador_switches.switches]
-        if not switches_fonte:
+        if not switches_fonte and not primary_switches:
             switches_fonte = _fresh_operational_records("switches")
 
-        if not switches_fonte:
+        if not switches_fonte and not primary_switches:
             sucesso_api = gerenciador_switches._carregar_switches_api()
             if not sucesso_api:
                 gerenciador_switches._carregar_switches()
@@ -8763,7 +8992,7 @@ def listar_switches():
 
         return render_template('switches.html', regionais=regionais_dados)
 
-    except (RegionalStructureError, SwitchMetadataError):
+    except (RegionalStructureError, SwitchMetadataError, SwitchObservationError, FirmwareInventoryError):
         raise
     except Exception as e:
         flash(f'Erro ao carregar switches: {str(e)}', 'error')
@@ -8830,13 +9059,10 @@ def api_verificar_switches():
             )
             return jsonify({'success': True, 'job_id': job_id})
 
-        # Autentica no Zabbix
-        if not gerenciador_switches.autenticar():
-            return jsonify({'success': False, 'message': 'Falha na autenticação com o Zabbix'})
-        
-        # Verifica todos os switches sem limite
-        resultados = gerenciador_switches.verificar_todos_switches()
-        
+        manager = _novo_manager_atualizacao_switches()
+        resultados = _atualizar_switches_zabbix(manager)
+        _publicar_switches_atualizados(manager)
+
         # Conta por status
         total = len(resultados)
         online = sum(1 for r in resultados.values() if r.get('status') == 'online')
@@ -10302,6 +10528,9 @@ def _prepare_vpn_operational_records(vpns):
 
 
 def _fresh_vpn_operational_records():
+    from services import vpn_observation_storage
+    if vpn_observation_storage.enabled():
+        return vpn_observation_storage.primary_records()
     state = load_operational_state()
     vpn_group = (state.get("groups") or {}).get("vpns") or {}
     if not snapshot_is_fresh(vpn_group.get("updated_at")):
@@ -10322,8 +10551,13 @@ def _obter_vpns_operacionais():
 
 
 def _collect_and_publish_vpns():
-    previous_state = load_operational_state() or {}
-    previous_group = ((previous_state.get("groups") or {}).get("vpns") or {})
+    from services import vpn_observation_storage
+    publication = vpn_observation_storage.begin()
+    if publication.primary:
+        previous_group = publication.previous
+    else:
+        previous_state = load_operational_state() or {}
+        previous_group = ((previous_state.get("groups") or {}).get("vpns") or {})
     previous_orphans = {
         str(vpn.get("tunel") or vpn.get("nome") or "").strip()
         for vpn in (previous_group.get("records") or [])
@@ -10341,7 +10575,10 @@ def _collect_and_publish_vpns():
     # cadastro e refaca todos os vinculos usando a nomenclatura atual.
     gerenciador_regionais.recarregar_regionais()
     records = _prepare_vpn_operational_records(raw_vpns)
-    publish_group_records("vpns", records, source="vpn_manual")
+    if publication.primary:
+        publish_group_records("vpns", records, source="vpn_manual", publication=publication)
+    else:
+        publish_group_records("vpns", records, source="vpn_manual")
     total_unmapped = sum(
         1 for vpn in records
         if str(vpn.get("regional") or "").strip().upper() == "SEM_REGIONAL"
@@ -10376,9 +10613,11 @@ def _collect_and_publish_vpns():
 @app.route('/vpn')
 @login_required
 def vpn_ipsec():
+    from services import vpn_observation_storage
+    primary_vpns = vpn_observation_storage.enabled()
     try:
         vpns = _fresh_vpn_operational_records()
-        if vpns:
+        if vpns or primary_vpns:
             for vpn in vpns:
                 vpn["status"] = "up" if str(vpn.get("status") or "").lower() in {"up", "online"} else "down"
         else:
@@ -10399,7 +10638,7 @@ def vpn_ipsec():
             vpn.setdefault("tunel", "N/A")
             vpn.setdefault("interface", "N/A")
             vpn["status"] = "up" if str(vpn.get("status") or "").strip().lower() in {"up", "online"} else "down"
-            vpn.setdefault("ultima_verificacao", datetime.now().strftime("%H:%M"))
+            vpn.setdefault("ultima_verificacao", "N/A" if primary_vpns else datetime.now().strftime("%H:%M"))
 
         resumo_vpn = _agrupar_vpns_por_regional(vpns)
         vpns_online = sum(1 for vpn in vpns if str(vpn.get("status") or "").strip().lower() == "up")
@@ -10418,6 +10657,8 @@ def vpn_ipsec():
             vpn_regionais_sem_offline=resumo_vpn["regionais_sem_offline"],
         )
 
+    except VPNObservationError:
+        raise
     except Exception as e:
         app.logger.exception("Erro na rota /vpn")
         flash(f"Erro interno ao carregar VPN: {str(e)}", "error")
@@ -10440,6 +10681,8 @@ def api_verificar_vpn():
         result = _collect_and_publish_vpns()
         return jsonify(result), (200 if result.get("success") else 502)
 
+    except VPNObservationError:
+        raise
     except Exception as e:
         app.logger.exception("Erro ao verificar VPN")
         return jsonify({
@@ -11328,7 +11571,7 @@ def replicacao_ad():
         primary = storage.enabled()
         if primary:
             replicacao_data = storage.selected_payload()
-            if snapshot and 'summary' in snapshot and compatibility_payload(replication_details) != replicacao_data:
+            if snapshot and ('summary' not in snapshot or compatibility_payload(replication_details) != replicacao_data):
                 replication_details = {**replication_details, 'snapshot': None,
                     'operational_errors': ['Diagnosticos sem correspondencia com a revisao SQL publicada.']}
                 snapshot = None
@@ -11764,6 +12007,9 @@ def _filtrar_antenas_unifi_ocultas(unifi_data):
 
 def _filtrar_unifi_por_escopo_regional(unifi_data, regionais, pode_acessar):
     """Aplica o mesmo escopo regional ao inventario e aos dados derivados UniFi."""
+    from services import unifi_observation_storage
+    if unifi_observation_storage.display_enabled():
+        return unifi_observation_storage.filter_payload(unifi_data, regionais, pode_acessar)
     dados = dict(unifi_data or {})
     regionais = dict(regionais or {})
     cache_sites = {}
@@ -11876,15 +12122,21 @@ def _projetar_antenas_pagina(unifi_data, regionais_map, *, audit_surface='antena
             from services.wlan_reader import validate_catalog
             scoped = {code: info for code, info in regionais_map.items() if scopes is None or code in scopes}
             validate_catalog(original, scoped, _mapa_encontrar_regional_unifi, audit_surface=audit_surface)
+        except UniFiObservationError:
+            raise
         except Exception:
             pass
         try:
             from services.ap_radio_reader import validate_catalog as validate_radios
             scoped = {code: info for code, info in regionais_map.items() if scopes is None or code in scopes}
             validate_radios(original, scoped, _mapa_encontrar_regional_unifi, audit_surface=audit_surface)
+        except UniFiObservationError:
+            raise
         except Exception:
             pass
         return original
+    except UniFiObservationError:
+        raise
     except Exception:
         return deepcopy(unifi_data)
 
@@ -11895,9 +12147,12 @@ def api_maintenance_devices():
     """Retorna os hosts que o Sentinel reconhece em manutencao no Zabbix."""
     try:
         hosts = gerenciador_switches.obter_hosts_em_manutencao(cache_seconds=0)
+        from services import switch_observation_storage
+        switch_records = (list(_mapa_ler_json_output('switches_status_cache.json').values())
+                          if switch_observation_storage.enabled() else gerenciador_switches.switches)
         switch_ips = {
             normalize_ip(item.get("ip"))
-            for item in gerenciador_switches.switches
+            for item in switch_records
             if normalize_ip(item.get("ip"))
         }
         unifi_data = load_data("unifi") or {}
@@ -12760,7 +13015,7 @@ def api_download_revisao_acessos():
         return jsonify(success=False, message='Ainda não há documentos disponíveis para download.'), 404
     except (OSError, ValueError, KeyError, TypeError):
         return jsonify(success=False, message='Não foi possível preparar o download. Tente novamente.'), 503
-    name = f'RevAcc_{execution_id}.zip'
+    name = getattr(archive,'review_download_name',f'RevAcc_{execution_id}.zip')
     response = send_file(archive, mimetype='application/zip', as_attachment=True, download_name=name, max_age=0)
     response.call_on_close(archive.close)
     return response
@@ -12784,6 +13039,15 @@ def api_interromper_revisao_acessos(job_id):
     return jsonify(success=True, message='Interrupção solicitada. Aguardando encerramento dos processos.'), 202
 
 
+@app.get('/api/revisao-acessos/windows-servers')
+@login_required
+def api_servidores_revisao_acessos():
+    from services.access_review_v1.server_selection import server_choices
+    response = jsonify(success=True, servers=server_choices(access_review_queue.root, _inventario_servidores()))
+    response.headers['Cache-Control'] = 'no-store'
+    return response
+
+
 @app.post('/api/revisao-acessos/executions')
 @login_required
 def api_executar_revisao_acessos():
@@ -12798,7 +13062,7 @@ def api_executar_revisao_acessos():
     payload = request.get_json(silent=True)
     if not isinstance(payload, dict):
         return jsonify({'success': False, 'message': 'JSON invalido.'}), 400
-    if set(payload) - {'mode', 'audits', 'source_execution_id', 'windows_output'}:
+    if set(payload) - {'mode', 'audits', 'source_execution_id', 'windows_output', 'windows_servers'}:
         return jsonify({'success': False, 'message': 'Campos de execucao invalidos.'}), 400
     mode = str(payload.get('mode') or '').strip().casefold()
     if mode not in {'completa', 'somente_montagem'}:
@@ -12817,6 +13081,13 @@ def api_executar_revisao_acessos():
     if windows_output not in {'evidencias', 'xlsx', 'ambos'} or ('windows' not in normalized_audits and windows_output != 'ambos'):
         return jsonify({'success': False, 'message': 'Seleção da coleta de Servidores Windows inválida.'}), 400
     source_id = payload.get('source_execution_id')
+    from services.access_review_v1.server_selection import normalize_selection
+    try:
+        windows_servers = normalize_selection(payload.get('windows_servers'))
+    except ValueError as exc:
+        return jsonify(success=False, message=str(exc)), 400
+    if windows_servers is not None and (mode != 'completa' or 'windows' not in normalized_audits or windows_output == 'xlsx'):
+        return jsonify(success=False, message='A seleção de servidores se aplica à coleta de evidências Windows.'), 400
     if mode == 'somente_montagem':
         from uuid import UUID
         from services.access_review_v1.recovery import recovery_available
@@ -12842,7 +13113,8 @@ def api_executar_revisao_acessos():
         attribution = manual_attribution(current_user.get_id())
     except ValueError:
         return jsonify(success=False, message='Solicitante autenticado indisponível. Entre novamente no Sentinel.'), 403
-    if 'windows' in normalized_audits and mode == 'completa':
+    from services.access_review_v1.automate import enabled as automate_enabled
+    if mode == 'completa' and ('windows' in normalized_audits or automate_enabled()):
         try:
             if is_service_requester(attribution['requester']):
                 return jsonify(success=False, message='Utilize uma conta pessoal para solicitar a revisão.'), 403
@@ -12858,7 +13130,7 @@ def api_executar_revisao_acessos():
         message='Preparando revisao de acessos...',
         detail='Aguardando a conclusão das revisões anteriores.',
         meta={'mode': mode, 'audits': normalized_audits, 'events': [], 'source_execution_id': source_id,
-              'windows_output': windows_output, 'attribution': attribution},
+              'windows_output': windows_output, 'windows_servers': windows_servers, 'attribution': attribution},
     )
     _update_background_job(job_id, status='queued', message='Revisao adicionada a fila.')
     _append_background_job_event(job_id, 'queue', 'queued', 'Execucao adicionada a fila.')
@@ -13224,7 +13496,7 @@ def api_testar_servidor_regional(codigo_regional, id_servidor):
             "message": "Verificacao de conectividade concluida"
         })
 
-    except RegionalStructureError:
+    except (RegionalStructureError, ServerObservationError):
         raise
     except Exception as e:
         return jsonify({"success": False, "message": str(e)}), 500
@@ -14256,9 +14528,14 @@ def api_testar_todos_servidores(codigo_regional):
         warning_count = 0  # mantido por compatibilidade
 
         pendentes = [
-            server_connectivity.submit(servidor.get('ip')) if servidor.get('ip') else None
+            server_connectivity.submit(servidor.get('ip'))
+            if servidor.get('ip') and servidor.get('ativo') is not False else None
             for servidor in servidores
         ]
+        for pendente in pendentes:
+            if pendente is not None:
+                pendente.result()
+        server_connectivity.observation_storage.invalidate()
         for servidor, pendente in zip(servidores, pendentes):
             servidor_id = servidor.get("id")
             ip = servidor.get("ip")
@@ -14275,6 +14552,13 @@ def api_testar_todos_servidores(codigo_regional):
                 "timestamp": servidor.get('ultima_verificacao')
             }
 
+            if servidor.get('ativo') is False:
+                resultado.update(status='inativo', coleta_status_confirmada=False,
+                                 erro='Servidor inativo; verificacao nao executada')
+                warning_count += 1
+                resultados.append(resultado)
+                continue
+
             if not ip:
                 resultado["erro"] = "Servidor sem IP"
                 resultado['status'] = servidor.get('status') or 'unknown'
@@ -14284,7 +14568,6 @@ def api_testar_todos_servidores(codigo_regional):
                 resultados.append(resultado)
                 continue
 
-            pendente.result()
             observado = server_connectivity.project(servidor, regional=codigo_regional)
             for campo in server_connectivity.FIELDS:
                 if campo in observado:
@@ -14312,7 +14595,7 @@ def api_testar_todos_servidores(codigo_regional):
             }
         })
 
-    except RegionalStructureError:
+    except (RegionalStructureError, ServerObservationError):
         raise
     except Exception as e:
         return jsonify({"success": False, "message": f"Erro interno: {str(e)}"}), 500

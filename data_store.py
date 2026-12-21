@@ -18,7 +18,7 @@ from config import PROJECT_ROOT
 DATA_DIR = PROJECT_ROOT / "data"
 DATA_DIR.mkdir(exist_ok=True)
 
-def save_data(component, data):
+def save_data(component, data, *, publication=None):
     """
     Salva dados de um componente em formato JSON
     
@@ -28,6 +28,12 @@ def save_data(component, data):
     """
     # Adiciona timestamp
     data['timestamp'] = datetime.now().isoformat()
+    if component == 'unifi':
+        from services import unifi_observation_storage
+        file_path = DATA_DIR / 'unifi.json'
+        if unifi_observation_storage.selected(file_path) or publication is not None:
+            unifi_observation_storage.publish(file_path, data, publication)
+            return True
     
     # Salva em arquivo temporario e substitui de forma atomica.
     file_path = DATA_DIR / f"{component}.json"
@@ -75,6 +81,10 @@ def load_data(component):
         dict: Dados do componente ou None se não existir
     """
     file_path = DATA_DIR / f"{component}.json"
+    if component == 'unifi':
+        from services import unifi_observation_storage
+        if unifi_observation_storage.selected(file_path):
+            return unifi_observation_storage.read().payload
     
     print(f"Tentando carregar dados de: {file_path}")
     

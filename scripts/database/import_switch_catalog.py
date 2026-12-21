@@ -174,6 +174,8 @@ def write_switch_catalog(connection, catalog, *, progress=None):
         progress.phase = 'validacao_destino'
         _identity(cursor)
         progress.phase = 'bloqueio_tabelas'
+        from services.switch_observation_write_guard import require_legacy_switch_writer
+        require_legacy_switch_writer(cursor)
         cursor.execute('LOCK TABLE operacional.regionais IN SHARE ROW EXCLUSIVE MODE')
         cursor.execute('LOCK TABLE operacional.switches IN ROW EXCLUSIVE MODE')
         progress.phase = 'contagem_inicial'

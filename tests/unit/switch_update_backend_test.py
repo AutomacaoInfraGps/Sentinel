@@ -137,6 +137,34 @@ class SentinelBackendTests(unittest.TestCase):
         self.assertEqual(payload["execution_mode"], "windows_task")
         self.assertTrue(payload["worker"]["available"])
 
+    def test_sql_history_failure_returns_sanitized_json_without_empty_success(self):
+        from services.switch_update_jobs_repository import SwitchJobsError
+        self.login()
+        with patch.object(self.scheduler, 'list_history', side_effect=SwitchJobsError()):
+            response = self.client.get('/api/switches/firmware/history')
+        self.assertEqual(response.status_code, 503)
+        self.assertFalse(response.get_json()['success'])
+        self.assertEqual(response.get_json()['code'], 'indisponivel')
+
+    def test_sql_conflict_has_409_and_no_html_error(self):
+        from services.switch_update_jobs_repository import SwitchJobsError
+        self.login()
+        with patch.object(self.scheduler, 'list_history', side_effect=SwitchJobsError('conflito')):
+            response = self.client.get('/api/switches/firmware/history')
+        self.assertEqual(response.status_code, 409)
+        self.assertFalse(response.get_json()['commit_incerto'])
+
+    def test_uncertain_commit_response_does_not_say_nothing_was_written(self):
+        from services.switch_update_jobs_repository import SwitchJobsError
+        self.login()
+        error = SwitchJobsError()
+        error.commit_uncertain = True
+        with patch.object(self.scheduler, 'list_history', side_effect=error):
+            response = self.client.get('/api/switches/firmware/history')
+        self.assertEqual(response.status_code, 503)
+        self.assertTrue(response.get_json()['commit_incerto'])
+        self.assertIn('pode ter sido gravado', response.get_json()['message'])
+
     def test_identity_endpoint_records_current_firmware_version(self):
         self.login()
         identity = WebIdentity(

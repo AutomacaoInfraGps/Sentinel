@@ -6,6 +6,7 @@ import sqlite3
 from filelock import FileLock, Timeout
 from .persistence import JobStore
 from .settings import DATA_ROOT
+from services.access_review_history_repository import AccessReviewHistoryError
 
 
 class AccessReviewStorageError(RuntimeError):
@@ -27,7 +28,7 @@ class AccessReviewQueue:
                           'updated_at': now, 'meta': {'mode': mode, 'audits': list(areas), 'events': []}}
             try:
                 position = self.store.enqueue(job, exclusive=True)
-            except (OSError, sqlite3.Error) as exc:
+            except (OSError, sqlite3.Error, AccessReviewHistoryError) as exc:
                 raise AccessReviewStorageError('Fila da Revisao de Acessos indisponivel.') from None
             self.start(handler, restore)
             return position

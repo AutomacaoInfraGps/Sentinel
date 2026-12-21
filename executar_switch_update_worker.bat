@@ -9,12 +9,14 @@ echo.>> "%LOG_FILE%"
 echo ==================================================>> "%LOG_FILE%"
 echo [%date% %time%] Iniciando worker de atualizacao de switches...>> "%LOG_FILE%"
 
-if exist "%~dp0.venv\Scripts\python.exe" (
+if exist "%~dp0.venv31410\Scripts\python.exe" (
+    set "PYTHON_EXE=%~dp0.venv31410\Scripts\python.exe"
+) else if exist "%~dp0.venv\Scripts\python.exe" (
     set "PYTHON_EXE=%~dp0.venv\Scripts\python.exe"
 ) else if exist "%~dp0venv\Scripts\python.exe" (
     set "PYTHON_EXE=%~dp0venv\Scripts\python.exe"
 ) else (
-    echo [%date% %time%] ERRO: ambiente virtual .venv ou venv nao encontrado.>> "%LOG_FILE%"
+    echo [%date% %time%] ERRO: ambiente virtual .venv31410, .venv ou venv nao encontrado.>> "%LOG_FILE%"
     endlocal & exit /b 1
 )
 

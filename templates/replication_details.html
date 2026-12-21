@@ -20,7 +20,9 @@
     'worker_failed': 'Falha na execução do PowerShell',
     'deadline': 'Limite de duração da coleta atingido',
     'interrupted': 'Execução sem encerramento confirmado',
-    'collector_failed': 'Falha na execução do coletor'
+    'collector_failed': 'Falha na execução do coletor',
+    'publication_failed': 'Não foi possível confirmar a autoridade ou a publicação do resumo; confira a última versão confirmada',
+    'summary_publication_skipped': 'Resumo indisponível para publicação; a última versão confirmada foi preservada'
 } %}
 {% macro host(value) -%}{{ (value|default('', true)).split('.')[0]|capitalize or '—' }}{%- endmacro %}
 {% macro when(value) -%}
@@ -44,7 +46,7 @@
 {% else %}
     {% set attempts = {'running':'Em andamento', 'completed':'Concluída', 'partial':'Parcial', 'failed':'Falhou'} %}
     <span>Última tentativa {{ when(details.attempt.started_at) }} · {{ attempts[details.attempt.state] }}</span>
-    {% if details.attempt.state == 'failed' %}<span>{{ reason(details.attempt) }}</span>{% endif %}
+    {% if details.attempt.state == 'failed' or details.attempt.reason is defined %}<span>{{ reason(details.attempt) }}</span>{% endif %}
     {% if details.snapshot %}
         {% set snapshot = details.snapshot %}
         {% if snapshot.summary is defined and snapshot.summary.state != 'collected' %}<strong>Resumo parcial · {{ reason(snapshot.summary) }}</strong>{% endif %}

@@ -323,6 +323,8 @@ def _read_password(*, from_stdin=False):
 
 
 def apply_plan(plan, *, check_only=False, password_from_stdin=False):
+    if password_from_stdin and not check_only:
+        raise ImportErrorSafe("Entrada por pipe permitida somente na conferencia de leitura.")
     progress = DatabaseProgress()
     try:
         import psycopg
@@ -358,12 +360,12 @@ def main(argv=None):
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--apply", action="store_true", help="Grava somente em tabelas vazias.")
     mode.add_argument("--check-database", action="store_true", help="Confere conexao, contagens e permissoes sem gravar.")
-    parser.add_argument("--password-stdin", action="store_true", help="Com --check-database ou --apply: recebe senha JSON UTF-8 por pipe.")
+    parser.add_argument("--password-stdin", action="store_true", help="Somente com --check-database: recebe senha JSON UTF-8 por pipe.")
     parser.add_argument("--expected-sha256", help="Hash exato exibido pela simulacao revisada.")
     args = parser.parse_args(argv)
     try:
-        if args.password_stdin and not (args.check_database or args.apply):
-            raise ImportErrorSafe("--password-stdin exige --check-database ou --apply.")
+        if args.password_stdin and not args.check_database:
+            raise ImportErrorSafe("--password-stdin exige --check-database e nao permite gravacao.")
         if args.apply and not args.expected_sha256:
             raise ImportErrorSafe("A gravacao exige --expected-sha256 da simulacao revisada.")
         plan = build_plan(args.cache.read_bytes(), args.source_timezone)
@@ -377,8 +379,6 @@ def main(argv=None):
                     database_check = apply_plan(plan, check_only=True, password_from_stdin=True)
                 else:
                     database_check = apply_plan(plan, check_only=True)
-            elif args.password_stdin:
-                apply_plan(plan, password_from_stdin=True)
             else:
                 apply_plan(plan)
         result = dict(plan.summary)

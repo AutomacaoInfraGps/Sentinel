@@ -3,6 +3,7 @@ from copy import deepcopy
 import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -152,10 +153,48 @@ class ReplicationReportConsumersTest(unittest.TestCase):
         self.initialize()
         route = load_function('executar_repadmin', {
             '_run_repadmin_direct': lambda: (None, None)})
-        with patch('subprocess.run', side_effect=AssertionError('No PowerShell')):
+        with patch('subprocess.run', side_effect=AssertionError('No PowerShell')), \
+                patch.dict('sys.modules', {'config': SimpleNamespace(PROJECT_ROOT=self.root)}):
             result = route()
         self.assertFalse(result['success'])
         self.assertNotIn('PRIVATE', json.dumps(result))
+
+    def test_private_report_without_cycle_summary_is_not_attached_to_sql(self):
+        from services import replication_details
+        self.initialize()
+        report = {'attempt': {'state': 'completed'}, 'snapshot': {'controllers': []}}
+        with patch.object(replication_details, 'load_replication_details', return_value=report):
+            result = self.page()()
+        self.assertIsNone(result['replication_details']['snapshot'])
+        self.assertEqual(result['replication'], build_replication_view(sample()['local']))
+
+    def test_failed_sql_publication_is_visible_to_status_polling(self):
+        self.initialize()
+        cycle, namespace = self.publisher()
+        collect = namespace['collect'].side_effect
+        def fail_after_collection(options, directory):
+            attempt = collect(options, directory)
+            self.db.fail_commit = True
+            return attempt
+        namespace['collect'].side_effect = fail_after_collection
+        self.assertEqual(cycle()['state'], 'failed')
+        with patch.object(runtime, 'ROOT', self.root), patch.object(runtime, '_worker', None):
+            status = runtime.collection_status()
+        self.assertFalse(status['active'])
+        self.assertEqual(status['state'], 'failed')
+        self.assertEqual(status['reason'], 'publication_failed')
+
+    def test_missing_sql_authority_is_visible_without_starting_collection(self):
+        self.configure()
+        cycle, namespace = self.publisher()
+        self.assertEqual(cycle()['state'], 'failed')
+        namespace['collect'].assert_not_called()
+        with patch.object(runtime, 'ROOT', self.root), patch.object(runtime, '_worker', None):
+            status = runtime.collection_status()
+        self.assertEqual(status['state'], 'failed')
+        self.assertEqual(status['reason'], 'publication_failed')
+        self.assertFalse(self.local.exists())
+        self.assertFalse(self.public.exists())
 
     def test_primary_public_summary_is_sanitized_and_failure_is_not_zero_counts(self):
         self.initialize()

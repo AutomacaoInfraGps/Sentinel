@@ -102,13 +102,33 @@ def run_cycle():
     directory.mkdir(parents=True, exist_ok=True)
     try:
         with _InterprocessFileLock(directory / 'cycle.lock', timeout=0):
-            publication = begin_publication()
+            try:
+                publication = begin_publication()
+            except (OSError, ValueError, RuntimeError):
+                previous = read_report(directory / 'report.json')
+                now = datetime.now(timezone.utc).isoformat()
+                publish(directory / 'report.json', {'version': 1,
+                    'snapshot': previous['snapshot'] if previous else None,
+                    'attempt': {'state': 'failed', 'reason': 'publication_failed',
+                                'started_at': now, 'finished_at': now, 'deadline_at': now}})
+                return {'state': 'failed', 'reason': 'publication_failed'}
             options = parse_args(['--domain', 'galaxia.local', '--include-diagnostics'])
             attempt = collect(options, directory)
             report = read_report(directory / 'report.json')
             if not report or report['attempt']['started_at'] != attempt['started_at']:
                 return {'state': 'failed', 'reason': 'report_not_current'}
-            published = publish_compatibility(report, publication=publication) if attempt['state'] != 'failed' else {'state': 'skipped'}
+            try:
+                published = publish_compatibility(report, publication=publication) if attempt['state'] != 'failed' else {'state': 'skipped'}
+            except (OSError, ValueError, RuntimeError):
+                # The collector's completed report is not evidence of a SQL
+                # commit. Persist the publication failure for the web poller.
+                report['attempt'].update(state='failed', reason='publication_failed')
+                publish(directory / 'report.json', report)
+                return {'state': 'failed', 'reason': 'publication_failed'}
+            if attempt['state'] != 'failed' and published['state'] == 'skipped':
+                report['attempt'].update(state='partial', reason='summary_publication_skipped')
+                publish(directory / 'report.json', report)
+                return {'state': 'partial', 'publication': published}
             return {'state': attempt['state'], 'publication': published}
     except SecretStoreError:
         return {'state': 'busy'}
@@ -139,7 +159,7 @@ def collection_status():
                observed_time(attempt['deadline_at']) > datetime.now(timezone.utc))
     return {'active': bool((_worker and _worker.is_alive()) or running),
             'state': attempt.get('state', 'waiting'), 'started_at': attempt.get('started_at'),
-            'finished_at': attempt.get('finished_at')}
+            'finished_at': attempt.get('finished_at'), 'reason': attempt.get('reason')}
 
 
 def request_cycle():

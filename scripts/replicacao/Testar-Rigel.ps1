@@ -10,7 +10,7 @@ foreach ($candidate in $candidates) {
     if (Test-Path -LiteralPath $candidate) {
         & $candidate -c "import flask; import sys; print(sys.executable)" 2>$null
         if ($LASTEXITCODE -eq 0) {
-            & $candidate -B -m scripts.replicacao.test_rigel
+            & $candidate -B -m scripts.replicacao.preview_report --open
             exit $LASTEXITCODE
         }
     }

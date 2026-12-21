@@ -116,3 +116,24 @@ digest 7e9f4b1bc3abcdf724ba9fac809a3a655518be08f81f2a4bc520a3acead43fc2,
 arquivo E:\Sentinel\PostgreSQL\backups\sync-metadados-regionais-20261119-102442-307\metadados-regionais.json.
 Worker opt-in posterior descrito em SENTINEL_POSTGRESQL_REGIONAIS_METADADOS_AUTOMATICO.md;
 ativacao e recorrencia ainda nao confirmadas no Rigel.
+# Conferencia do cadastro primario regional
+
+Com o backend regional PostgreSQL exclusivo selecionado, `--current` audita os
+metadados diretamente no snapshot versionado da autoridade 039. Nao exige nova
+carga nem descricao preenchida: informa separadamente descricao vazia, ausente,
+nula e outros formatos, preservando os valores existentes. O retorno inclui a
+revisao lida e apenas contagens; nao consulta JSON nem resolve referencias do cofre.
+
+Essa conferencia nao afirma equivalencia com o espelho legado 025/026.
+`regionais_incompativeis_com_espelho_legado` conta registros que nao atendem suas
+regras estritas, incluindo descricao obrigatoria. Esse espelho e seu sincronizador
+automatico continuam sujeitos a essas regras; a auditoria nao os altera nem os
+declara sincronizados. O modo `--source` permanece inalterado.
+
+No Rigel, somente leitura:
+
+```powershell
+Set-Location 'C:\Automacao'
+$py = Join-Path (Get-Location).Path '.venv31410\Scripts\python.exe'
+& $py -B -X utf8 scripts/database/sync_regional_metadata_catalog.py --current
+```

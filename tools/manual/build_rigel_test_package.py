@@ -8,10 +8,10 @@ import shutil
 from zipfile import ZipFile, ZIP_DEFLATED
 
 ROOT = Path(__file__).resolve().parents[2]
-MODULES = ('__init__', 'ad_v2', 'ad_vault', 'attribution', 'configure_credentials', 'diagnose_session',
+MODULES = ('__init__', 'activity', 'server_selection', 'ad_v2', 'ad_vault', 'attribution', 'configure_credentials', 'diagnose_session',
            'documents', 'errors', 'metrics', 'notifications', 'persistence', 'process_guard',
            'recovery', 'rigel_test', 'runner', 'service_account', 'settings', 'outcomes', 'session_gate', 'windows_sessions',
-           'automate', 'configure_automate', 'run_automate', 'run_monthly', 'integrated_test', 'session_test', 'session_notice', 'security_test', 'front_test', 'watchdog', 'schedule', 'storage', 'maintenance')
+           'automate', 'configure_automate', 'run_automate', 'run_monthly', 'sharepoint_publication', 'integrated_test', 'session_test', 'session_notice', 'security_test', 'front_test', 'watchdog', 'schedule', 'storage', 'maintenance')
 AD_FILES = ('Coleta-Regionais.ps1', 'Coleta-ServidoresLocais.ps1', 'Coletar-PilotoAD.ps1',
             'Consultar-UsuariosAD.ps1', 'Descoberta-Dominio.ps1', 'Exportacao-AD.ps1',
             'Gerar-RevisaoAD.py', 'Tabelas-Evidencia.ps1', 'Tela-Evidencia.ps1')
@@ -30,11 +30,15 @@ def build(destination, source=ROOT, label=None):
     folder.mkdir(parents=True, exist_ok=False)
     package = Path('services/access_review_v1')
     names = [Path('services/__init__.py'), Path('core/secret_store.py')]
+    # JobStore/errors now import the SQL routing contract even when the isolated
+    # package uses SQLite. Include only code, never selection files or SQL secrets.
+    names += [Path('services') / (name + '.py') for name in (
+        'access_review_history_repository', 'access_review_history_storage', 'access_review_history_session')]
     names += [package / (name + '.py') for name in MODULES]
     names += [package / 'automation' / name for name in ('execute.ps1','Executar-AD-V2.ps1','Executar-AD-Servico.ps1','Executar-PAD.ps1')]
     names += [package / 'automation/ad_v2' / name for name in AD_FILES]
     names += [package / 'automation/ad_v2/assets' / name for name in ('grupo-gps.png','acl-right-names.json')]
-    names += [package / 'automation/src' / name for name in ('validar_documentos.py', 'export_domain_users.py', 'document_metadata.py')]
+    names += [package / 'automation/src' / name for name in ('validar_documentos.py', 'export_domain_users.py', 'document_metadata.py', 'access_review_credentials.py')]
     names += [Path('tests/unit') / (name + '.py') for name in SECURITY_TESTS]
     names += [Path('templates/revisao_acessos.html')]
     for name in names:

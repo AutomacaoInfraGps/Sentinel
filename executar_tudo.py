@@ -3547,9 +3547,10 @@ aps_online = 0
 aps_offline = 0
 aps_maintenance = 0
 try:
-    unifi_json_path = PROJECT_ROOT / "data" / "unifi.json"
-    if unifi_json_path.exists():
-        _unifi_json = json.loads(unifi_json_path.read_text(encoding="utf-8"))
+    from data_store import load_data
+    from services.unifi_observation_repository import UniFiObservationError
+    _unifi_json = load_data('unifi')
+    if _unifi_json is not None:
         _unifi_json = apply_zabbix_maintenance(
             _unifi_json,
             gerenciador_switches.obter_hosts_em_manutencao_direta(),
@@ -3564,6 +3565,8 @@ try:
         # fallback: conta pelo HTML se o JSON não existir
         aps_online = unifi_html.count('"status-online"') or unifi_html.count('status-online')
         aps_offline = unifi_html.count('"status-offline"') or unifi_html.count('status-offline')
+except UniFiObservationError:
+    raise
 except Exception as _e:
     print(f"[AVISO] Falha ao contar APs pelo JSON, usando HTML: {_e}")
     aps_online = unifi_html.count("Online") if "[ERROR]" not in unifi_html else 0
@@ -3572,9 +3575,11 @@ except Exception as _e:
 # Métrica regional das APs: quantas regionais têm ao menos 1 AP offline
 aps_regionais_status = {}
 try:
-    unifi_json_path = PROJECT_ROOT / "data" / "unifi.json"
-    if unifi_json_path.exists():
-        unifi_json_data = json.loads(unifi_json_path.read_text(encoding="utf-8"))
+    from services import unifi_observation_storage
+    _unifi_bindings = (unifi_observation_storage.read_projection()[1]
+                       if unifi_observation_storage.display_enabled() else None)
+    unifi_json_data = load_data('unifi')
+    if unifi_json_data is not None:
         unifi_json_data = apply_zabbix_maintenance(
             unifi_json_data,
             gerenciador_switches.obter_hosts_em_manutencao_direta(),
@@ -3582,7 +3587,8 @@ try:
         for ap in unifi_json_data.get("aps", []):
             if ap.get("oculto") or is_device_in_maintenance(ap):
                 continue
-            regional_ap = _extrair_chave_regional(ap.get("site"))
+            regional_ap = ((_unifi_bindings.get(ap.get('site_id')) or 'N/A')
+                           if _unifi_bindings is not None else _extrair_chave_regional(ap.get("site")))
             if regional_ap == "N/A":
                 continue
 
@@ -3592,6 +3598,8 @@ try:
                 dados_regional["online"] += 1
             else:
                 dados_regional["offline"] += 1
+except UniFiObservationError:
+    raise
 except Exception as e:
     print(f"[AVISO] Não foi possível calcular APs por regional: {e}")
 

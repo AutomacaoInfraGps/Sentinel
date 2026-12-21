@@ -7,6 +7,7 @@ from datetime import datetime
 # Importa as configurações dinâmicas
 from config import UNIFI_HTML, UNIFI_CONFIG, ensure_directories
 from data_store import save_data
+from services import unifi_observation_storage
 from services.unifi_ap_collection import confirmed_device_response, ap_collection_evidence
 from services.unifi_radio_collection import ap_radio_evidence
 from services.unifi_wlan_collection import confirmed_wlan_receipt, configured_wlan_catalog
@@ -31,6 +32,7 @@ password = UNIFI_CONFIG["password"]
 ensure_directories()
 
 # === PREPARO ===
+publication = unifi_observation_storage.begin()
 base_url = f"https://{controller_host}:{controller_port}"
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 session = requests.Session()
@@ -370,7 +372,7 @@ json_data = {
     "aps": all_aps
 }
 
-save_data("unifi", json_data)
+save_data("unifi", json_data, publication=publication if publication.primary else None)
 print("Dados JSON salvos no sistema centralizado")
 
 # === LOGOUT ===

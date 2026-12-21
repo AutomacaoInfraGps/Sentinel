@@ -18,6 +18,9 @@ import dashboard_security_sections as dashboard
 from scripts.database import audit_link_postgres as audit
 from services import regional_structure_storage as storage
 from services.regional_structure_repository import RegionalStructureError, StructureSnapshot
+from services.server_observation_repository import ServerObservationError
+from services.switch_metadata_repository import SwitchMetadataError
+from services.switch_observation_repository import SwitchObservationError
 from tests.unit.regional_structure_consumers_test import load_function
 from tests.unit import operational_link_postgres_audit_test as fixtures
 from services.operational_link_postgres import prepare_link_snapshot, _row_digest
@@ -113,6 +116,8 @@ class RegionalWebFailureTest(unittest.TestCase):
                         getattr(manager, method).side_effect = error
                     type(manager).regionais = PropertyMock(side_effect=error)
                     namespace = {'gerenciador_regionais': manager, 'RegionalStructureError': RegionalStructureError,
+                                 'ServerObservationError': ServerObservationError,
+                                 'SwitchMetadataError': SwitchMetadataError, 'SwitchObservationError': SwitchObservationError,
                                  '_display_regional_catalog': Mock(side_effect=error),
                                  'jsonify': jsonify, 'request': request, 'time': time,
                                  '_background_async_requested': lambda: False,

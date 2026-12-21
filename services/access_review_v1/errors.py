@@ -35,6 +35,10 @@ MESSAGES = {
     'VAULT_UNAVAILABLE': 'A conta técnica não está disponível no cofre do executor.',
     'SERVICE_LOGON': 'Não foi possível iniciar a coleta na conta técnica. Confira o acesso local e as credenciais cadastradas.',
     'COLLECTION_TIMEOUT': 'O sistema não respondeu dentro do tempo previsto para esta etapa.',
+    'CAPTURE_PATH_TOO_LONG': 'O caminho da imagem excede o limite conservador do capturador. Reduza a pasta de coleta.',
+    'CAPTURE_FILE_WRITE_FAILED': 'Não foi possível salvar a imagem. Confira o caminho, o acesso à pasta e o espaço disponível.',
+    'CAPTURE_SCREEN_READ_FAILED': 'Não foi possível ler a tela para a captura. Confira a disponibilidade da sessão gráfica.',
+    'SERVER_SELECTION_CHANGED': 'Um servidor selecionado não está elegível no inventário AD atual. Os demais alvos continuam sendo consultados.',
     'INPUT_FILE_MISSING': 'Um arquivo necessário ao coletor está ausente. Confira a integridade e o conteúdo do pacote.',
     'COLLECTOR_START_FAILED': 'O coletor não conseguiu iniciar. Consulte o registro técnico de inicialização.',
     'ACCESS_DENIED': 'A conta executora não tem acesso ao recurso consultado.',
@@ -49,6 +53,9 @@ MESSAGES = {
 
 
 def exception_code(exc):
+    from services.access_review_history_repository import AccessReviewHistoryError
+    if isinstance(exc, AccessReviewHistoryError):
+        return 'DATABASE_BUSY' if exc.code == 'conflito' else 'DATABASE_UNAVAILABLE'
     native = getattr(exc, 'sqlite_errorname', '')
     if native.startswith('SQLITE_READONLY'):
         return 'DATABASE_READONLY'
@@ -78,6 +85,11 @@ class MaintenanceBusyError(ReviewBusyError):
 
 def failure_code(value):
     value = str(value).upper()
+    if 'SERVIDOR_FORA_DO_INVENTARIO_ATUAL' in value:
+        return 'SERVER_SELECTION_CHANGED'
+    for code in ('CAPTURE_PATH_TOO_LONG', 'CAPTURE_FILE_WRITE_FAILED', 'CAPTURE_SCREEN_READ_FAILED'):
+        if code in value:
+            return code
     if 'TIMEOUT' in value:
         return 'COLLECTION_TIMEOUT'
     if 'ADMINISTRADOR_NAO_IDENTIFICADO' in value or 'PRINCIPALNOTFOUND' in value:

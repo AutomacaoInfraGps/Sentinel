@@ -8,8 +8,8 @@ from zipfile import ZipFile, ZIP_DEFLATED
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def build():
-    destination = ROOT / "output/replicacao-rigel"
+def build(destination=None):
+    destination = Path(destination) if destination is not None else ROOT / "output/replicacao-rigel"
     destination.mkdir(parents=True, exist_ok=True)
     folder = destination / "Sentinel-Replicacao-Rigel"
     folder.mkdir(exist_ok=True)
@@ -18,7 +18,7 @@ def build():
         "services/replication_details.py", "services/replication_view.py", "services/replication_summary.py",
         "services/replication_runtime.py",
         "scripts/replicacao/Collect-AdReplication.ps1", "scripts/replicacao/collect_ad_health.py",
-        "scripts/replicacao/test_rigel.py", "templates/replicacao_simples.html",
+        "scripts/replicacao/preview_report.py", "templates/replicacao_simples.html",
         "scripts/replicacao/validate_rigel.py",
         "tests/unit/replication_details_test.py", "tests/unit/replication_validation_test.py",
         "tests/unit/replication_unified_test.py",

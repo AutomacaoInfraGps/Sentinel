@@ -349,7 +349,16 @@
     .review-history-name { display:flex; align-items:center; gap:.5rem; }
     .review-history-name strong { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
     .history-file-icon { color:#075265; font-size:1rem; flex:none; }
-    .history-status { display:inline-flex; justify-content:center; align-items:center; width:128px; height:26px; padding:0 .45rem; white-space:nowrap; }
+    .history-status { display:inline-flex; justify-content:center; align-items:center; width:max-content; min-width:128px; min-height:26px; height:auto; padding:.3rem .7rem; white-space:nowrap; box-sizing:border-box; }
+    .execution-badge { display:inline-flex; flex-shrink:0; height:auto; line-height:1.4; }
+    #windowsServerOptions { margin:0 0 .75rem; font-size:.8rem; }
+    #windowsServerMenu { border:1px solid #cbd8df; border-radius:8px; padding:.5rem .65rem; }
+    #windowsServerMenu summary { cursor:pointer; font-weight:600; }
+    #windowsServerOptions:disabled #windowsServerMenu { opacity:.6; }
+    .windows-server-actions { display:flex; flex-wrap:wrap; align-items:center; gap:.5rem; margin:.5rem 0; }
+    #windowsServerList { max-height:180px; overflow:auto; display:grid; grid-template-columns:repeat(auto-fit,minmax(190px,1fr)); gap:.4rem; margin-top:.5rem; }
+    #windowsServerList label { display:flex; gap:.5rem; align-items:center; padding:.25rem; }
+    #windowsServerList label[hidden] { display:none; }
     .history-log-button { display:inline-flex; align-items:center; justify-content:center; gap:.25rem; min-height:28px; }
     .review-history-actions { flex-wrap:wrap; gap:.3rem; }
     .review-metrics-modal .modal-body { overflow-y:auto; padding:1.1rem; }
@@ -513,6 +522,19 @@
                         <label><input type="radio" name="windowsOutputChoice" value="ambos" checked> Ambos</label>
                     </div>
                 </div>
+                <fieldset id="windowsServerOptions">
+                    <details id="windowsServerMenu">
+                        <summary id="windowsServerSummary">Servidores locais — carregando lista…</summary>
+                        <div class="windows-server-actions">
+                            <button type="button" id="toggleAllWindowsServers" class="btn btn-sm btn-outline-secondary" disabled>Marcar todos</button>
+                            <button type="button" id="refreshWindowsServers" class="btn btn-sm btn-outline-secondary">Atualizar lista</button>
+                        </div>
+                        <input id="windowsServerSearch" type="search" class="form-control form-control-sm mt-2" placeholder="Buscar servidor" aria-label="Buscar servidor para coleta">
+                        <div id="windowsServerList" aria-label="Servidores para coleta"></div>
+                        <small id="windowsServerHint" role="status" aria-live="polite">Carregando servidores do Sentinel…</small>
+                    </details>
+                    <small>Grupos e permissões do AD permanecem no escopo da revisão.</small>
+                </fieldset>
                 <div class="execution-actions">
                     <span class="selection-count"><strong id="selectedAuditCount">0</strong> <span id="selectedAuditLabel">áreas selecionadas</span></span>
                     <button id="runButton" class="run-button"><i class="bi bi-play-fill"></i><span id="runButtonLabel">Iniciar Revisão</span><i class="bi bi-arrow-right run-arrow"></i></button>
@@ -661,7 +683,76 @@
     const runButtonLabel = document.getElementById('runButtonLabel');
     const windowsOutputOptions = document.getElementById('windowsOutputOptions');
     const windowsOutput = document.getElementById('windowsOutput');
-    document.querySelectorAll('input[name="windowsOutputChoice"]').forEach(input => input.addEventListener('change', () => { windowsOutput.value = input.value; }));
+    const serverList = document.getElementById('windowsServerList');
+    const serverMenu = document.getElementById('windowsServerMenu');
+    const serverSummary = document.getElementById('windowsServerSummary');
+    const serverHint = document.getElementById('windowsServerHint');
+    const toggleServers = document.getElementById('toggleAllWindowsServers');
+    const refreshServers = document.getElementById('refreshWindowsServers');
+    let serversLoaded = false;
+    let serversLoading = false;
+    function updateServerSummary() {
+        const total = serverList.querySelectorAll('input').length;
+        const selected = serverList.querySelectorAll('input:checked').length;
+        serverSummary.textContent = !serversLoaded ? 'Servidores locais — lista indisponível'
+            : selected ? `Servidores locais — ${selected} de ${total} selecionados` : 'Servidores locais — nenhum (somente AD)';
+        toggleServers.textContent = total && selected === total ? 'Desmarcar todos' : 'Marcar todos';
+        toggleServers.disabled = !serversLoaded || !total || serversLoading;
+    }
+    async function loadServers() {
+        if (serversLoading) return;
+        const previous = Array.from(serverList.querySelectorAll('input:checked')).map(input => input.value);
+        const allSelected = !serversLoaded || (serverList.querySelectorAll('input').length > 0
+            && previous.length === serverList.querySelectorAll('input').length);
+        serversLoading = true;
+        serverList.querySelectorAll('input').forEach(input => { input.disabled = true; });
+        refreshServers.disabled = true;
+        toggleServers.disabled = true;
+        serverHint.textContent = 'Carregando servidores do Sentinel…';
+        try {
+            const response = await reviewFetch('/api/revisao-acessos/windows-servers');
+            const data = await response.json();
+            if (!response.ok || !data.success) throw new Error();
+            serverList.replaceChildren();
+            (data.servers || []).forEach(server => {
+                const label = document.createElement('label');
+                const input = document.createElement('input');
+                input.type = 'checkbox'; input.value = server.id;
+                input.checked = allSelected || previous.includes(server.id);
+                const name = document.createElement('span'); name.textContent = server.name;
+                label.append(input, name); serverList.append(label);
+            });
+            serversLoaded = true;
+            serverHint.textContent = data.servers?.length
+                ? 'Lista do Sentinel. Nenhum marcado coleta somente o AD. Os servidores serão conferidos no AD na execução.'
+                : 'Nenhum servidor disponível no Sentinel. A revisão pode continuar somente com o AD.';
+        } catch (_) {
+            serversLoaded = false;
+            serverHint.textContent = 'Não foi possível carregar os servidores. Use Atualizar lista para tentar novamente.';
+        } finally {
+            serversLoading = false;
+            serverList.querySelectorAll('input').forEach(input => { input.disabled = false; });
+            refreshServers.disabled = false;
+            updateServerSummary();
+        }
+    }
+    toggleServers.addEventListener('click', () => {
+        const inputs = Array.from(serverList.querySelectorAll('input'));
+        const select = !inputs.length || !inputs.every(input => input.checked);
+        inputs.forEach(input => { input.checked = select; });
+        updateServerSummary();
+    });
+    refreshServers.addEventListener('click', loadServers);
+    serverList.addEventListener('change', updateServerSummary);
+    serverSummary.addEventListener('click', event => {
+        if (document.getElementById('windowsServerOptions').disabled) event.preventDefault();
+    });
+    loadServers();
+    document.getElementById('windowsServerSearch').addEventListener('input', event => {
+        const search = event.target.value.trim().toLocaleLowerCase();
+        serverList.querySelectorAll('label').forEach(label => { label.hidden = !label.textContent.toLocaleLowerCase().includes(search); });
+    });
+    document.querySelectorAll('input[name="windowsOutputChoice"]').forEach(input => input.addEventListener('change', () => { windowsOutput.value = input.value; updateAvailability(); }));
     let lastRenderedEvent = '';
     let jobActive = false;
     const activeJobKey = 'sentinel-access-review-active-job';
@@ -1371,6 +1462,9 @@
         windowsOutputOptions.classList.toggle('windows-output-inactive', !audits.includes('windows'));
         windowsOutputOptions.inert = !audits.includes('windows');
         windowsOutputOptions.querySelectorAll('input,select').forEach(input => { input.disabled = !audits.includes('windows'); });
+        document.getElementById('windowsServerOptions').disabled = jobActive || !audits.includes('windows') || windowsOutput.value === 'xlsx';
+        if (document.getElementById('windowsServerOptions').disabled) serverMenu.open = false;
+        serverSummary.setAttribute('aria-disabled', String(document.getElementById('windowsServerOptions').disabled));
         selectedAuditCount.textContent = String(audits.length);
         selectedAuditLabel.textContent = audits.length === 1 ? 'área selecionada' : 'áreas selecionadas';
         runButtonLabel.textContent = audits.length === 0 ? 'Selecione uma área' : 'Iniciar Revisão';
@@ -1480,6 +1574,10 @@
         const audits = timedJob?.meta?.audits || selectedAudits();
         const output = timedJob?.meta?.windows_output || windowsOutput.value;
         detail.textContent = 'Áreas: ' + audits.map(area=>area==='windows' ? 'Windows (' + ({ambos:'Ambos',evidencias:'Evidências do AD',xlsx:'XLSX'}[output] || output) + ')' : processLabels[area] || area).join(', ');
+        const selectedServers = timedJob?.meta?.windows_servers;
+        if (audits.includes('windows') && output !== 'xlsx' && Array.isArray(selectedServers)) {
+            detail.textContent += selectedServers.length ? ' · Servidores locais: ' + selectedServers.length + ' selecionados' : ' · Sem coleta de servidores locais';
+        }
         document.getElementById('executionRequester').textContent = 'Solicitante: ' + (timedJob?.meta?.requested_by || '—') + (timedJob?.meta?.trigger === 'monthly' ? ' · Agendamento mensal' : '');
         const latestArea = [...(timedJob?.meta?.events || [])].reverse().find(item=>audits.includes(item.audit_id));
         const areaIndex = latestArea ? audits.indexOf(latestArea.audit_id) : -1;
@@ -1553,6 +1651,12 @@
             updateAvailability();
             return;
         }
+        if (audits.includes('windows') && windowsOutput.value !== 'xlsx' && (!serversLoaded || serversLoading)) {
+            jobActive = false;
+            renderProgress(0, 'A lista de servidores ainda não está disponível.', 'Aguarde o carregamento ou use Atualizar lista.', true);
+            updateAvailability();
+            return;
+        }
         events.textContent = '';
         lastRenderedEvent = '';
         timedJob = null;
@@ -1562,7 +1666,9 @@
             const response = await reviewFetch('/api/revisao-acessos/executions', {
                 method: 'POST',
                 headers: {'Content-Type': 'application/json'},
-                body: JSON.stringify({mode: currentMode(), audits, windows_output: audits.includes('windows') ? windowsOutput.value : 'ambos'})
+                body: JSON.stringify({mode: currentMode(), audits, windows_output: audits.includes('windows') ? windowsOutput.value : 'ambos',
+                    windows_servers: audits.includes('windows') && windowsOutput.value !== 'xlsx'
+                        ? Array.from(serverList.querySelectorAll('input:checked')).map(input => input.value) : null})
             });
             let data = {};
             try { data = await response.json(); } catch (_) { /* resposta sem JSON */ }

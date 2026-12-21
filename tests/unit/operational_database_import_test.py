@@ -100,7 +100,7 @@ class OperationalDatabaseImportTests(unittest.TestCase):
                     _read_password(from_stdin=True)
             self.assertNotIn("INVALID_SECRET", str(caught.exception))
 
-    def test_password_pipe_supports_transactional_writing_without_getpass(self):
+    def test_password_pipe_supports_readonly_check_without_getpass(self):
         password = 'Synthetic$Password'
         stream = io.TextIOWrapper(io.BytesIO(json.dumps(password).encode("utf-8")), encoding="utf-8")
         connection = FakeConnection(FakeCursor())
@@ -111,17 +111,27 @@ class OperationalDatabaseImportTests(unittest.TestCase):
             return connection
 
         with stream, patch("sys.stdin", stream), patch.dict(sys.modules, {"psycopg": SimpleNamespace(connect=connect)}), patch("getpass.getpass") as prompt:
-            apply_plan(self.plan(), password_from_stdin=True)
+            apply_plan(self.plan(), check_only=True, password_from_stdin=True)
         self.assertTrue(connection.committed)
         self.assertEqual(captures["password"], password)
+        self.assertIn('default_transaction_read_only=on', captures['options'])
+        self.assertFalse(any('INSERT INTO' in sql for sql, _ in connection.fake_cursor.calls))
         prompt.assert_not_called()
+
+    def test_password_pipe_write_is_rejected_before_reading_password_or_connecting(self):
+        with patch('scripts.database.import_firewall_cache._read_password') as password, \
+                patch.dict(sys.modules, {'psycopg': SimpleNamespace(connect=unittest.mock.Mock())}):
+            with self.assertRaises(ImportErrorSafe):
+                apply_plan(self.plan(), password_from_stdin=True)
+            password.assert_not_called()
+            sys.modules['psycopg'].connect.assert_not_called()
 
     def test_cli_rejects_password_pipe_without_database_mode_before_prompt(self):
         with patch("getpass.getpass") as prompt, redirect_stderr(io.StringIO()):
             self.assertEqual(main(["--source-timezone", "UTC", "--password-stdin"]), 1)
             prompt.assert_not_called()
 
-    def test_cli_pipe_apply_still_requires_reviewed_hash_and_rigel(self):
+    def test_cli_pipe_apply_is_rejected_even_with_reviewed_hash_and_rigel(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "cache.json"
             path.write_bytes(self.raw())
@@ -134,11 +144,9 @@ class OperationalDatabaseImportTests(unittest.TestCase):
             with patch.dict("os.environ", {"COMPUTERNAME": "DEVELOPMENT"}), patch("scripts.database.import_firewall_cache.apply_plan") as apply, redirect_stderr(io.StringIO()):
                 self.assertEqual(main(args), 1)
                 apply.assert_not_called()
-            with patch.dict("os.environ", {"COMPUTERNAME": "RIGEL"}), patch("scripts.database.import_firewall_cache.apply_plan") as apply, redirect_stdout(io.StringIO()) as output:
-                self.assertEqual(main(args), 0)
-                self.assertTrue(apply.call_args.kwargs["password_from_stdin"])
-                self.assertFalse(apply.call_args.kwargs.get("check_only", False))
-                self.assertEqual(json.loads(output.getvalue())["modo"], "carga_inicial_confirmada")
+            with patch.dict("os.environ", {"COMPUTERNAME": "RIGEL"}), patch("scripts.database.import_firewall_cache.apply_plan") as apply, redirect_stderr(io.StringIO()):
+                self.assertEqual(main(args), 1)
+                apply.assert_not_called()
 
     def test_naive_collection_becomes_utc_with_declared_origin(self):
         plan = self.plan()

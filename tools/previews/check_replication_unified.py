@@ -1,8 +1,9 @@
-"""Browser checks with a simulated summary and an exported inventory; no AD queries."""
+"""Browser checks with synthetic inventory and summary; no AD queries."""
 from copy import deepcopy
 import json
 from pathlib import Path
 from threading import Thread
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from flask import Flask, redirect, render_template, url_for
@@ -12,14 +13,23 @@ from werkzeug.serving import make_server
 
 from services import replication_details as reader
 from services.replication_view import build_replication_view
+from scripts.replicacao import collect_ad_health as collector
+from tests.unit.replication_details_test import DOMAIN, worker_result
 
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
 def main():
-    source = ROOT / 'output/replicacao-rigel/validacao-replicacao-ad-20261215-161931-531490.json'
-    report = deepcopy(json.loads(source.read_text(encoding='utf-8')))
+    with TemporaryDirectory() as temporary, patch.object(collector, 'invoke_worker', side_effect=worker_result):
+        directory = Path(temporary)
+        collector.collect(collector.parse_args(['--domain', DOMAIN, '--include-diagnostics']), directory)
+        report = reader.read_report(directory / 'report.json')
+    original = report['snapshot']['controllers'][0]
+    report['snapshot']['controllers'] = [
+        {**deepcopy(original), 'host': name+'.example.test', 'read_only': index >= 3}
+        for index, name in enumerate(['sirius', 'algol']+[f'dc{number:02d}' for number in range(3, 36)])]
+    report['snapshot']['finished_at'] = '2026-12-15T19:19:31+00:00'
     rows = []
     for dc in report['snapshot']['controllers']:
         name = dc['host'].split('.')[0]
@@ -31,7 +41,10 @@ def main():
         projected = reader.load_replication_details()
     app = Flask(__name__, template_folder=str(ROOT / 'templates'), static_folder=str(ROOT / 'static'))
     app.secret_key = 'synthetic-preview-only'
-    base = (ROOT / 'output/replicacao-rigel/Sentinel-Replicacao-Rigel/templates/base.html').read_text(encoding='utf-8')
+    base = ('<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
+            '<style>body{font:14px Arial;margin:24px}button,input,select{font:inherit}[hidden]{display:none!important}</style>'
+            '{% block extra_css %}{% endblock %}</head><body>{% block content %}{% endblock %}'
+            '{% block extra_js %}{% endblock %}</body></html>')
     app.jinja_loader = ChoiceLoader([DictLoader({'base.html': base}), app.jinja_loader])
     app.jinja_env.globals['csrf_token'] = lambda: ''
     calls = {'request': 0, 'status': 0}
@@ -58,7 +71,7 @@ def main():
     output.mkdir(exist_ok=True)
     try:
         with sync_playwright() as p:
-            browser = p.chromium.launch(executable_path=r'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe', headless=True)
+            browser = p.chromium.launch(channel='msedge', headless=True)
             page = browser.new_page(viewport={'width': 1600, 'height': 1000}, timezone_id='Asia/Tokyo')
             errors = []
             page.on('pageerror', lambda error: errors.append(str(error)))

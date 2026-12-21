@@ -28,6 +28,9 @@ _worker_lock = threading.Lock()
 
 
 def automatic_enabled():
+    from services.server_observation_storage import enabled
+    if enabled():
+        return False
     return os.environ.get('COMPUTERNAME', '').upper() == 'RIGEL' and shadow_enabled(CONFIG_PATH)
 
 
