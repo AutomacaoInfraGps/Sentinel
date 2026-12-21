@@ -184,10 +184,14 @@ class RegionalAccessRepositoryTest(unittest.TestCase):
         wanted = {'normalize_group_name', 'normalize_regional_code', 'dynamic_group_mapping',
                   'excluded_group_mapping', 'normalized_group_mapping'}
         functions = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name in wanted]
+        # Exercise just the legacy normalization/precedence; SQL scopes are
+        # covered through the actual consumer module in separate tests.
+        for node in functions:
+            node.decorator_list = []
         payload = sample()
         payload['mappings']['excluded']['GGS_SUPORTE_PRIVATE'].append('REG_OTHER')
         def effective(value):
-            namespace = {'re': re, 'unicodedata': unicodedata, 'GROUP_REGIONALS': value['base'],
+            namespace = {'re': re, 'unicodedata': unicodedata, '_base_group_mapping': lambda: value['base'],
                          'DYNAMIC_MAPPINGS_FILE': 'unused', '_load_json': lambda path: value['mappings']}
             exec(compile(ast.Module(body=functions, type_ignores=[]), '<legacy-pure-rules>', 'exec'), namespace)
             return namespace['normalized_group_mapping']()
