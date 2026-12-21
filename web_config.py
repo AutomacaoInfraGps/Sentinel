@@ -495,6 +495,7 @@ _OPERATOR_ONLY_ENDPOINTS = {
     "api_documentos_revisao_acessos",
     "api_logs_revisao_acessos",
     "replicacao_ad",
+    "api_replication_collection_status",
     "executar_replicacao_direto",
     "executar_replicacao",
     "executar_unifi_direto",
@@ -11556,32 +11557,41 @@ def api_fortimanager_adoms():
 @app.route('/replicacao')
 @login_required
 def replicacao_ad():
-    """Página de replicação Active Directory"""
-    # Carrega os dados locais e o caminho público, escolhendo o mais completo
+    """Relatorio autoritativo com detalhes do mesmo ciclo quando comprovados."""
     from services import replication_report_storage as storage
     from services.replication_report_repository import ReplicationReportError
+    from services.replication_details import load_replication_details
+    from services.replication_runtime import compatibility_payload
+    from services.replication_view import build_replication_view
+
+    replication_details = load_replication_details()
+    snapshot = (replication_details or {}).get('snapshot')
+    replicacao_data = {}
     try:
         primary = storage.enabled()
         if primary:
             replicacao_data = storage.selected_payload()
-        else:
-            local_data = load_data("replicacao")
+            if snapshot and ('summary' not in snapshot or compatibility_payload(replication_details) != replicacao_data):
+                replication_details = {**replication_details, 'snapshot': None,
+                    'operational_errors': ['Diagnosticos sem correspondencia com a revisao SQL publicada.']}
+                snapshot = None
+        elif not snapshot or 'summary' not in snapshot:
+            local_data = load_data('replicacao')
             public_data = _load_public_replicacao_json()
             replicacao_data = _choose_replicacao_data(local_data, public_data)
     except ReplicationReportError:
-        from services.replication_view import build_replication_view
         return render_template('replicacao_simples.html',
                                replication={**build_replication_view({}), 'unavailable': True}), 503
-    try:
-        from services.replication_reader import project_payload
-        if not primary:
+    if not primary and (not snapshot or 'summary' not in snapshot):
+        try:
+            from services.replication_reader import project_payload
             replicacao_data = project_payload(replicacao_data, audit_surface='replicacao')
-    except Exception:
-        pass
-    from services.replication_view import build_replication_view
-
+        except Exception:
+            pass
     return render_template('replicacao_simples.html',
-                           replication=build_replication_view(replicacao_data))
+                           replication=build_replication_view(replicacao_data, replication_details),
+                           replication_details=replication_details,
+                           replication_status_url=url_for('api_replication_collection_status'))
 
 def executar_repadmin():
     """Executa o script PowerShell para capturar dados do repadmin"""
@@ -11938,43 +11948,24 @@ def _apply_error_flags(servidores, error_names):
     return servidores
 
 @app.route('/executar_replicacao_direto', methods=['POST'])
+@login_required
 def executar_replicacao_direto():
-    """Executa o comando repadmin diretamente e redireciona para a página de replicação"""
-    try:
-        import json
-        from datetime import datetime
-        from pathlib import Path
-        from config import PROJECT_ROOT
-        
-        from services import replication_report_storage as storage
-        publication = storage.begin()
+    """Solicita o mesmo ciclo do gerenciador sem bloquear a requisicao web."""
+    from services.replication_runtime import request_cycle
+    result = request_cycle()
+    if result['state'] == 'unavailable':
+        flash('A coleta automatica deve ser executada pelo Sentinel no Rigel.', 'warning')
+        return redirect(url_for('replicacao_ad'))
+    flash('Coleta em andamento. A tela sera atualizada ao terminar.' if result['state'] == 'busy'
+          else 'Coleta solicitada. A tela sera atualizada ao terminar.', 'info')
+    return redirect(url_for('replicacao_ad', coleta=1))
 
-        # Executa o comando repadmin e processa a saída
-        flash("Executando verificação de replicação AD...", "info")
-        result = executar_repadmin()
-        
-        if not result["success"]:
-            flash(f"Erro ao executar verificação: {result['error']}", "danger")
-            return redirect(url_for('replicacao_ad'))
-        
-        # Obtém os dados de replicação
-        replicacao_data = result["data"]
-        
-        storage.publish({'local': replicacao_data, 'publica': replicacao_data}, publication)
-        
-        # Mensagem de sucesso
-        servidores_total = replicacao_data["total_servidores"]
-        servidores_ok = replicacao_data["servidores_saudaveis"]
-        servidores_problema = replicacao_data["servidores_problemas"]
-        
-        flash(f"Verificação concluída: {servidores_total} servidores, {servidores_ok} saudáveis, {servidores_problema} com problemas", "success")
-        
-        # Redireciona para a página de replicação
-        return redirect(url_for('replicacao_ad'))
-    except Exception as e:
-        import traceback
-        flash(f"Erro ao atualizar dados de replicação: {str(e)}", "danger")
-        return redirect(url_for('replicacao_ad'))
+
+@app.route('/api/replicacao/coleta')
+@login_required
+def api_replication_collection_status():
+    from services.replication_runtime import collection_status
+    return jsonify(collection_status())
 
 def _deve_ocultar_ap_unifi(ap):
     nome = str(ap.get("nome") or ap.get("name") or "").strip().lower()
@@ -12244,52 +12235,17 @@ def relatorios_infra():
     return render_template('relatorios_infra.html')
 
 @app.route('/api/replicacao/executar', methods=['POST'])
+@login_required
 def executar_replicacao():
-    """Executa verificação de replicação AD usando o novo script"""
-    try:
-        import subprocess
-        import os
-        
-        from services.replication_report_storage import legacy_allowed
-        if not legacy_allowed():
-            return jsonify({'success': False, 'code': 'coleta_legada_bloqueada',
-                            'message': 'Use a atualizacao direta da tela de replicacao.'}), 503
-
-        # Executa o script PowerShell novo
-        script_path = PROJECT_ROOT / "Replicacao_Final.ps1"
-        
-        if not script_path.exists():
-            return jsonify({
-                'success': False,
-                'message': 'Script Replicacao_Final.ps1 não encontrado'
-            })
-        
-        # Executa o PowerShell
-        result = subprocess.run([
-            'powershell.exe', 
-            '-ExecutionPolicy', 'Bypass',
-            '-File', str(script_path)
-        ], capture_output=True, text=True, cwd=str(PROJECT_ROOT))
-        
-        # Verifica se o arquivo JSON foi gerado
-        json_path = os.path.join(os.environ["USERPROFILE"], "Desktop", "replicacao.json")
-        
-        return jsonify({
-            'success': result.returncode == 0,
-            'message': 'Replicação AD verificada com sucesso' if result.returncode == 0 else 'Erro na verificação de replicação',
-            'json_gerado': os.path.exists(json_path),
-            'output': result.stdout,
-            'errors': result.stderr if result.stderr else None
-        })
-            
-    except Exception as e:
-        import traceback
-        print(f"Erro ao executar replicação: {e}")
-        print(traceback.format_exc())
-        return jsonify({
-            'success': False,
-            'message': f'Erro interno: {str(e)}'
-        })
+    """Encaminha clientes existentes para a mesma coleta assincrona."""
+    from services.replication_runtime import request_cycle
+    result = request_cycle()
+    accepted = result['state'] in ('queued', 'busy')
+    return jsonify({'success': accepted, 'state': result['state'],
+                    'message': ('Coleta em andamento' if result['state'] == 'busy' else 'Coleta solicitada')
+                               if accepted else 'Coleta disponivel somente no Rigel',
+                    'json_gerado': False, 'output': '', 'errors': None,
+                    'status_url': url_for('api_replication_collection_status')}), (202 if accepted else 409)
 
 @app.route('/api/antenas/verificar', methods=['POST'])
 def verificar_antenas():
@@ -12358,6 +12314,7 @@ def api_public_status_replicacao():
         import os
         import json
         from datetime import datetime
+        from pathlib import Path
         
         from services import replication_report_storage as storage
         from services.replication_report_repository import ReplicationReportError
@@ -12370,6 +12327,9 @@ def api_public_status_replicacao():
 
         # Caminho para o arquivo JSON
         json_path = os.path.join(os.environ["USERPROFILE"], "Public", "replicacao.json")
+        configured_path = globals().get('REPLICACAO_JSON')
+        if configured_path and Path(configured_path).is_file():
+            json_path = str(configured_path)
         
         # Verifica se o arquivo JSON existe
         if not os.path.exists(json_path):

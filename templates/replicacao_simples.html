@@ -2,12 +2,14 @@
 {% block title %}Replicação AD | Sentinel{% endblock %}
 {% block extra_css %}<link rel="stylesheet" href="{{ url_for('static', filename='replication/replication.css') }}">{% endblock %}
 {% block content %}
-<section class="replication-page">
+{% set operational_errors = replication.errors + (replication_details.operational_errors|default([]) if replication_details is defined and replication_details else []) %}
+<section class="replication-page" data-status-url="{{ replication_status_url|default('') }}"
+    data-collecting="{{ 'true' if replication_details is defined and replication_details and replication_details.attempt.state == 'running' else 'false' }}">
     <header class="replication-heading">
         <div><h1><i class="bi bi-arrow-repeat" aria-hidden="true"></i> Replicação AD</h1><p>Infraestrutura / Active Directory</p></div>
         <form id="replication-refresh" action="{{ url_for('executar_replicacao_direto') }}" method="post">
             <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-            <button class="btn btn-outline-info" type="submit"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i><span> Atualizar dados</span></button>
+            <button class="btn btn-outline-info" type="submit"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i><span> Atualizar coleta</span></button>
         </form>
     </header>
     {% for category, message in get_flashed_messages(with_categories=true) %}
@@ -16,10 +18,11 @@
     {% if replication.unavailable %}
     <div class="alert alert-warning" role="status">Relatorio de replicacao indisponivel. Nenhuma ausencia de falhas foi confirmada.</div>
     {% else %}
-    <div class="replication-meta"><span>Coleta: <time id="replication-time">{{ replication.timestamp or 'Não informada' }}</time> <small id="replication-timezone" class="text-muted"></small></span><span id="replication-age"></span></div>
+    <p id="replication-progress" role="status" hidden>Coleta em andamento. Os últimos dados permanecem disponíveis.</p>
+    <div class="replication-meta"><span>Resumo: <time id="replication-time">{{ replication.timestamp or 'Não informada' }}</time> <small id="replication-timezone" class="text-muted"></small></span><span id="replication-age"></span></div>
     <div class="replication-totals" role="group" aria-label="Filtrar controladores">
         <button type="button" data-state="" aria-pressed="true"><span>Controladores identificados</span><strong>{{ replication.controllers }}</strong></button>
-        <button type="button" data-state="ok" aria-pressed="false"><span><i class="bi bi-check-circle text-success" aria-hidden="true"></i> Sem falhas no resumo</span><strong>{{ replication.ok }}</strong></button>
+        <button type="button" data-state="ok" aria-pressed="false"><span><i class="bi bi-check-circle text-success" aria-hidden="true"></i> Sem falhas registradas</span><strong>{{ replication.ok }}</strong></button>
         <button type="button" data-state="problem" aria-pressed="false" title="{{ replication.problem }} controlador(es) com falhas no resumo + {{ replication.errors|length }} erro(s) operacional(is)"><span><i class="bi bi-exclamation-triangle text-danger" aria-hidden="true"></i> Com falhas / alertas</span><strong>{{ replication.problem + replication.errors|length }}</strong></button>
         <button type="button" data-state="unknown" aria-pressed="false"><span>Resultado inconclusivo</span><strong>{{ replication.unknown }}</strong></button>
     </div>
@@ -28,20 +31,28 @@
     <div class="replication-filters">
         <label for="replication-search">Buscar controlador<input type="search" id="replication-search" class="form-control" placeholder="Nome ou detalhe do erro"></label>
         <label for="replication-section">Seção<select id="replication-section" class="form-select"><option value="">Todas</option><option>Origem</option><option>Destino</option><option>Não informada</option></select></label>
-        <label for="replication-state">Resultado<select id="replication-state" class="form-select"><option value="">Todos</option><option value="ok">Sem falhas no resumo</option><option value="problem">Com falhas / alertas</option><option value="unknown">Inconclusivo</option></select></label>
+        <label for="replication-state">Resultado<select id="replication-state" class="form-select"><option value="">Todos</option><option value="ok">Sem falhas registradas</option><option value="problem">Com falhas / alertas</option><option value="unknown">Inconclusivo</option></select></label>
     </div>
+    {% include 'replication_details.html' %}
     <p id="replication-count" aria-live="polite"></p>
     <div class="replication-scroll" tabindex="0" aria-label="Resumo de replicação">
-        <table class="table replication-table"><thead><tr><th>Controlador</th><th>Seção</th><th>Resultado</th><th>Maior delta</th><th>Falhas / total</th><th>Detalhes</th></tr></thead><tbody id="replication-rows"></tbody></table>
+        <table class="table replication-table"><thead><tr><th>Controlador</th><th>Seção</th><th>Resultado</th><th>Maior delta</th><th>Falhas / total</th><th>Connectivity</th><th>Advertising</th><th>Detalhes</th><th aria-label="Expandir detalhes"></th></tr></thead><tbody id="replication-rows"></tbody></table>
     </div>
     <p id="replication-empty" hidden>Nenhum registro encontrado.</p>
-    <section id="replication-errors" class="replication-errors"><h2>Erros operacionais <span class="badge bg-secondary">{{ replication.errors|length }}</span></h2>
-        {% if replication.errors %}<ul>{% for error in replication.errors %}<li>{{ error }}</li>{% endfor %}</ul>
-        {% elif replication.rows %}<p>Nenhum erro operacional informado no resumo.</p>
+    <div class="replication-bottom-grid">
+    <section id="replication-errors" class="replication-card replication-errors"><h2><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> Erros operacionais <span class="badge bg-secondary">{{ operational_errors|length }}</span></h2>
+        {% if operational_errors %}<ul>{% for error in operational_errors %}<li>{{ error }}</li>{% endfor %}</ul>
+        {% elif replication.rows or (replication_details is defined and replication_details and replication_details.snapshot) %}<p>Nenhum erro operacional informado na coleta.</p>
         {% else %}<p>Sem resultado de coleta disponível.</p>{% endif %}
     </section>
+    <section id="replication-domain-card" class="replication-card" hidden></section>
+    </div>
     {% endif %}
 </section>
+<dialog id="replication-log-dialog" class="replication-log-dialog" aria-labelledby="replication-log-title">
+    <header><h2 id="replication-log-title">Log da coleta</h2><button type="button" id="replication-log-close" aria-label="Fechar log">×</button></header>
+    <div id="replication-log-body"></div>
+</dialog>
 <script id="replication-data" type="application/json">{{ replication|tojson }}</script>
 {% endblock %}
 {% block extra_js %}{% if not replication.unavailable %}<script src="{{ url_for('static', filename='replication/replication.js') }}"></script>{% endif %}{% endblock %}

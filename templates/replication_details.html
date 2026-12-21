@@ -1,0 +1,161 @@
+{% set details = replication_details|default(none) %}
+{% set reasons = {
+    'timeout': 'Tempo limite de resposta atingido',
+    'query_failed': 'A consulta não pôde ser concluída',
+    'access_denied': 'Acesso insuficiente',
+    'dns_unresolved': 'Nome do servidor não resolvido no DNS; consulta não executada',
+    'controller_unreachable': 'Sem resposta ao ping ou às portas de verificação a partir do Rigel; consulta não executada',
+    'adws_unavailable': 'Porta ADWS 9389 inacessível; consulta AD não executada',
+    'smb_unavailable': 'Porta SMB 445 inacessível; consulta de compartilhamentos não executada',
+    'ldap_unavailable': 'Porta LDAP 389 inacessível; diagnóstico não executado',
+    'probe_timeout': 'Verificação de disponibilidade excedeu o limite; consultas não executadas',
+    'probe_failed': 'Verificação de disponibilidade inconclusiva; consultas não executadas',
+    'shares_timeout': 'Consulta aos compartilhamentos excedeu o limite de espera',
+    'ntp_sample_failed': 'Uma ou mais amostras de horário não responderam',
+    'summary_unrecognized': 'O repadmin não retornou um resumo reconhecível',
+    'summary_partial': 'O resumo retornou dados parciais ou erros operacionais',
+    'native_result_inconclusive': 'O utilitário não confirmou o resultado',
+    'module_missing': 'Módulo ActiveDirectory indisponível',
+    'tool_missing': 'Utilitário indisponível',
+    'worker_failed': 'Falha na execução do PowerShell',
+    'deadline': 'Limite de duração da coleta atingido',
+    'interrupted': 'Execução sem encerramento confirmado',
+    'collector_failed': 'Falha na execução do coletor',
+    'publication_failed': 'Não foi possível confirmar a autoridade ou a publicação do resumo; confira a última versão confirmada',
+    'summary_publication_skipped': 'Resumo indisponível para publicação; a última versão confirmada foi preservada'
+} %}
+{% macro host(value) -%}{{ (value|default('', true)).split('.')[0]|capitalize or '—' }}{%- endmacro %}
+{% macro when(value) -%}
+{% if value %}<time datetime="{{ value }}" title="{{ value }}" data-replication-date>{{ value }}</time>{% else %}—{% endif %}
+{%- endmacro %}
+{% macro reason(check) -%}{{ reasons.get(check.reason, 'Resultado indisponível') }}{%- endmacro %}
+{% macro status(ok, message) -%}
+<span class="replication-status {{ 'is-ok' if ok else 'is-error' }}" tabindex="0" role="img"
+    aria-label="{{ message }}" data-tooltip="{{ message }}"><span class="replication-status-dot" aria-hidden="true"></span></span>
+{%- endmacro %}
+{% macro icon(name) -%}<i class="bi bi-{{ name }}" aria-hidden="true"></i>{%- endmacro %}
+{% macro heading(title, glyph, indicator='') -%}<h3>{{ icon(glyph) }} {{ title }}{% if indicator %}<span class="replication-heading-status">{{ indicator }}</span>{% endif %}</h3>{%- endmacro %}
+{% macro field(label, value) %}<div class="replication-field"><dt>{{ label }}</dt><dd>{{ value }}</dd></div>{% endmacro %}
+{% macro diagnostic_text(check) -%}
+{% if check.state == 'passed' %}Aprovado{% elif check.state == 'failed' %}{{ check.message|default('Teste falhou na última coleta') }}{% else %}{{ reason(check) }}{% endif %}
+{%- endmacro %}
+{% set blocked = ['Services', 'SysVolCheck', 'Replications', 'NetLogons'] %}
+<section id="replication-details" class="replication-meta">
+{% if not details %}
+    <p>Aguardando coleta detalhada no Rigel.</p>
+{% else %}
+    {% set attempts = {'running':'Em andamento', 'completed':'Concluída', 'partial':'Parcial', 'failed':'Falhou'} %}
+    <span>Última tentativa {{ when(details.attempt.started_at) }} · {{ attempts[details.attempt.state] }}</span>
+    {% if details.attempt.state == 'failed' or details.attempt.reason is defined %}<span>{{ reason(details.attempt) }}</span>{% endif %}
+    {% if details.snapshot %}
+        {% set snapshot = details.snapshot %}
+        {% if snapshot.summary is defined and snapshot.summary.state != 'collected' %}<strong>Resumo parcial · {{ reason(snapshot.summary) }}</strong>{% endif %}
+        <span>{{ snapshot.covered }} de {{ snapshot.controllers|length }} DCs consultados · {{ when(snapshot.finished_at) }} (Brasília)</span>
+        {% if details.stale %}<strong>Dados desatualizados</strong>{% endif %}
+        {% for dc in snapshot.controllers %}
+            {% set health = namespace(value='ok') %}
+            {% if dc.failures.state != 'collected' or dc.queue.state != 'collected' %}{% set health.value='unknown' %}{% endif %}
+            {% if dc.failures.value|default([]) or (dc.queue.state == 'collected' and dc.queue.value > 0) %}{% set health.value='problem' %}{% endif %}
+            {% set diagnostics = dc.diagnostic_statuses|default({}) %}
+            <template data-controller-detail="{{ dc.host|lower }}" data-search="{{ dc.domain }} {{ dc.site or '' }}"
+                data-result-reason="{{ 'Há falhas ou operações pendentes na replicação' if health.value == 'problem' else (reason(dc.failures) if dc.failures.state != 'collected' else (reason(dc.queue) if dc.queue.state != 'collected' else 'Sem falhas ativas e sem operações na fila')) }}"
+                data-health="{{ health.value }}" data-section="{{ 'Destino' if dc.read_only is true else ('Origem' if dc.read_only is false else '') }}"
+                data-connectivity="{{ diagnostic_text(diagnostics.get('Connectivity', {})) }}"
+                data-advertising="{{ diagnostic_text(diagnostics.get('Advertising', {})) }}">
+                <div class="replication-card-grid">
+                    <article class="replication-card replication-inventory">
+                        {{ heading('Inventário', 'server') }}
+                        <dl>
+                            {{ field('Controlador', host(dc.host)) }}
+                            {{ field('Domínio', dc.domain) }}
+                            {{ field('Site', dc.site or '—') }}
+                            {{ field('IPv4', dc.ipv4 or '—') }}
+                            {{ field('Sistema', dc.operating_system or '—') }}
+                            {{ field('Tipo', 'RODC' if dc.read_only is true else ('DC gravável' if dc.read_only is false else '—')) }}
+                            {{ field('Global Catalog', 'Sim' if dc.global_catalog is true else ('Não' if dc.global_catalog is false else '—')) }}
+                        </dl>
+                    </article>
+                    <article class="replication-card replication-network">
+                        {% set network = namespace(ok=dc.infrastructure.state == 'collected') %}
+                        {% if dc.infrastructure.state == 'collected' %}{% for check in dc.infrastructure.value.values() %}
+                            {% if check.state != 'collected' or check.value is false or not check.value %}{% set network.ok=false %}{% endif %}
+                        {% endfor %}{% endif %}
+                        {{ heading('Conectividade - Rigel', 'hdd-network', status(network.ok, 'Verificações de conectividade concluídas' if network.ok else 'Uma ou mais verificações de conectividade falharam ou estão inconclusivas')) }}
+                        {% if dc.infrastructure.state == 'collected' %}
+                            <dl>{% for label, check in dc.infrastructure.value.items() if check.reason|default('') != 'access_denied' %}
+                                <div class="replication-field"><dt>{{ label }}</dt><dd>
+                                    {% set ok = check.state == 'collected' and check.value is not false and check.value %}
+                                    {{ status(ok, label ~ ' acessível' if ok else (reason(check) if check.state != 'collected' else 'Sem resposta ou conexão recusada pelo destino')) }}
+                                </dd></div>
+                                {% if label == 'DNS' %}
+                                    {{ field('IP resolvido', check.value|join(', ') if check.state == 'collected' else '—') }}
+                                {% endif %}
+                            {% endfor %}</dl>
+                        {% else %}{{ status(false, reason(dc.infrastructure)) }} <span>Consulta inconclusiva</span>{% endif %}
+                    </article>
+                    <article class="replication-card replication-queue">
+                        {{ heading('Falhas e fila', 'arrow-left-right') }}
+                        <dl>
+                            {{ field('Falhas ativas', dc.failures.value|length if dc.failures.state == 'collected' else reason(dc.failures)) }}
+                            {{ field('Operações na fila', dc.queue.value if dc.queue.state == 'collected' else reason(dc.queue)) }}
+                        </dl>
+                        {% for failure in dc.failures.value|default([]) %}
+                            <p>{{ host(failure.source_host) if failure.source_host else failure.source }} · {{ failure.count }} falha(s) · código {{ failure.error_code }} · {{ when(failure.first_failure) }}</p>
+                        {% endfor %}
+                    </article>
+                    <article class="replication-card replication-diagnostics">
+                        {% set tests = dc.visible_diagnostic_tests|default([]) %}
+                        {{ heading('Diagnósticos', 'activity') }}
+                        {% if dc.dcdiag is defined %}
+                            <dl>
+                            {% set shown = namespace(count=0) %}
+                            {% for test in tests if test.name not in blocked and test.reason|default('') != 'access_denied' %}
+                                {% set shown.count=shown.count+1 %}
+                                {{ field(test.name, 'Aprovado' if test.state == 'passed' else diagnostic_text(test)) }}
+                            {% endfor %}
+                            {% if 'Connectivity' not in tests|map(attribute='name')|list %}
+                                {{ field('Connectivity', diagnostic_text(diagnostics.get('Connectivity', {}))) }}
+                            {% endif %}
+                            {% if not shown.count %}{{ field('Consulta', reason(dc.dcdiag)) }}{% endif %}
+                            </dl>
+                        {% else %}<p>Diagnósticos não coletados.</p>{% endif %}
+                        <div class="replication-timings"><h4>Tempos de coleta</h4>
+                            <dl>{{ field('Replicação', (dc.replication_seconds|default('—')) ~ ' s') }}
+                                {{ field('Infraestrutura', (dc.infrastructure_seconds|default('—')) ~ ' s') }}
+                                {% if dc.dcdiag is defined %}{{ field('DCDiag', (dc.dcdiag.duration_seconds|default('—')) ~ ' s') }}{% endif %}
+                            </dl>
+                        </div>
+                    </article>
+
+                </div>
+                <template class="replication-log-content">
+                    {% for test in dc.visible_diagnostic_tests|default([]) if test.evidence|default('') %}
+                        <h3>{{ test.name }}</h3><pre class="replication-native-output">{{ test.evidence }}</pre>
+                    {% else %}<p>Nenhuma saída de diagnóstico disponível para esta coleta.</p>{% endfor %}
+                </template>
+            </template>
+        {% endfor %}
+        <template id="replication-domain-details">
+            <h2>{{ icon('globe2') }} Domínio e FSMO</h2>
+            {% for domain in snapshot.domains %}
+                <h3>{{ domain.name }}</h3>
+                <p class="replication-measure">Inventário {{ domain.inventory_seconds|default('—') }} s</p>
+                {% if domain.roles.state == 'collected' %}
+                    <dl>{% for role, server in domain.roles.value.items() %}
+                        <div class="replication-field"><dt>{{ role }}</dt><dd><a href="#replication-dc-{{ server|lower }}" data-replication-role>{{ host(server) }}</a></dd></div>
+                    {% endfor %}</dl>
+                {% elif domain.roles.reason != 'access_denied' %}{{ status(false, reason(domain.roles)) }}{% endif %}
+                {% if domain.time is defined and domain.time.offset is defined and domain.time.offset.reason|default('') != 'access_denied' %}
+                    {% set clock=domain.time.offset %}
+                    {% set clock_ok=clock.state == 'collected' and 'error:' not in clock.value.output|default('')|lower %}
+                    {{ heading('Horário do PDC · ' ~ host(domain.pdc), 'clock', status(clock_ok, 'Medição de horário concluída' if clock_ok else 'Medição incompleta. Há amostras sem resposta ou falha na consulta.')) }}
+                    <p class="replication-measure">Consulta {{ domain.time_seconds|default('—') }} s</p>
+                    {% if clock.value is defined %}
+                        <pre class="replication-clock-output">{{ clock.value.output }}</pre>
+                    {% endif %}
+                {% endif %}
+            {% endfor %}
+        </template>
+    {% endif %}
+{% endif %}
+</section>
