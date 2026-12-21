@@ -4,7 +4,9 @@
 
 O cadastro de vínculos de grupos a regionais ainda tem base estática em `regional_access.py`, complementada por três arquivos em `output/`: `regional_access_mappings.json`, `regional_access_discovered.json` e `regional_access_audit.json`. A origem das aprovações e exclusões não deve ser substituída por inferências do inventário AD.
 
-Esta etapa prepara somente o levantamento. Não há schema, carga ou seleção de backend novo. A fila e o histórico da Revisão de Acessos já migrados em 052 permanecem fora de qualquer recarga.
+O levantamento foi conferido no Rigel em 21/12/2026: base estática com 31 grupos e 44 vínculos; dois vínculos adicionais, uma exclusão, dois grupos aprovados e quatro eventos administrativos. Não foram encontrados campos desconhecidos, BOM ou duplicados exatos. Não houve consulta AD/SQL ou alteração de permissões.
+
+O modelo 053 e seu repositório agora estão preparados e inativos. O SQL não foi aplicado e o aplicativo não importa esse repositório. A fila e o histórico da Revisão de Acessos já migrados em 052 permanecem fora de qualquer recarga.
 
 ## Conferência no Rigel
 
@@ -31,6 +33,31 @@ Não há consultas PostgreSQL/AD, acesso a credenciais, importação do aplicati
 
 O histórico administrativo atual retém no máximo mil eventos. A contagem observada não comprova histórico completo de todas as alterações anteriores.
 
+## Simulação da carga sem banco
+
+Depois de atualizar o código no Rigel, pela conta do backend:
+
+```powershell
+& {
+    $ErrorActionPreference = 'Stop'
+    if ($env:COMPUTERNAME -ine 'RIGEL') { throw 'Execute no Rigel.' }
+    Set-Location 'C:\Automacao'
+    $py = Join-Path (Get-Location).Path '.venv31410\Scripts\python.exe'
+    & $py -B -X utf8 scripts/database/simulate_regional_access.py
+    if ($LASTEXITCODE -ne 0) { throw 'Simulacao nao confirmada. Envie o retorno.' }
+}
+```
+
+A simulação lê os três arquivos e a base literal sem importar o aplicativo, valida o modelo e repete a leitura integral para detectar alterações entre as duas passagens. Arquivos ausentes, conteúdo com BOM que o leitor legado ignora, chaves duplicadas, campos desconhecidos ou formato incompatível interrompem a preparação. Isso ainda não é uma cópia congelada nem um snapshot atômico entre fontes.
+
+Os conjuntos da base estática são ordenados para criar listas determinísticas; a fonte não declara ordem para conjuntos. As listas originais dos arquivos, inclusive eventos, são preservadas sem fusão, normalização, exclusão de duplicados ou alteração das datas textuais.
+
+O digest público inclui vínculos, estados e datas, mas exclui ator, nome exibido e IP dos eventos. Ele não substitui a comparação integral das fontes: esses metadados continuam preservados na carga e deverão ser conferidos na cópia congelada e no retorno SQL. O resultado não exporta grupos, códigos, atores ou IPs em claro.
+
+O repositório guarda o conjunto completo em um único documento JSONB versionado, para atualizar vínculos, exclusões, descobertas e auditoria na mesma transação. Usa revisão esperada para recusar concorrência obsoleta, valida todo o estado lido de volta e admite verificação das fontes antes de confirmar a inicialização. Não há grants públicos nem autorização SQL para apagar a autoridade pelo coletor.
+
+Não execute `053_regional_access_repository.sql` diretamente em produção nesta etapa. Ensaio isolado, integração dos leitores/escritores, atualização transacional dos eventos administrativos e ativação continuam pendentes.
+
 ## Contratos para as próximas etapas
 
 - Preservar a base estática, os vínculos adicionais e as exclusões separadamente, sem fundir nomes ou códigos por semelhança.
@@ -45,4 +72,6 @@ AlertAD V1/V2, estado da manutenção AD, artefatos da revisão, detalhes de rep
 
 Passaram 39 testes do levantamento de fontes, classificação de persistências, auditoria consolidada e conferência da migração 052. Incluem ausência de arquivos, dados malformados, chaves duplicadas, campos desconhecidos, BOM, datas, recusa de links/junctions e preservação dos arquivos e dos dados sensíveis.
 
-O levantamento estático atualizado examinou 363 fontes Python/JS rastreadas, sem falhas de leitura/parse; as ocorrências são candidatas, não contagens de bases ativas. A auditoria consolidada agora inclui 052 e passa de 15 para 16 fronteiras, sem reativação ou recarga. A conferência desses adaptadores foi local e simulada; a consulta consolidada SQL e os três arquivos reais ainda precisam de execução no Rigel.
+O levantamento estático atualizado examinou 363 fontes Python/JS rastreadas, sem falhas de leitura/parse; as ocorrências são candidatas, não contagens de bases ativas. A auditoria consolidada agora inclui 052 e passa de 15 para 16 fronteiras, sem reativação ou recarga. A conferência dos adaptadores SQL foi local e simulada; a nova consulta consolidada SQL ainda precisa de execução no Rigel. As três fontes reais de permissões foram conferidas conforme o resultado registrado no início deste documento.
+
+Após o retorno do levantamento real, passaram 40 testes do modelo, simulação, auditoria de fontes e inventários consolidados. A fronteira SQL foi simulada: cobriu comparação integral, revisão concorrente, destino divergente, rollback, retorno de conteúdo divergente e regra pura legada de precedência. A simulação recusou mudanças entre leituras, BOM, fontes ausentes e campos desconhecidos. Nenhum teste local aplicou o schema ou conectou ao banco real.
