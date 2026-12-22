@@ -1015,18 +1015,20 @@ def _carregar_replicacao_html():
 """
 
 
-# Configuração para Windows - força UTF-8
-if sys.platform == "win32":
-    import codecs
-    import locale
-    
-    # Tenta configurar UTF-8
-    try:
-        sys.stdout = codecs.getwriter("utf-8")(sys.stdout.detach())
-        sys.stderr = codecs.getwriter("utf-8")(sys.stderr.detach())
-    except:
-        # Se falhar, usa print seguro sem emojis
-        pass
+def _configure_utf8_streams():
+    # Keep logging handlers attached to the same stream objects. detach()
+    # invalidates handlers created by modules imported earlier in this process.
+    for stream in (sys.stdout, sys.stderr):
+        configure = getattr(stream, 'reconfigure', None)
+        if callable(configure):
+            try:
+                configure(encoding='utf-8', errors='replace')
+            except (OSError, ValueError):
+                pass
+
+
+if sys.platform == 'win32':
+    _configure_utf8_streams()
 
 # Função para print seguro (sem emojis no Windows)
 def safe_print(message):
@@ -3620,6 +3622,7 @@ if "[ERROR]" in unifi_html:
 # === LÓGICA CORRETA DE CONTAGEM BASEADA EM LATÊNCIA E ERRO ===
 # Lista de servidores com falha de replicação explícita (erros operacionais)
 # Busca por padrões como "58 - ALDEBARAN.Galaxia.local" ou "58 - ELTANIN.Galaxia.local"
+replication_errors_list = list(rep_primary_report.get('errors', [])) if rep_primary_report is not None else []
 if rep_primary_report is None:
     replication_errors_list = re.findall(r"\d+\s*-\s*([A-Z0-9\.\-]+\.(?:Galaxia\.)?local)", rep_html, re.IGNORECASE)
 
@@ -5614,7 +5617,7 @@ dashboard_html = f"""
                         </div>
                     </div>
                 </div>
-                {"<ul>" + ''.join(f"<li>{srv}</li>" for srv in replication_errors_list) + "</ul>" if replication_errors_list else ""}
+                {"<ul>" + ''.join(f"<li>{html.escape(str(srv))}</li>" for srv in replication_errors_list) + "</ul>" if replication_errors_list else ""}
             </div>
 
             <div class="kpi nav-detail-trigger" data-detail-target="switches" role="button" tabindex="0">
@@ -5764,7 +5767,7 @@ dashboard_html = f"""
                         </div>
                     </div>
                 </div>
-                {"<ul>" + ''.join(f"<li>{srv}</li>" for srv in replication_errors_list) + "</ul>" if replication_errors_list else ""}
+                {"<ul>" + ''.join(f"<li>{html.escape(str(srv))}</li>" for srv in replication_errors_list) + "</ul>" if replication_errors_list else ""}
             </div>
             <div class="kpi nav-detail-trigger" data-detail-target="switches" role="button" tabindex="0">
                 <div class="kpi-header">

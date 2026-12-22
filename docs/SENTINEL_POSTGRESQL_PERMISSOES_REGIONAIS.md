@@ -6,7 +6,17 @@ O cadastro de vínculos de grupos a regionais ainda tem base estática em `regio
 
 O levantamento foi conferido no Rigel em 21/12/2026: base estática com 31 grupos e 44 vínculos; dois vínculos adicionais, uma exclusão, dois grupos aprovados e quatro eventos administrativos. Não foram encontrados campos desconhecidos, BOM ou duplicados exatos. Não houve consulta AD/SQL ou alteração de permissões.
 
-O modelo 053 foi aplicado somente no banco isolado. O ensaio dos consumidores foi concluído no Rigel na revisão sintética 7, retomado da revisão 5. A ativação controlada está preparada abaixo, ainda não executada em produção. A fila e o histórico da Revisão de Acessos já migrados em 052 permanecem fora de qualquer recarga.
+O modelo 053 foi ativado no Rigel com carga de produção na revisão 1, conteúdo integral conferido e PostgreSQL exclusivo selecionado. O ensaio anterior dos consumidores chegou à revisão sintética 7 no isolado. A fila e o histórico da Revisão de Acessos já migrados em 052 permanecem fora de qualquer recarga.
+
+### Retorno do corte e correção de desempenho em 22/12/2026
+
+O retorno do Rigel confirmou a carga de produção na revisão 1, comparação integral, seleção `postgresql_exclusivo`, ausência de fallback JSON e HTTP 200 após reinício. Backup: `sentinel-20261222T103507279397Z.dump` (82 tabelas antes de aplicar 053); cópia restrita em `E:\Sentinel\PostgreSQL\backups\regional-access-cutover-20261222_073505_566`. O escopo e o CRUD no navegador continuam precisando de conferência; abrir a página com administrador não comprova isoladamente o escopo de todas as contas.
+
+Após o corte foram relatados login/navegação/sino lentos. O cálculo de escopo era chamado repetidamente nos filtros por registro, abrindo uma conexão/leitura de permissões por operação. Agora leituras reutilizam um snapshot somente dentro da mesma requisição HTTP, identificado pelo objeto de requisição e pela fonte; não há TTL ou reutilização entre requisições/usuários. Escritas continuam lendo SQL novo, usam CAS e descartam o snapshot antes/depois, inclusive se falharem. Fora de HTTP não há cache entre operações. A etapa `regional_access_sql` fica registrada no Server-Timing e nos avisos de desempenho existentes.
+
+O checklist tinha uma falha independente: `replication_errors_list` só era definida no caminho HTML legado e era usada também no caminho SQL. Passa a usar a lista de erros do relatório SQL, mantendo os indicadores e escapando a apresentação. A configuração UTF-8 deixa de destacar os buffers de stdout/stderr, preservando os handlers de logging criados antes pelo aplicativo. A aplicação dessas correções exige atualização do código e reinício da web, sem repetir a migração de permissões. O ganho de tempo e a conclusão do checklist ainda precisam ser conferidos no Rigel.
+
+Passaram 169 testes locais: 76 verificações reutilizam uma leitura de permissões na requisição, nova requisição vê revogação mesmo com contexto de aplicação compartilhado, escrita/falha invalida o snapshot, CLI não reutiliza leituras e handlers de log continuam funcionando. A regressão cobriu também mapas, notificações, inventário, relatórios de replicação e autorização HTTP.
 
 ## Conferência no Rigel
 
