@@ -69,3 +69,54 @@ normalizar enderecos/ADOMs ou alterar TLS/HTTP. Preparar simulacao e ensaio
 isolado antes de selecionar SQL. Nada foi carregado ou ativado por esta etapa.
 O checklist atual e a melhora de latencia da web ainda dependem da validacao
 operacional em andamento; este levantamento nao os considera encerrados.
+
+## Retorno do Rigel em 22/12 e preparacao da carga
+
+O levantamento retornou cinco arquivos presentes com segunda leitura igual,
+sem campos raiz desconhecidos ou marcadores sigilosos conhecidos. SharePoint
+esta ausente. Auditorias tem nove campos e quatro areas; Linux tem sete campos,
+ADManager seis, firewalls nove e notifications um. Os valores HTTP/TLS existentes
+foram observados, nao corrigidos ou normalizados por esta migracao.
+
+Foi preparado o repositorio **inativo**
+`services/access_review_configuration_repository.py` e o schema
+`054_access_review_configuration_repository.sql`. O agregado mantem as seis
+fontes: arquivo ausente e `null`, objeto vazio e `{}`, e campo ausente nao e
+preenchido com default. `auditorias` precisa existir. As listas preservam ordem
+e duplicados aceitos; destinos e ADOMs permanecem textualmente iguais.
+
+O schema nao e aplicado pelo import nem pela simulacao. Ele restringe a instancia
+e o banco esperado, permite leitura/inicializacao/CAS ao collector e nao concede
+acesso ao reader/api. O repositorio valida identidade SQL, tempos limite,
+revisao monotona e releitura do estado retornado antes do commit. Falha na
+conferencia da origem impede a inicializacao. Os testes desta etapa usam um
+modelo transacional; concorrencia e permissoes reais ainda precisam do ensaio
+isolado. Nenhum leitor ativo ou seletor de backend foi alterado.
+
+Para simular a carga no Rigel, sem conectar ao banco:
+
+```powershell
+& {
+    $ErrorActionPreference = 'Stop'
+    Set-Location 'C:\Automacao'
+    git pull --ff-only origin main
+    if ($LASTEXITCODE -ne 0) { throw 'Atualizacao falhou.' }
+    $py = Join-Path (Get-Location).Path '.venv31410\Scripts\python.exe'
+    & $py -B -X utf8 scripts/database/simulate_access_review_configuration.py
+    if ($LASTEXITCODE -ne 0) { throw 'Simulacao nao confirmada. Envie o retorno.' }
+}
+```
+
+A simulacao valida a estrutura exata, recusa campos desconhecidos, credenciais
+embutidas nos enderecos e URLs com query/fragmento. Uma fonte futura com esses
+campos exige revisao, nao remocao automatica de parametros. Parametros ausentes
+nao sao materializados. O programa confirma duas leituras integrais e retorna
+somente os resumos sanitizados e um digest limitado a presenca, nomes de campos,
+areas reconhecidas, numeros/booleanos e viewport. O digest **nao inclui URLs,
+ADOMs, canal do navegador ou caminho de destino** e **nao substitui comparacao
+integral**: trocar um destino pode manter o mesmo digest publico. Nenhuma
+configuracao, tabela, flag ou credencial e alterada.
+
+Depois desse retorno, preparar copia congelada e ensaio SQL isolado. A ativacao
+continua bloqueada ate leitores, configuracao por execucao e PAD terem seus
+contratos exercitados. Nao executar o SQL 054 manualmente em producao nesta etapa.
