@@ -22,6 +22,7 @@ from regional_access import (
     observe_support_groups,
 )
 from security_hardening import is_safe_next_url
+from services.request_timing import timed_stage
 
 # Configuração de logging
 logging.basicConfig(level=logging.INFO)
@@ -103,6 +104,7 @@ class AuthAD:
             
             return None
     
+    @timed_stage('login_ad')
     def _buscar_dados_usuario_powershell(self, username: str, password: str) -> Optional[Dict]:
         """Consulta o AD nativo quando o bind LDAP da aplicação não é aceito."""
         script = r"""

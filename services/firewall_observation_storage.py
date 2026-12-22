@@ -59,7 +59,11 @@ def read(path=SOURCE_PATH):
     if not enabled():
         raise FirewallObservationError('conflito')
     _canonical(path)
-    return FirewallObservationRepository().read_published()
+    from services.http_read_snapshot import read_once
+    from services.request_timing import timed_stage
+    value = read_once('_firewall_published_snapshot', (SOURCE_PATH, CONFIG_PATH, REQUIRED_PATH),
+                      timed_stage('firewall_snapshot')(FirewallObservationRepository().read_published))
+    return deepcopy(value)
 
 
 def primary_counts(payload):
@@ -93,7 +97,12 @@ def publish(path, payload, publication):
         raise FirewallObservationError('conflito')
     if publication.primary:
         _canonical(path)
-        return FirewallObservationRepository().save(payload, expected_revision=publication.revision)
+        from services.http_read_snapshot import invalidate
+        invalidate('_firewall_published_snapshot')
+        try:
+            return FirewallObservationRepository().save(payload, expected_revision=publication.revision)
+        finally:
+            invalidate('_firewall_published_snapshot')
     temporary = None
     try:
         with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=publication.source.parent,

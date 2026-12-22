@@ -181,10 +181,11 @@ def prepare_snapshot(payload):
 def connect_collector(*, read_only=False):
     import psycopg
     from services.operational_postgres_credentials import read_collector_password
+    from services.request_timing import timed_stage
 
-    password = read_collector_password()
+    password = timed_stage('sql_credential')(read_collector_password)()
     try:
-        return psycopg.connect(
+        return timed_stage('sql_connect')(psycopg.connect)(
             host="127.0.0.1", port=5433, dbname="sentinel", user="sentinel_collector",
             password=password, connect_timeout=3, application_name="sentinel_firewall_shadow",
             options="-c search_path=pg_catalog" + (" -c default_transaction_read_only=on" if read_only else ""),
