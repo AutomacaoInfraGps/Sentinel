@@ -72,11 +72,11 @@ def _snapshot(rows, codes, captured):
     return LinkSnapshot(captured, hashlib.sha256(artifact).hexdigest(), tuple(sorted(codes)), rows, artifact)
 
 
-def prepare_link_snapshot(payload, captured_at):
+def prepare_link_snapshot(payload, captured_at, *, allow_no_observations=False):
     if not isinstance(captured_at, datetime) or captured_at.utcoffset() is None:
         raise SnapshotError('Publicacao de links exige horario com fuso.')
     entries = payload.get('regionais') if isinstance(payload, dict) else None
-    if not isinstance(entries, dict) or not entries:
+    if not isinstance(entries, dict) or (not entries and not allow_no_observations):
         raise SnapshotError('Catalogo regional invalido.')
     selected, bases = {'regionais': {}}, {}
     for code, entry in entries.items():
@@ -109,6 +109,8 @@ def prepare_link_snapshot(payload, captured_at):
             selected['regionais'][code]['links_internet_auto'].append(record)
             bases[(code, _identifier(item.get('id')))] = basis
     if not bases:
+        if allow_no_observations:
+            return None
         raise SnapshotError('Nenhum link com coleta confirmada. Banco e controle anteriores preservados.')
     catalog = build_link_catalog(_json(selected), 'UTC')
     rows = tuple((*row, bases[row[:2]]) for row in catalog.rows)
@@ -174,45 +176,52 @@ def inspect_link_snapshot(connection, snapshot):
 
 
 def write_link_snapshot(connection, snapshot):
-    changed = False
     with connection.cursor() as cursor:
         cursor.execute('SET TRANSACTION ISOLATION LEVEL READ COMMITTED')
         cursor.execute("SET LOCAL lock_timeout='1s'")
         cursor.execute("SET LOCAL statement_timeout='10s'")
         _identity(cursor)
-        cursor.execute('''LOCK TABLE operacional.regionais,operacional.links_internet,
+        from services.regional_structure_write_guard import require_legacy_server_writer
+        require_legacy_server_writer(cursor)
+        return write_link_snapshot_in_transaction(cursor, snapshot)
+
+
+def write_link_snapshot_in_transaction(cursor, snapshot):
+    """Write confirmed observations using the authority caller's existing transaction."""
+    changed = False
+    cursor.execute('''LOCK TABLE operacional.regionais,operacional.links_internet,
             operacional.sincronizacoes_links IN SHARE ROW EXCLUSIVE MODE''')
-        cursor.execute('SELECT codigo FROM operacional.regionais WHERE codigo=ANY(%s)',
+    cursor.execute('SELECT codigo FROM operacional.regionais WHERE codigo=ANY(%s)',
                        (list(snapshot.regional_codes),))
-        if {row[0] for row in cursor.fetchall()} != set(snapshot.regional_codes):
-            raise SnapshotError('Catalogo regional ainda nao sincronizado.')
-        for row in snapshot.rows:
-            digest = _row_digest(row)
-            cursor.execute(MARKER_SQL, row[:2])
-            marker = cursor.fetchone()
-            if marker and (marker[1] == digest or marker[0] > row[22]):
-                continue
-            if marker and marker[0] == row[22]:
-                raise SnapshotError('Observacoes conflitantes do mesmo link no mesmo instante.')
-            columns = (*COLUMNS, 'coleta_status_origem')
-            updates = ','.join(f'{key}=EXCLUDED.{key}' for key in columns[2:])
-            cursor.execute('INSERT INTO operacional.links_internet AS l (' + ','.join(columns) +
+    if {row[0] for row in cursor.fetchall()} != set(snapshot.regional_codes):
+        raise SnapshotError('Catalogo regional ainda nao sincronizado.')
+    for row in snapshot.rows:
+        digest = _row_digest(row)
+        cursor.execute(MARKER_SQL, row[:2])
+        marker = cursor.fetchone()
+        if marker and (marker[1] == digest or marker[0] > row[22]):
+            continue
+        if marker and marker[0] == row[22]:
+            raise SnapshotError('Observacoes conflitantes do mesmo link no mesmo instante.')
+        columns = (*COLUMNS, 'coleta_status_origem')
+        updates = ','.join(f'{key}=EXCLUDED.{key}' for key in columns[2:])
+        cursor.execute('INSERT INTO operacional.links_internet AS l (' + ','.join(columns) +
                            ',arquivo_origem_sha256,fuso_verificacao_legada,atualizado_no_banco_em) VALUES (' +
                            ','.join(['%s'] * len(columns)) + ",NULL,'UTC',CURRENT_TIMESTAMP) " +
                            'ON CONFLICT(codigo_regional,id_origem) DO UPDATE SET ' + updates +
                            ",arquivo_origem_sha256=NULL,fuso_verificacao_legada='UTC'," +
                            'presente_no_snapshot=true,atualizado_no_banco_em=CURRENT_TIMESTAMP ' +
                            'WHERE l.coletado_em IS NULL OR EXCLUDED.coletado_em >= l.coletado_em', row)
-            cursor.execute('''SELECT count(*) FROM operacional.links_internet
+        cursor.execute('''SELECT count(*) FROM operacional.links_internet
                 WHERE codigo_regional=%s AND id_origem=%s AND presente_no_snapshot''', row[:2])
-            if cursor.fetchone() != (1,):
-                raise SnapshotError('Link publicado nao confirmado no banco.')
-            cursor.execute('''INSERT INTO operacional.sincronizacoes_links
+        if cursor.fetchone() != (1,):
+            raise SnapshotError('Link publicado nao confirmado no banco.')
+        cursor.execute('''INSERT INTO operacional.sincronizacoes_links
                 (codigo_regional,id_origem,coletado_em,conteudo_sha256) VALUES (%s,%s,%s,%s)
                 ON CONFLICT(codigo_regional,id_origem) DO UPDATE SET coletado_em=EXCLUDED.coletado_em,
                 conteudo_sha256=EXCLUDED.conteudo_sha256,sincronizado_em=CURRENT_TIMESTAMP''',
                            (*row[:2], row[22], digest))
-            changed = True
+        changed = True
     return 'sincronizado' if changed else 'sem_alteracoes'
 
 
@@ -235,7 +244,8 @@ class LinkShadowWorker(ShadowWorker):
         while True:
             snapshot, logger = self.pending.get()
             try:
-                if shadow_enabled(CONFIG_PATH):
+                from services.regional_structure_storage import enabled
+                if shadow_enabled(CONFIG_PATH) and not enabled():
                     with connect_collector() as connection:
                         write_link_snapshot(connection, snapshot)
             except Exception as exc:
@@ -249,6 +259,9 @@ _worker = LinkShadowWorker()
 
 def publish_link_catalog(payload, source_path, logger):
     try:
+        from services.regional_structure_storage import enabled
+        if enabled():
+            return False
         if Path(source_path).resolve() != CATALOG_PATH.resolve():
             return False
         snapshot = prepare_link_snapshot(payload, datetime.now(timezone.utc))

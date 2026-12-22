@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import unittest
 
 from flask import Flask
+from services.request_timing import notification_timing
 
 from notification_center import (
     build_notifications, decorate_with_read_state, dismiss_notifications,
@@ -136,26 +137,32 @@ class FirewallLicenseNotificationTest(unittest.TestCase):
             '_current_user_groups': lambda: ['GGS_SUPORTE_NUTRICAR'],
             '_available_regional_codes': lambda: ['REG_NUTRICAR', 'REG_TLSV_POA'],
             '_reconcile_notification_servers': lambda records: records,
+            'fortimanager_vpn_reader': SimpleNamespace(project_records=lambda records, **kwargs: records),
             'can_operate_sentinel': lambda groups: False,
             '_notification_orphan_vpn_names': lambda records: set(),
             'build_notifications': build_notifications,
             'sort_notifications': sort_notifications,
             'load_alertad_notifications': lambda *args, **kwargs: [],
             'load_access_review_notifications': lambda *args, **kwargs: [],
-            '_mapa_carregar_cache': lambda: ({}, 0),
+            '_mapa_carregar_cache': lambda **kwargs: ({}, 0),
             '_mapa_refresh_esta_em_andamento': lambda: False,
             'decorate_with_read_state': lambda user, records: (records, len(records)),
-            'current_user': SimpleNamespace(get_id=lambda: 'user'), 'ENV_CONFIG': {},
+            'current_user': SimpleNamespace(get_id=lambda: 'user', is_authenticated=True), 'ENV_CONFIG': {},
             'current_app': app, 'jsonify': lambda value: value,
+            'notification_timing': notification_timing,
         }
         tree = ast.parse((ROOT / 'web_config.py').read_text(encoding='utf-8-sig'))
-        node = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == 'api_notifications')
-        node.decorator_list = []
-        exec(compile(ast.Module(body=[node], type_ignores=[]), 'web_config.py', 'exec'), namespace)
+        nodes = [node for node in tree.body if isinstance(node, ast.FunctionDef)
+                 and node.name in {'api_notifications', '_notification_payload', 'inject_initial_notifications'}]
+        for node in nodes:
+            node.decorator_list = []
+        exec(compile(ast.Module(body=nodes, type_ignores=[]), 'web_config.py', 'exec'), namespace)
         result = namespace['api_notifications']()
         self.assertEqual(len(result['notifications']), 1)
         self.assertEqual(result['notifications'][0]['regional'], 'REG_NUTRICAR')
         self.assertNotIn('FGT_POA', str(result))
+        initial = namespace['inject_initial_notifications']()['initial_notifications']()
+        self.assertIsNone(initial)
 
 
 if __name__ == '__main__':

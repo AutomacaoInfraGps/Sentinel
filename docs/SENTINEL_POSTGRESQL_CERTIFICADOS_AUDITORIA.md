@@ -17,8 +17,8 @@ Enviar somente o JSON resumido. Nao publicar o arquivo de origem no chat/Git.
 
 ## Contrato observado no codigo
 
-coleta_dados_acraby.py busca credenciais no cadastro/cofre, executa
-Invoke-Command no servidor alvo do coletor e consulta Cert:\LocalMachine\My
+coleta_dados_acraby.py lê a conta dedicada exclusivamente no cofre do Sentinel,
+executa Invoke-Command no Acrab e consulta Cert:\LocalMachine\My
 com filtro de Subject contendo galaxia. Portanto a tela nao representa todos
 os certificados do ambiente ou todos os repositorios/servidores. A auditoria
 nao executa/importa esse coletor nem verifica remotamente a cobertura.
@@ -79,3 +79,18 @@ restritas, simulacao tipada com digest, migracao e conferencia. Nenhuma
 migracao e aplicada pela auditoria. A carga conservadora 021 esta descrita em
 SENTINEL_POSTGRESQL_CERTIFICADOS_CARGA.md, ainda sem homologacao; nao ha
 sincronizacao automatica preparada para o legado.
+
+## Cadastro da credencial de coleta
+
+Execute com a identidade Windows do processo do Sentinel, no host e na instalação
+em que ele roda. Use o Python dessa instalação:
+
+```powershell
+python scripts/security/configure_certificate_collector.py
+python scripts/security/configure_certificate_collector.py --check
+```
+
+O cadastro solicita usuário e senha no terminal, grava ambos no cofre DPAPI
+e confirma a leitura. `--check` verifica o cofre sem consultar o Acrab.
+Para rotação, use `--replace-existing`. O coletor não usa a credencial regional
+e encerra se a credencial dedicada estiver ausente ou inacessível.

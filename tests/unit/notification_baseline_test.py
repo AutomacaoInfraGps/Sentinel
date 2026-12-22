@@ -1,12 +1,12 @@
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock
 
-import web_config
+from tests.unit.vpn_manager_only_test import load_function
 
 
 class NotificationBaselineTests(unittest.TestCase):
-    @patch.object(web_config, "_carregar_cache_dashboard")
-    def test_central_baseline_records_include_only_unresolved_differences(self, load_cache):
+    def test_central_baseline_records_include_only_unresolved_differences(self):
+        load_cache = MagicMock()
         load_cache.return_value = {
             "atualizado_em": "2026-09-22T15:00:00",
             "dispositivos": {
@@ -31,14 +31,18 @@ class NotificationBaselineTests(unittest.TestCase):
             },
         }
 
-        records = web_config._notification_central_admin_baseline_records()
+        function = load_function('_notification_central_admin_baseline_records', {
+            '_carregar_cache_dashboard': load_cache,
+            '_admin_leitura_sql': lambda payload, **kwargs: (payload, None),
+        })
+        records = function()
 
         self.assertEqual(["FortiManager", "FortiAnalyzer"], [item["nome"] for item in records])
         self.assertTrue(all(item["baseline_pending"] for item in records))
         self.assertTrue(all(item["status"] == "alerta" for item in records))
 
-    @patch.object(web_config, "_carregar_cache_dashboard")
-    def test_approved_central_baseline_does_not_create_notification_record(self, load_cache):
+    def test_approved_central_baseline_does_not_create_notification_record(self):
+        load_cache = MagicMock()
         load_cache.return_value = {
             "atualizado_em": "2026-09-22T15:00:00",
             "dispositivos": {
@@ -51,7 +55,11 @@ class NotificationBaselineTests(unittest.TestCase):
             },
         }
 
-        self.assertEqual([], web_config._notification_central_admin_baseline_records())
+        function = load_function('_notification_central_admin_baseline_records', {
+            '_carregar_cache_dashboard': load_cache,
+            '_admin_leitura_sql': lambda payload, **kwargs: (payload, None),
+        })
+        self.assertEqual([], function())
 
 
 if __name__ == "__main__":

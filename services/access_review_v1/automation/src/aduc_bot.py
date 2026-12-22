@@ -177,7 +177,7 @@ def capture_matrix(
         close(pid, ou_dialog)
     capture_script("Deny", deny_group, slots[6]["slot"])
 
-def capture_region(pid: int, region: dict, slots: list[dict], group: str, deny_group: str) -> None:
+def capture_region(pid: int, region: dict, slots: list[dict], group: str, deny_group: str, *, include_support=True, include_deny=True) -> None:
     title = region["secao"]
     if len(slots) != 5 or len(region["grupos_suporte_modelo"]) != 1 or len(region["ou_atual"]) != 1:
         raise ValueError(f"Regional fora do padrão de cinco capturas: {title}")
@@ -190,58 +190,60 @@ def capture_region(pid: int, region: dict, slots: list[dict], group: str, deny_g
     close(pid, group_dialog)
     close(pid, ou_dialog)
 
-    # 1 e 2: localização e membros. Em retomadas, não repete o que já existe.
-    location_exists = (ROOT / "dados" / "evidencias" / "ServidoresWindows" / f"{slots[0]['slot']}.png").exists()
-    members_exists = (ROOT / "dados" / "evidencias" / "ServidoresWindows" / f"{slots[1]['slot']}.png").exists()
-    listview = None
-    if not location_exists or not members_exists:
-        run_python("aduc_tree.py", pid, tree["hwnd"], "--select", "Galaxia.local/Galaxia/Grupos de Seguranca")
-        listview = only(children(main["hwnd"]), cls="SysListView32")
-    if not location_exists:
-        run_python("aduc_list.py", pid, listview["hwnd"], group)
-        capture(pid, slots[0]["slot"])
+    if include_support:
+        # 1 e 2: localização e membros. Em retomadas, não repete o que já existe.
+        location_exists = (ROOT / "dados" / "evidencias" / "ServidoresWindows" / f"{slots[0]['slot']}.png").exists()
+        members_exists = (ROOT / "dados" / "evidencias" / "ServidoresWindows" / f"{slots[1]['slot']}.png").exists()
+        listview = None
+        if not location_exists or not members_exists:
+            run_python("aduc_tree.py", pid, tree["hwnd"], "--select", "Galaxia.local/Galaxia/Grupos de Seguranca")
+            listview = only(children(main["hwnd"]), cls="SysListView32")
+        if not location_exists:
+            run_python("aduc_list.py", pid, listview["hwnd"], group)
+            capture(pid, slots[0]["slot"])
 
-    # 2: propriedades do grupo, aba Membros.
-    if not members_exists:
-        run_python("aduc_list.py", pid, listview["hwnd"], group, "--main-hwnd", main["hwnd"], "--open-properties")
-        props = wait_for(lambda: dialog(pid, group_dialog), group_dialog)
+        # 2: propriedades do grupo, aba Membros.
+        if not members_exists:
+            run_python("aduc_list.py", pid, listview["hwnd"], group, "--main-hwnd", main["hwnd"], "--open-properties")
+            props = wait_for(lambda: dialog(pid, group_dialog), group_dialog)
+            tab = only(children(props["hwnd"]), cls="SysTabControl32")
+            click_tab(tab["hwnd"], 120, 26)
+            time.sleep(0.5)
+            if user32.SendMessageW(tab["hwnd"], 0x130B, 0, 0) != 1:
+                raise RuntimeError(f"A aba Membros não foi selecionada em {group_dialog}")
+            capture(pid, slots[1]["slot"], props["hwnd"])
+            close(pid, group_dialog)
+
+        # 3: janela PowerShell real com a consulta Allow do grupo de suporte.
+        capture_script("Allow", group, slots[2]["slot"], ou_dn)
+
+    if include_deny:
+        # 4: segurança avançada da OU e regra Deny.
+        security_slot = slots[3]["slot"]
+        run_python("aduc_tree.py", pid, tree["hwnd"], "--select", tree_path(ou_dn), "--main-hwnd", main["hwnd"], "--open-properties")
+        props = wait_for(lambda: dialog(pid, ou_dialog), ou_dialog)
         tab = only(children(props["hwnd"]), cls="SysTabControl32")
-        click_tab(tab["hwnd"], 120, 26)
-        time.sleep(0.5)
-        if user32.SendMessageW(tab["hwnd"], 0x130B, 0, 0) != 1:
-            raise RuntimeError(f"A aba Membros não foi selecionada em {group_dialog}")
-        capture(pid, slots[1]["slot"], props["hwnd"])
-        close(pid, group_dialog)
+        click_tab(tab["hwnd"], 200, 10)
+        time.sleep(0.6)
+        if user32.SendMessageW(tab["hwnd"], 0x130B, 0, 0) != 3:
+            raise RuntimeError(f"A aba Segurança não foi selecionada em {ou_dialog}")
+        advanced = only(children(props["hwnd"]), cls="Button", title="A&vançadas")
+        click_button(advanced["hwnd"])
+        advanced_title = f"Configurações de Segurança Avançadas de {ou_name}"
+        adv = wait_for(lambda: dialog(pid, advanced_title), advanced_title)
+        stretch_security_dialog(adv["hwnd"], main["hwnd"])
+        time.sleep(0.6)
+        security_list = only(children(adv["hwnd"]), cls="SysListView32")
+        if not (ROOT / "dados" / "evidencias" / "ServidoresWindows" / f"{security_slot}.png").exists():
+            # As ACLs seguem a ordem canônica: a regra Deny explícita fica na
+            # primeira linha. A captura mostra somente essa entrada selecionada.
+            run_python("aduc_list.py", pid, security_list["hwnd"], deny_group, "--index", 0)
+            capture(pid, security_slot, adv["hwnd"])
+        close(pid, advanced_title)
+        close(pid, ou_dialog)
 
-    # 3: janela PowerShell real com a consulta Allow do grupo de suporte.
-    capture_script("Allow", group, slots[2]["slot"], ou_dn)
-
-    # 4: segurança avançada da OU e regra Deny.
-    security_slot = slots[3]["slot"]
-    run_python("aduc_tree.py", pid, tree["hwnd"], "--select", tree_path(ou_dn), "--main-hwnd", main["hwnd"], "--open-properties")
-    props = wait_for(lambda: dialog(pid, ou_dialog), ou_dialog)
-    tab = only(children(props["hwnd"]), cls="SysTabControl32")
-    click_tab(tab["hwnd"], 200, 10)
-    time.sleep(0.6)
-    if user32.SendMessageW(tab["hwnd"], 0x130B, 0, 0) != 3:
-        raise RuntimeError(f"A aba Segurança não foi selecionada em {ou_dialog}")
-    advanced = only(children(props["hwnd"]), cls="Button", title="A&vançadas")
-    click_button(advanced["hwnd"])
-    advanced_title = f"Configurações de Segurança Avançadas de {ou_name}"
-    adv = wait_for(lambda: dialog(pid, advanced_title), advanced_title)
-    stretch_security_dialog(adv["hwnd"], main["hwnd"])
-    time.sleep(0.6)
-    security_list = only(children(adv["hwnd"]), cls="SysListView32")
-    if not (ROOT / "dados" / "evidencias" / "ServidoresWindows" / f"{security_slot}.png").exists():
-        # As ACLs seguem a ordem canônica: a regra Deny explícita fica na
-        # primeira linha. A captura mostra somente essa entrada selecionada.
-        run_python("aduc_list.py", pid, security_list["hwnd"], deny_group, "--index", 0)
-        capture(pid, security_slot, adv["hwnd"])
-    close(pid, advanced_title)
-    close(pid, ou_dialog)
-
-    # 5: membros diretos do grupo de bloqueio na janela PowerShell real.
-    capture_script("Deny", deny_group, slots[4]["slot"])
+        # 5: membros diretos do grupo de bloqueio na janela PowerShell real.
+        capture_script("Deny", deny_group, slots[4]["slot"])
 
 
 def main() -> None:
@@ -254,6 +256,11 @@ def main() -> None:
     region = next((x for x in inventory["secoes"] if x["secao"] == args.secao), None)
     if not region:
         raise ValueError(f"Seção não encontrada: {args.secao}")
+    if region.get("tarefas"):
+        from dynamic_ad_capture import capture_dynamic
+        collection = json.loads((ROOT / "dados/execucoes/ServidoresWindows/Coleta-ServidoresWindows.json").read_text(encoding="utf-8-sig"))
+        capture_dynamic(args.pid, region, inventory, collection)
+        return
     if len(region["grupos_suporte_modelo"]) != 1 or len(region["grupos_bloqueio_na_imagem_modelo"]) != 1:
         raise ValueError(f"Grupos da seção não identificados de forma única: {args.secao}")
     collection = json.loads((ROOT / "dados" / "execucoes" / "ServidoresWindows" / "Coleta-ServidoresWindows.json").read_text(encoding="utf-8-sig"))

@@ -210,6 +210,9 @@ def write_link_catalog(connection, catalog, *, progress=None):
         cursor.execute("SET LOCAL statement_timeout='30s'")
         progress.phase = 'validacao_destino'
         _identity(cursor)
+        progress.phase = 'autoridade_regional'
+        from services.regional_structure_write_guard import require_legacy_server_writer
+        require_legacy_server_writer(cursor)
         progress.phase = 'bloqueio_tabelas'
         cursor.execute('LOCK TABLE operacional.regionais IN SHARE ROW EXCLUSIVE MODE')
         cursor.execute('LOCK TABLE operacional.links_internet IN ROW EXCLUSIVE MODE')

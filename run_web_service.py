@@ -94,6 +94,12 @@ def main():
             app.logger.warning('Nao foi possivel iniciar o espelhamento opcional de replicacao AD.')
 
         try:
+            from services.operational_notification_state import start_notification_state_sync_worker
+            start_notification_state_sync_worker(app.logger)
+        except Exception:
+            app.logger.warning('Nao foi possivel iniciar o espelhamento opcional do estado de notificacoes.')
+
+        try:
             from services.operational_switch_firmware import start_firmware_sync_worker
             start_firmware_sync_worker(app.logger)
         except Exception:
@@ -110,6 +116,120 @@ def main():
             start_ap_radio_sync_worker(app.logger)
         except Exception:
             app.logger.warning('Nao foi possivel iniciar o espelhamento opcional dos radios UniFi.')
+
+        try:
+            from services.operational_server_connectivity import start_server_connectivity_sync_worker
+            start_server_connectivity_sync_worker(app.logger)
+        except Exception:
+            app.logger.warning('Nao foi possivel iniciar o espelhamento opcional de conectividade dos servidores.')
+
+        try:
+            from services.operational_fortimanager_vpns import start_fortimanager_vpn_sync_worker
+            start_fortimanager_vpn_sync_worker(app.logger)
+        except Exception:
+            app.logger.warning('Nao foi possivel iniciar o espelhamento opcional das VPNs FortiManager.')
+
+        try:
+            from services.server_connectivity_reader import start_reader
+            start_reader(app.logger)
+        except Exception:
+            app.logger.warning('Nao foi possivel iniciar a leitura opcional de conectividade dos servidores.')
+
+        try:
+            from services.server_catalog_reader import start_reader as start_server_catalog_reader
+            start_server_catalog_reader(app.logger)
+        except Exception:
+            app.logger.warning('Nao foi possivel iniciar a leitura opcional do cadastro de servidores.')
+
+        try:
+            from services.replication_reader import start_reader as start_replication_reader
+            start_replication_reader(app.logger)
+        except Exception:
+            app.logger.warning('Nao foi possivel iniciar a leitura opcional de replicacao; cache local preservado.')
+
+        try:
+            from services.admin_reader import start_reader as start_admin_reader
+            start_admin_reader(app.logger)
+        except Exception:
+            app.logger.warning('Nao foi possivel iniciar a leitura opcional de admins; cache local preservado.')
+
+        try:
+            from services.regional_metadata_reader import start_reader as start_regional_metadata_reader
+            start_regional_metadata_reader(app.logger)
+        except Exception:
+            app.logger.warning('Nao foi possivel iniciar a leitura opcional de metadados regionais; cadastro local preservado.')
+
+        try:
+            from services.switch_firmware_reader import start_reader as start_switch_firmware_reader
+            start_switch_firmware_reader(app.logger)
+        except Exception:
+            app.logger.warning('Nao foi possivel iniciar a leitura opcional do inventario de firmware; fonte local preservada.')
+
+        try:
+            from services.sla_contacts_reader import start_reader as start_sla_contacts_reader
+            start_sla_contacts_reader(app.logger)
+        except Exception:
+            app.logger.warning('Nao foi possivel iniciar a leitura opcional do cadastro de contatos; planilha local preservada.')
+
+        try:
+            from services.vm_catalog_reader import start_reader as start_vm_catalog_reader
+            start_vm_catalog_reader(app.logger)
+        except Exception:
+            app.logger.warning('Nao foi possivel iniciar a leitura opcional do cadastro de VMs; fonte local preservada.')
+
+        try:
+            from services.certificate_reader import start_reader as start_certificate_reader
+            start_certificate_reader(app.logger)
+        except Exception:
+            app.logger.warning('Nao foi possivel iniciar a leitura opcional de certificados; relatorio local preservado.')
+
+        try:
+            from services.notification_state_reader import start_reader as start_notification_state_reader
+            start_notification_state_reader(app.logger)
+        except Exception:
+            app.logger.warning('Nao foi possivel iniciar a leitura opcional do estado do sino; JSON local preservado.')
+
+        try:
+            from services.fortimanager_vpn_reader import start_reader as start_fortimanager_vpn_reader
+            start_fortimanager_vpn_reader(app.logger)
+        except Exception:
+            app.logger.warning('Nao foi possivel iniciar a leitura opcional de VPNs FortiManager; fallback local preservado.')
+
+        try:
+            from services.switch_reader import start_reader as start_switch_reader
+            start_switch_reader(app.logger)
+        except Exception:
+            app.logger.warning('Nao foi possivel iniciar a leitura opcional de switches; fallback local preservado.')
+
+        try:
+            from services.link_reader import start_reader as start_link_reader
+            start_link_reader(app.logger)
+        except Exception:
+            app.logger.warning('Nao foi possivel iniciar a leitura opcional de links; fallback local preservado.')
+
+        try:
+            from services.firewall_reader import start_reader as start_firewall_reader
+            start_firewall_reader(app.logger)
+        except Exception:
+            app.logger.warning('Nao foi possivel iniciar a leitura opcional de firewalls; fallback local preservado.')
+
+        try:
+            from services.ap_reader import start_reader as start_ap_reader
+            start_ap_reader(app.logger)
+        except Exception:
+            app.logger.warning('Nao foi possivel iniciar a leitura opcional de antenas; fallback local preservado.')
+
+        try:
+            from services.wlan_reader import start_reader as start_wlan_reader
+            start_wlan_reader(app.logger)
+        except Exception:
+            app.logger.warning('Nao foi possivel iniciar a validacao opcional de WLANs; fallback local preservado.')
+
+        try:
+            from services.ap_radio_reader import start_reader as start_ap_radio_reader
+            start_ap_radio_reader(app.logger)
+        except Exception:
+            app.logger.warning('Nao foi possivel iniciar a validacao opcional RF; fallback local preservado.')
 
         try:
             import gerenciador_atualizacoes

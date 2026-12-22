@@ -1,5 +1,5 @@
 ﻿[CmdletBinding()]
-param([Parameter(Mandatory)][ValidateSet('windows','linux','admanager','firewalls')][string]$Area,[switch]$SomenteMontagem)
+param([Parameter(Mandatory)][ValidateSet('windows','linux','admanager','firewalls')][string]$Area,[switch]$SomenteMontagem,[ValidateSet('evidencias','xlsx','ambos')][string]$SaidaAD='ambos')
 $ErrorActionPreference = 'Stop'
 $Root = $env:SENTINEL_ACCESS_REVIEW_HOME
 $CodeRoot = $env:SENTINEL_ACCESS_REVIEW_CODE
@@ -22,7 +22,11 @@ function Set-ReviewProgress {
 
 Set-ReviewProgress -Stage 'preparing' -Percent 3
 if ($Area -eq 'windows') {
-    & (Join-Path $CodeRoot 'src\Testar-ServidoresWindows.ps1') -Modo Completo -SomenteMontagem:$SomenteMontagem
+    if ($SomenteMontagem -and -not (Test-Path -LiteralPath (Join-Path $Root 'dados\execucoes\ServidoresWindows\Resultado-AD-V2.json'))) {
+        & (Join-Path $CodeRoot 'src\Testar-ServidoresWindows.ps1') -Modo Completo -SomenteMontagem
+    } else {
+        & (Join-Path $CodeRoot 'Executar-AD-V2.ps1') -SomenteMontagem:$SomenteMontagem -SaidaAD $SaidaAD
+    }
     return
 }
 $Names = @{linux='Linux';admanager='ADManager';firewalls='Firewalls'}
@@ -42,6 +46,10 @@ $Model = Join-Path $Root "modelos\$ModelName"
 $Output = Join-Path $OutputDir ("Revisao-$Area-" + (Get-Date -Format 'yyyyMMdd-HHmmss-fff') + '.docx')
 $RenderArgs = @((Join-Path $CodeRoot "src\render_auditoria_$Area.py"),$Model,$Evidence,$Output)
 if ($Area -eq 'firewalls') { $RenderArgs += @('--result',(Join-Path $OutputDir 'Resultado-AuditoriaFirewalls.json')) }
+if ($Area -eq 'admanager') {
+    $metadataPath=Join-Path $OutputDir 'Resultado-AuditoriaADManager.json'
+    if(Test-Path -LiteralPath $metadataPath){$RenderArgs += @('--dados',$metadataPath)}
+}
 Set-ReviewProgress -Stage 'assembling' -Percent 84
 & $Python @RenderArgs
 if ($LASTEXITCODE -ne 0) { throw 'A montagem do documento falhou.' }

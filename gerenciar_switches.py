@@ -24,6 +24,8 @@ from typing import Dict, List, Optional
 from pathlib import Path
 from utils_paths import get_file_path
 from core.environment_loader import EnvironmentConfigError, load_environment_file
+from services import switch_metadata_storage
+from services.switch_metadata_repository import SwitchMetadataError
 
 
 _ORIGINAL_PRINT = builtins.print
@@ -103,6 +105,16 @@ class GerenciadorSwitches:
         # Carrega configurações
         self._carregar_config()
 
+        from services import switch_observation_storage
+        from services.switch_observation_repository import SwitchObservationError
+        try:
+            if switch_observation_storage.enabled():
+                self._carregar_switches_sql()
+                return
+        except (SwitchObservationError, SwitchMetadataError):
+            print('Inventario SQL de switches indisponivel. Nenhum fallback local foi utilizado.')
+            return
+
         # Tenta carregar dados dos switches pela API (mais atualizado)
         # Se falhar, volta para XLSX (fallback automático)
         sucesso_api = self._carregar_switches_api()
@@ -114,7 +126,22 @@ class GerenciadorSwitches:
         # Atualiza todos os IPs para o formato correto
         self.atualizar_ips()
 
+    def _carregar_switches_sql(self):
+        cache = self._carregar_status_cache()
+        metadata = self._carregar_metadados()
+        switches, groups = [], {}
+        for name, record in cache.items():
+            item = dict(record, host=name)
+            self._aplicar_metadados(item, metadata)
+            switches.append(item)
+            groups.setdefault(item.get('regional') or 'SEM_REGIONAL', []).append(item)
+        self._resolver_cores_regionais(switches)
+        self.switches, self.regionais = switches, groups
+
     def _carregar_status_cache(self):
+        from services import switch_observation_storage as storage
+        if storage.enabled():
+            return storage.read(self.status_cache_file).payload
         try:
             if self.status_cache_file.exists():
                 with open(self.status_cache_file, 'r', encoding='utf-8') as f:
@@ -124,7 +151,11 @@ class GerenciadorSwitches:
             print(f"⚠️ Erro ao carregar cache de status dos switches: {e}")
         return {}
 
-    def _salvar_status_cache(self, cache, *, full_inventory=False):
+    def _salvar_status_cache(self, cache, *, full_inventory=False, publication=None):
+        from services import switch_observation_storage as storage
+        if storage.enabled():
+            storage.publish(self.status_cache_file, cache, publication, full_inventory=full_inventory)
+            return
         descriptor = None
         temporary_file = None
         try:
@@ -194,10 +225,19 @@ class GerenciadorSwitches:
             "maintenance_type": switch_info.get("maintenance_type"),
             "maintenanceid": switch_info.get("maintenanceid"),
             "maintenance_scope": switch_info.get("maintenance_scope"),
+            "local_only": switch_info.get("local_only", False),
         }
 
-    def _persistir_status_switch(self, switch_info):
+    def _persistir_status_switch(self, switch_info, *, publication=None):
         if not switch_info or not switch_info.get("host"):
+            return
+
+        from services import switch_observation_storage as storage
+        if storage.enabled():
+            # Manual model/CORE/location changes already belong to metadata SQL.
+            if publication is not None:
+                self._salvar_status_cache({switch_info['host']: self._status_cache_entry(switch_info)},
+                                         publication=publication)
             return
 
         cache = self._carregar_status_cache()
@@ -213,6 +253,8 @@ class GerenciadorSwitches:
         return f"host:{host}" if host else ""
 
     def _carregar_metadados(self):
+        if switch_metadata_storage.enabled():
+            return switch_metadata_storage.read(self.metadata_file)
         try:
             if self.metadata_file.exists():
                 with open(self.metadata_file, "r", encoding="utf-8") as arquivo:
@@ -223,6 +265,9 @@ class GerenciadorSwitches:
         return {}
 
     def _salvar_metadados(self, dados):
+        if (isinstance(dados, switch_metadata_storage.MetadataDocument)
+                or switch_metadata_storage.enabled()):
+            return switch_metadata_storage.save(self.metadata_file, dados)
         descriptor = None
         temporary_file = None
         try:
@@ -286,15 +331,32 @@ class GerenciadorSwitches:
                     print(f"[AVISO] Mais de um CORE manual encontrado na regional {regional}.")
 
     def obter_switch(self, host_name):
+        switch = self._obter_switch_inventariado(host_name)
+        if switch is not None and switch_metadata_storage.enabled():
+            return switch_metadata_storage.project([switch])[0]
+        return switch
+
+    def _obter_switch_inventariado(self, host_name):
+        from services import switch_observation_storage
+        primary = switch_observation_storage.enabled()
+        if primary:
+            self._carregar_switches_sql()
+            exact = [item for item in self.switches if item.get('host') == host_name]
+            if len(exact) == 1:
+                return exact[0]
         alvo = str(host_name or "").strip().casefold()
-        return next((switch for switch in self.switches if alvo in {
+        matches = [switch for switch in self.switches if alvo in {
             str(switch.get("host") or "").strip().casefold(),
             str(switch.get("zabbix_host") or "").strip().casefold(),
             str(switch.get("zabbix_name") or "").strip().casefold(),
-        }), None)
+        }]
+        if primary and len(matches) > 1:
+            from services.switch_observation_repository import SwitchObservationError
+            raise SwitchObservationError('conflito')
+        return matches[0] if matches else None
 
     def atualizar_metadados(self, host_name, modelo="", local="", is_core=False):
-        switch_info = self.obter_switch(host_name)
+        switch_info = self._obter_switch_inventariado(host_name)
         if not switch_info:
             raise ValueError(f"Switch nao encontrado: {host_name}")
 
@@ -311,10 +373,17 @@ class GerenciadorSwitches:
         }
         with self._metadata_lock:
             metadados = self._carregar_metadados()
+            anterior = (metadados.get(self._metadata_key(switch_info)) or
+                        metadados.get(f"host:{str(switch_info.get('host') or '').strip().casefold()}") or {})
+            registro = {**anterior, **registro}
             if registro["is_core"]:
                 regional = self._normalizar_regional_core(switch_info.get("regional"))
+                candidatos = self.switches
+                if isinstance(metadados, switch_metadata_storage.MetadataDocument):
+                    candidatos = [self._aplicar_metadados(dict(item), metadados)
+                                  for item in self.switches if item is not switch_info]
                 outro_core = next((
-                    switch for switch in self.switches
+                    switch for switch in candidatos
                     if switch is not switch_info
                     and self._normalizar_regional_core(switch.get("regional")) == regional
                     and bool(switch.get("is_core"))
@@ -348,11 +417,12 @@ class GerenciadorSwitches:
 
         efetivos = {}
         alterados = []
+        atualizacoes = []
         with self._metadata_lock:
             metadados = self._carregar_metadados()
             mudou = False
             for host, modelo_detectado in modelos.items():
-                switch_info = self.obter_switch(host) or {"host": host}
+                switch_info = self._obter_switch_inventariado(host) or {"host": host}
                 chave = self._metadata_key(switch_info)
                 host_key = f"host:{str(switch_info.get('host') or host).strip().casefold()}"
                 registro = dict(metadados.get(chave) or metadados.get(host_key) or {})
@@ -367,8 +437,7 @@ class GerenciadorSwitches:
                 if modelo_manual:
                     efetivos[host] = modelo_salvo
                     if switch_info.get("host"):
-                        switch_info["modelo"] = modelo_salvo
-                        switch_info["modelo_source"] = "manual"
+                        atualizacoes.append((switch_info, modelo_salvo, "manual"))
                     continue
 
                 registro.update({
@@ -385,14 +454,17 @@ class GerenciadorSwitches:
                 mudou = True
                 efetivos[host] = modelo_detectado
                 if switch_info.get("host"):
-                    switch_info["modelo"] = modelo_detectado
-                    switch_info["modelo_source"] = "firmware"
+                    atualizacoes.append((switch_info, modelo_detectado, "firmware"))
                     alterados.append(switch_info)
 
             if mudou:
                 self._salvar_metadados(metadados)
+            for switch_info, modelo, origem in atualizacoes:
+                switch_info["modelo"] = modelo
+                switch_info["modelo_source"] = origem
 
-        if alterados:
+        from services import switch_observation_storage as storage
+        if alterados and not storage.enabled():
             cache = self._carregar_status_cache()
             for switch_info in alterados:
                 cache[switch_info["host"]] = self._status_cache_entry(switch_info)
@@ -848,6 +920,10 @@ class GerenciadorSwitches:
     
     def _carregar_switches(self):
         """Carrega dados dos switches do Excel"""
+        from services.switch_observation_repository import SwitchObservationError
+        from services import switch_observation_storage
+        if switch_observation_storage.enabled():
+            return self._carregar_switches_sql()
         try:
             status_cache = self._carregar_status_cache()
 
@@ -879,6 +955,7 @@ class GerenciadorSwitches:
             # Lê a planilha
             df = pd.read_excel(self.arquivo_excel, sheet_name="Switches", header=2)
             df.columns = df.columns.str.strip()
+            metadados = self._carregar_metadados()
             
             # Processa os dados
             self.switches = []
@@ -994,7 +1071,7 @@ class GerenciadorSwitches:
                     switch["warning_problemas"] = status_salvo.get("warning_problemas") or []
                     switch["warning_resumo"] = status_salvo.get("warning_resumo")
 
-                self._aplicar_metadados(switch)
+                self._aplicar_metadados(switch, metadados)
 
                 self.switches.append(switch)
                                 
@@ -1006,6 +1083,8 @@ class GerenciadorSwitches:
             self._resolver_cores_regionais(self.switches)
             print(f"✅ Carregados {len(self.switches)} switches de {len(self.regionais)} regionais")
 
+        except (SwitchMetadataError, SwitchObservationError):
+            raise
         except Exception as e:
             print(f"Erro ao carregar switches: {str(e)}")
 
@@ -1016,12 +1095,17 @@ class GerenciadorSwitches:
 
     def _carregar_switches_api_unlocked(self):
         """Carrega switches diretamente da API Zabbix (sem XLSX)"""
+        from services import switch_observation_storage as storage
+        from services.switch_observation_repository import SwitchObservationError
+        publication = storage.begin(self.status_cache_file) if storage.enabled() else None
         try:
             print("📡 Carregando switches da API Zabbix...")
 
             if not self.auth_token:
                 if not self.autenticar():
                     print("❌ Falha ao autenticar. Retornando para fallback XLSX...")
+                    if publication is not None:
+                        raise SwitchObservationError()
                     return False
 
             switches_novos = []
@@ -1065,6 +1149,8 @@ class GerenciadorSwitches:
             hosts = sorted(hosts_por_id.values(), key=lambda item: str(item.get("name") or item.get("host") or ""))
             if not hosts:
                 print("⚠️ Nenhum host de switch retornado pela API Zabbix.")
+                if publication is not None:
+                    raise SwitchObservationError()
                 return False
 
             hostids = [host["hostid"] for host in hosts]
@@ -1142,17 +1228,25 @@ class GerenciadorSwitches:
                 switches_novos.append(switch)
                 regionais_novas.setdefault(regional_name, []).append(switch)
             self._resolver_cores_regionais(switches_novos)
+            if publication is not None and not switches_novos:
+                raise SwitchObservationError('dados_invalidos')
+            if publication is not None and len({item['host'] for item in switches_novos}) != len(switches_novos):
+                raise SwitchObservationError('conflito')
             self.switches = switches_novos
             self.regionais = regionais_novas
             self._salvar_status_cache({
                 switch["host"]: self._status_cache_entry(switch)
                 for switch in switches_novos
                 if switch.get("host")
-            }, full_inventory=True)
+            }, full_inventory=True, **({'publication': publication} if publication is not None else {}))
             print(f"✅ Carregados {len(self.switches)} switches de {len(self.regionais)} regionais (via API)")
             return True
 
+        except (SwitchMetadataError, SwitchObservationError):
+            raise
         except Exception as e:
+            if publication is not None:
+                raise SwitchObservationError() from None
             print(f"❌ Erro ao carregar switches da API: {str(e)}")
             print("⚠️  Retornando para fallback XLSX...")
             return False
@@ -1407,12 +1501,17 @@ class GerenciadorSwitches:
 
     def verificar_switch(self, host_name):
         """Verifica o status de um switch específico"""
+        from services import switch_observation_storage as storage
+        from services.switch_observation_repository import SwitchObservationError
+        publication = storage.begin(self.status_cache_file) if storage.enabled() else None
         try:
             print(f"🔍 Verificando switch: {host_name}")
             
             # Encontra o switch na lista pelo nome
             switch_info = None
-            for switch in self.switches:
+            candidates = (self.switches if publication is None else
+                          [dict(item, host=name) for name, item in publication.previous.items()])
+            for switch in candidates:
                 if switch["host"] == host_name:
                     switch_info = switch
                     break
@@ -1518,7 +1617,7 @@ class GerenciadorSwitches:
                 switch_info["status_details"] = f"Host Excel: {host_name} | IP: {switch_info.get('ip') or 'N/A'}"
                 switch_info["warning_problemas"] = []
                 switch_info["warning_resumo"] = None
-                self._persistir_status_switch(switch_info)
+                self._persistir_status_switch(switch_info, **({'publication': publication} if publication is not None else {}))
                 
                 return {
                     "status": "não encontrado",
@@ -1693,7 +1792,7 @@ class GerenciadorSwitches:
             if zabbix_name != host_name:
                 switch_info["zabbix_name"] = zabbix_name
 
-            self._persistir_status_switch(switch_info)
+            self._persistir_status_switch(switch_info, **({'publication': publication} if publication is not None else {}))
             
             return {
                 "status": status,
@@ -1710,6 +1809,8 @@ class GerenciadorSwitches:
                 }
             }
             
+        except (SwitchObservationError, SwitchMetadataError):
+            raise
         except Exception as e:
             print(f"❌ Erro ao verificar switch {host_name}: {str(e)}")
             if 'switch_info' in locals() and switch_info:
@@ -1719,7 +1820,7 @@ class GerenciadorSwitches:
                 switch_info["status_details"] = str(e)
                 switch_info["warning_problemas"] = []
                 switch_info["warning_resumo"] = None
-                self._persistir_status_switch(switch_info)
+                self._persistir_status_switch(switch_info, **({'publication': publication} if publication is not None else {}))
 
             return {
                 "status": "erro",
@@ -1736,6 +1837,9 @@ class GerenciadorSwitches:
             max_switches: Número máximo de switches a verificar (None = todos)
             progress_callback: Callback opcional chamado a cada switch concluído
         """
+        from services import switch_observation_storage
+        if switch_observation_storage.enabled():
+            self._carregar_switches_sql()
         resultados = {}
         
         # Filtra switches desconhecidos primeiro
@@ -1767,6 +1871,9 @@ class GerenciadorSwitches:
     
     def verificar_regional(self, regional, progress_callback=None):
         """Verifica o status de todos os switches de uma regional"""
+        from services import switch_observation_storage
+        if switch_observation_storage.enabled():
+            self._carregar_switches_sql()
         if regional not in self.regionais:
             return {"error": f"Regional {regional} não encontrada"}
         
@@ -1789,10 +1896,17 @@ class GerenciadorSwitches:
     
     def listar_regionais(self):
         """Lista todas as regionais com switches"""
+        from services import switch_observation_storage
+        if switch_observation_storage.enabled():
+            self._carregar_switches_sql()
         return list(self.regionais.keys())
     
     def obter_switches_regional(self, regional):
         """Obtém todos os switches de uma regional"""
+        from services import switch_observation_storage
+        if switch_observation_storage.enabled():
+            self._carregar_switches_sql()
+            return list(self.regionais.get(regional, []))
         switches = self.regionais.get(regional, [])
         
         # Garante que todos os IPs estão convertidos corretamente
@@ -1801,7 +1915,7 @@ class GerenciadorSwitches:
             if switch.get("ip") and "." not in switch.get("ip", ""):
                 switch["ip"] = self._converter_ip_numerico(switch["ip"])
                 
-        return switches
+        return switch_metadata_storage.project(switches) if switch_metadata_storage.enabled() else switches
         
     def atualizar_ips(self):
         """Atualiza todos os IPs para o formato correto"""

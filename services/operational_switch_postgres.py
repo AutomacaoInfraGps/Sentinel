@@ -10,7 +10,7 @@ from pathlib import Path
 import tempfile
 
 from core.secret_store import _InterprocessFileLock
-from scripts.database.import_switch_catalog import SOURCE, _load, build_switch_catalog
+from scripts.database.import_switch_catalog import SOURCE, _load, _aliases, build_switch_catalog
 from services.operational_postgres import (
     PROJECT_ROOT, SOURCE_TIMEZONE, ShadowWorker, SnapshotError, _identity,
     _safe_warning, connect_collector, shadow_enabled,
@@ -46,7 +46,7 @@ class SwitchSnapshot:
                 'sem_data_de_observacao': sum(row[16] is None for row in self.rows)}
 
 
-def prepare_switch_snapshot(cache, regions, published_at, full_inventory):
+def prepare_switch_snapshot(cache, regions, published_at, full_inventory, *, allow_empty=False):
     if (not isinstance(published_at, datetime) or published_at.utcoffset() is None
             or type(full_inventory) is not bool):
         raise SnapshotError('Publicacao de switches exige horario com fuso e tipo explicito.')
@@ -69,13 +69,18 @@ def prepare_switch_snapshot(cache, regions, published_at, full_inventory):
         safe_cache[name] = safe
     cache_bytes = json.dumps(safe_cache, sort_keys=True, ensure_ascii=True).encode()
     region_bytes = json.dumps(safe_regions, sort_keys=True, ensure_ascii=True).encode()
-    catalog = build_switch_catalog(cache_bytes, region_bytes, SOURCE_TIMEZONE)
+    if not safe_cache and allow_empty is True:
+        regional_codes, _ = _aliases(safe_regions)
+        rows = ()
+    else:
+        catalog = build_switch_catalog(cache_bytes, region_bytes, SOURCE_TIMEZONE)
+        regional_codes, rows = catalog.regional_codes, catalog.rows
     published_at = published_at.astimezone(timezone.utc)
     artifact = json.dumps({'version': 1, 'published_at': published_at.isoformat(),
                            'full_inventory': full_inventory, 'cache': safe_cache, 'regionals': safe_regions},
                           sort_keys=True, ensure_ascii=True, separators=(',', ':')).encode()
     return SwitchSnapshot(published_at, hashlib.sha256(artifact).hexdigest(), full_inventory,
-                          catalog.regional_codes, catalog.rows, artifact)
+                          regional_codes, rows, artifact)
 
 
 def load_switch_publication(path=PUBLICATION_PATH):
@@ -131,63 +136,72 @@ def inspect_switch_snapshot(connection, snapshot):
 
 
 def write_switch_snapshot(connection, snapshot):
+    from services.switch_observation_write_guard import require_legacy_switch_writer
     with connection.cursor() as cursor:
         cursor.execute('SET TRANSACTION ISOLATION LEVEL READ COMMITTED')
         cursor.execute("SET LOCAL lock_timeout='1s'")
         cursor.execute("SET LOCAL statement_timeout='10s'")
         _identity(cursor)
-        cursor.execute('''LOCK TABLE operacional.regionais,operacional.switches,
-            operacional.sincronizacoes_switches IN SHARE ROW EXCLUSIVE MODE''')
-        cursor.execute(MARKER_SQL)
-        current = cursor.fetchone()
-        if current and current[1] == snapshot.digest:
-            return 'sem_alteracoes'
-        if current and current[0] > snapshot.published_at:
-            return 'publicacao_antiga_ignorada'
-        if current and current[0] == snapshot.published_at:
-            raise SnapshotError('Publicacoes conflitantes no mesmo horario.')
-        cursor.execute('SELECT codigo FROM operacional.regionais WHERE codigo=ANY(%s)',
-                       (list(snapshot.regional_codes),))
-        if {row[0] for row in cursor.fetchall()} != set(snapshot.regional_codes):
-            raise SnapshotError('Catalogo regional ainda nao sincronizado. Publicacao cancelada.')
-        if snapshot.full_inventory:
-            cursor.execute("UPDATE operacional.switches SET presente_no_snapshot=false WHERE fonte=%s AND presente_no_snapshot", (SOURCE,))
-        for row in snapshot.rows:
-            # Maintenance and alert counts follow the same observation as status.
-            newer = '(s.ultima_verificacao IS NULL OR EXCLUDED.ultima_verificacao >= s.ultima_verificacao)'
-            observations = ('status', 'ultima_verificacao', 'em_manutencao', 'maintenance_status',
-                            'maintenance_type', 'maintenance_id', 'maintenance_scope', 'alertas_ativos')
-            observation_updates = ','.join(f'{key}=CASE WHEN {newer} THEN EXCLUDED.{key} ELSE s.{key} END'
-                                           for key in observations)
-            cursor.execute('''INSERT INTO operacional.switches AS s
-                (fonte,tipo_origem,id_origem,nome,zabbix_host,zabbix_nome,codigo_regional,
-                 regional_origem,vinculo_regional,endereco,ip,modelo,modelo_origem,localizacao,
-                 is_core,core_origem,status,ultima_verificacao,em_manutencao,maintenance_status,
-                 maintenance_type,maintenance_id,maintenance_scope,alertas_ativos,
-                 arquivo_origem_sha256,catalogo_regionais_sha256,presente_no_snapshot,atualizado_no_banco_em)
-                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,NULL,NULL,true,CURRENT_TIMESTAMP)
-                ON CONFLICT(fonte,tipo_origem,id_origem) DO UPDATE SET
-                 nome=EXCLUDED.nome,zabbix_host=EXCLUDED.zabbix_host,zabbix_nome=EXCLUDED.zabbix_nome,
-                 codigo_regional=EXCLUDED.codigo_regional,regional_origem=EXCLUDED.regional_origem,
-                 vinculo_regional=EXCLUDED.vinculo_regional,endereco=EXCLUDED.endereco,ip=EXCLUDED.ip,
-                 modelo=EXCLUDED.modelo,modelo_origem=EXCLUDED.modelo_origem,localizacao=EXCLUDED.localizacao,
-                 is_core=EXCLUDED.is_core,core_origem=EXCLUDED.core_origem,presente_no_snapshot=true,
-                 arquivo_origem_sha256=NULL,catalogo_regionais_sha256=NULL,
-                 atualizado_no_banco_em=CURRENT_TIMESTAMP,''' + observation_updates, (SOURCE, *row))
-        cursor.execute('''SELECT count(*) FROM operacional.switches WHERE fonte=%s AND presente_no_snapshot
-            AND (tipo_origem,id_origem) IN (SELECT * FROM unnest(%s::text[],%s::text[]))''',
-            (SOURCE, [row[0] for row in snapshot.rows], [row[1] for row in snapshot.rows]))
-        if cursor.fetchone() != (len(snapshot.rows),):
-            raise SnapshotError('Contagem dos switches publicados divergente.')
-        if snapshot.full_inventory:
-            cursor.execute(COUNTS_SQL)
-            if cursor.fetchone()[0] != len(snapshot.rows):
-                raise SnapshotError('Contagem do inventario completo divergente.')
-        cursor.execute('''INSERT INTO operacional.sincronizacoes_switches
-            (fonte,publicado_em,conteudo_sha256,inventario_completo) VALUES (%s,%s,%s,%s)
-            ON CONFLICT(fonte) DO UPDATE SET publicado_em=EXCLUDED.publicado_em,
-            conteudo_sha256=EXCLUDED.conteudo_sha256,inventario_completo=EXCLUDED.inventario_completo,
-            sincronizado_em=CURRENT_TIMESTAMP''', (SOURCE, snapshot.published_at, snapshot.digest, snapshot.full_inventory))
+        require_legacy_switch_writer(cursor)
+        return write_switch_snapshot_in_transaction(cursor, snapshot)
+
+
+def write_switch_snapshot_in_transaction(cursor, snapshot, *, reset_local=False):
+    """Caller owns READ COMMITTED, identity and the cooperative switch fence."""
+    cursor.execute('''LOCK TABLE operacional.regionais,operacional.switches,
+        operacional.sincronizacoes_switches IN SHARE ROW EXCLUSIVE MODE''')
+    cursor.execute(MARKER_SQL)
+    current = cursor.fetchone()
+    if current and current[1] == snapshot.digest:
+        return 'sem_alteracoes'
+    if current and current[0] > snapshot.published_at:
+        return 'publicacao_antiga_ignorada'
+    if current and current[0] == snapshot.published_at:
+        raise SnapshotError('Publicacoes conflitantes no mesmo horario.')
+    cursor.execute('SELECT codigo FROM operacional.regionais WHERE codigo=ANY(%s)',
+                   (list(snapshot.regional_codes),))
+    if {row[0] for row in cursor.fetchall()} != set(snapshot.regional_codes):
+        raise SnapshotError('Catalogo regional ainda nao sincronizado. Publicacao cancelada.')
+    if snapshot.full_inventory:
+        cursor.execute("UPDATE operacional.switches SET presente_no_snapshot=false WHERE fonte=%s AND presente_no_snapshot", (SOURCE,))
+    for row in snapshot.rows:
+        # Maintenance and alert counts follow the same observation as status.
+        newer = '(s.ultima_verificacao IS NULL OR EXCLUDED.ultima_verificacao >= s.ultima_verificacao)'
+        if reset_local:
+            newer = '(' + newer + " OR (EXCLUDED.tipo_origem='local' AND EXCLUDED.ultima_verificacao IS NULL))"
+        observations = ('status', 'ultima_verificacao', 'em_manutencao', 'maintenance_status',
+                        'maintenance_type', 'maintenance_id', 'maintenance_scope', 'alertas_ativos')
+        observation_updates = ','.join(f'{key}=CASE WHEN {newer} THEN EXCLUDED.{key} ELSE s.{key} END'
+                                       for key in observations)
+        cursor.execute('''INSERT INTO operacional.switches AS s
+            (fonte,tipo_origem,id_origem,nome,zabbix_host,zabbix_nome,codigo_regional,
+             regional_origem,vinculo_regional,endereco,ip,modelo,modelo_origem,localizacao,
+             is_core,core_origem,status,ultima_verificacao,em_manutencao,maintenance_status,
+             maintenance_type,maintenance_id,maintenance_scope,alertas_ativos,
+             arquivo_origem_sha256,catalogo_regionais_sha256,presente_no_snapshot,atualizado_no_banco_em)
+            VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,NULL,NULL,true,CURRENT_TIMESTAMP)
+            ON CONFLICT(fonte,tipo_origem,id_origem) DO UPDATE SET
+             nome=EXCLUDED.nome,zabbix_host=EXCLUDED.zabbix_host,zabbix_nome=EXCLUDED.zabbix_nome,
+             codigo_regional=EXCLUDED.codigo_regional,regional_origem=EXCLUDED.regional_origem,
+             vinculo_regional=EXCLUDED.vinculo_regional,endereco=EXCLUDED.endereco,ip=EXCLUDED.ip,
+             modelo=EXCLUDED.modelo,modelo_origem=EXCLUDED.modelo_origem,localizacao=EXCLUDED.localizacao,
+             is_core=EXCLUDED.is_core,core_origem=EXCLUDED.core_origem,presente_no_snapshot=true,
+             arquivo_origem_sha256=NULL,catalogo_regionais_sha256=NULL,
+             atualizado_no_banco_em=CURRENT_TIMESTAMP,''' + observation_updates, (SOURCE, *row))
+    cursor.execute('''SELECT count(*) FROM operacional.switches WHERE fonte=%s AND presente_no_snapshot
+        AND (tipo_origem,id_origem) IN (SELECT * FROM unnest(%s::text[],%s::text[]))''',
+        (SOURCE, [row[0] for row in snapshot.rows], [row[1] for row in snapshot.rows]))
+    if cursor.fetchone() != (len(snapshot.rows),):
+        raise SnapshotError('Contagem dos switches publicados divergente.')
+    if snapshot.full_inventory:
+        cursor.execute(COUNTS_SQL)
+        if cursor.fetchone()[0] != len(snapshot.rows):
+            raise SnapshotError('Contagem do inventario completo divergente.')
+    cursor.execute('''INSERT INTO operacional.sincronizacoes_switches
+        (fonte,publicado_em,conteudo_sha256,inventario_completo) VALUES (%s,%s,%s,%s)
+        ON CONFLICT(fonte) DO UPDATE SET publicado_em=EXCLUDED.publicado_em,
+        conteudo_sha256=EXCLUDED.conteudo_sha256,inventario_completo=EXCLUDED.inventario_completo,
+        sincronizado_em=CURRENT_TIMESTAMP''', (SOURCE, snapshot.published_at, snapshot.digest, snapshot.full_inventory))
     return 'sincronizado'
 
 
@@ -213,7 +227,8 @@ def publish_switch_cache(cache, source_path, published_at, full_inventory, logge
     try:
         if Path(source_path).resolve() != CACHE_PATH.resolve():
             return False
-        regions = _load(REGIONAL_PATH.read_bytes())
+        from services.regional_structure_storage import read_publication_structure
+        regions = read_publication_structure(REGIONAL_PATH)
         snapshot = prepare_switch_snapshot(cache, regions, published_at, full_inventory)
         if not save_switch_publication(snapshot):
             return False

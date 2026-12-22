@@ -1,6 +1,7 @@
 """Opt-in regional metadata polling; never edits the parent catalog, devices or SLA."""
 
 from datetime import datetime, timezone
+from dataclasses import replace
 import json
 import logging
 import os
@@ -13,6 +14,7 @@ from scripts.database.import_firewall_cache import ImportErrorSafe
 from scripts.database.import_regional_metadata_catalog import capture_payload, build_catalog
 from scripts.database.sync_regional_metadata_catalog import write_catalog
 from services.operational_postgres import PROJECT_ROOT, _safe_warning, connect_collector, shadow_enabled
+from services.regional_structure_storage import capture_regional_source, regional_source_unchanged
 
 CONFIG_PATH = PROJECT_ROOT / 'instance/operational-postgres-regional-metadata-shadow.json'
 SOURCE_PATH = PROJECT_ROOT / 'estrutura_regionais.json'
@@ -28,12 +30,12 @@ def automatic_enabled():
 
 
 def read_current_catalog(captured_at=None):
-    raw = SOURCE_PATH.read_bytes()
-    payload = capture_payload(raw, captured_at or datetime.now(timezone.utc))
+    capture = capture_regional_source(SOURCE_PATH)
+    payload = capture_payload(capture.content, captured_at or datetime.now(timezone.utc))
     catalog = build_catalog(json.dumps(payload, ensure_ascii=True).encode())
-    if SOURCE_PATH.read_bytes() != raw:
+    if not regional_source_unchanged(SOURCE_PATH, capture):
         raise ImportErrorSafe('Cadastro mudou durante a leitura. Banco preservado.')
-    return catalog
+    return replace(catalog, source_backend=capture.backend, source_revision=capture.revision)
 
 
 def save_status(catalog, mode, path=None):

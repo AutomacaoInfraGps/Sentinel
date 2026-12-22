@@ -1061,6 +1061,14 @@
                             </div>
                         </div>
                     </li>
+                    {% if sentinel_access.access_admin %}
+                    <li>
+                        <a href="{{ url_for('permissoes_regionais') }}" class="sidebar-sublink">
+                            <i class="bi bi-shield-lock me-2"></i>
+                            <span>Permissões Regionais</span>
+                        </a>
+                    </li>
+                    {% endif %}
                     <li>
                         <form method="post" action="{{ url_for('logout') }}">
                         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
@@ -1111,6 +1119,14 @@
                         </div>
                     </li>
                     <li><hr class="dropdown-divider"></li>
+                    {% if sentinel_access.access_admin %}
+                    <li>
+                        <a class="dropdown-item" href="{{ url_for('permissoes_regionais') }}">
+                            <i class="bi bi-shield-lock me-2"></i>
+                            Permissões Regionais
+                        </a>
+                    </li>
+                    {% endif %}
                     <li>
                         <form method="post" action="{{ url_for('logout') }}">
                         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
@@ -1157,6 +1173,7 @@
 
     {% if current_user.is_authenticated %}
         {% include 'components/notification_bell.html' %}
+        <script src="{{ url_for('static', filename='notifications/notifications.js', v='20261204-initial-state') }}"></script>
     {% endif %}
 
     {% if sofia_enabled and current_user.is_authenticated and request.endpoint != 'sofia.page' %}
@@ -1174,9 +1191,6 @@
     <script src="https://code.jquery.com/jquery-3.6.0.min.js"></script>
     {% if sofia_enabled and current_user.is_authenticated %}
         <script src="{{ url_for('static', filename='sofia/sofia.js', v='20261109-async-chat-1') }}"></script>
-    {% endif %}
-    {% if current_user.is_authenticated %}
-        <script src="{{ url_for('static', filename='notifications/notifications.js') }}"></script>
     {% endif %}
     
     <!-- Custom JS -->

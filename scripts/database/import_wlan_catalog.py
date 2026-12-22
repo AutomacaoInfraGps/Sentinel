@@ -169,6 +169,8 @@ def write_wlan_catalog(connection, catalog, *, progress=None):
         cursor.execute("SET LOCAL statement_timeout='30s'")
         progress.phase = 'validacao_destino'
         _identity(cursor)
+        from services.unifi_observation_write_guard import require_legacy_unifi_writer
+        require_legacy_unifi_writer(cursor)
         progress.phase = 'bloqueio_tabelas'
         for table in ('regionais', 'controladoras_unifi', 'sites_unifi'):
             cursor.execute('LOCK TABLE operacional.' + table + ' IN SHARE ROW EXCLUSIVE MODE')

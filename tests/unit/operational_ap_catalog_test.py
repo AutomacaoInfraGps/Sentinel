@@ -48,6 +48,9 @@ def connection(ones, lists=()):
 
 
 class ApCatalogTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch('services.unifi_observation_write_guard.require_legacy_unifi_writer'))
+
     def test_typed_projection_and_summary_exclude_secrets_and_record_values(self):
         payload = source()
         before = deepcopy(payload)

@@ -1,105 +1,175 @@
-# Revisao de Acessos integrada ao Sentinel
+# Revisão de Acessos
 
-A automacao faz parte deste repositorio. A pagina `/revisao-acessos` executa as areas Windows, Linux, ADManager e Firewalls, isoladas ou em lote, pela mesma fila. O resultado e gravado diretamente no SQLite local e aparece no sino existente para operadores.
+Reúne evidências de usuários, grupos e permissões dos sistemas corporativos. Na página `/revisao-acessos` do Sentinel, o operador define o escopo, acompanha a execução e baixa os documentos.
 
-## Preparacao
+## Coletas
 
-Na raiz do Sentinel, usando seu ambiente Python:
-
-```powershell
-.\venv\Scripts\python.exe -m services.access_review_v1.setup
-```
-
-Esse comando cria os arquivos abaixo somente quando ausentes. Nao sobrescreve configuracao existente.
-
-| Arquivo local | Preencher |
-| --- | --- |
-| `instance/access_review/config/auditorias.json` | Areas habilitadas, tentativas, intervalo, timeout, retencao e limpeza de prints |
-| `instance/access_review/config/linux.json` | URLs do Zabbix/Grafana e opcoes do navegador |
-| `instance/access_review/config/admanager.json` | URL do ADManager e opcoes do navegador |
-| `instance/access_review/config/firewalls.json` | URLs e ADOMs de FortiAnalyzer/FortiManager |
-| `instance/access_review/config/notifications.json` | `sino_habilitado`: booleano |
-| `instance/access_review/credentials/credentials.json` | Referencias `credential_ref` ao cofre do Sentinel; sem senhas neste arquivo |
-
-### Cadastro manual no cofre
-
-O Sentinel nao executa estes comandos automaticamente. Eles sao instrucoes para o responsavel pelo ambiente cadastrar os acessos, sem colocar senha em arquivo ou na linha de comando. Abra um PowerShell na raiz do Sentinel com **a mesma conta Windows que executa o processo web** e rode somente os sistemas que serao auditados:
-
-Cadastre cada acesso usando a mesma conta Windows que executa o Sentinel:
-
-```powershell
-.\venv\Scripts\python.exe -m services.access_review_v1.configure_credentials zabbix
-.\venv\Scripts\python.exe -m services.access_review_v1.configure_credentials grafana
-.\venv\Scripts\python.exe -m services.access_review_v1.configure_credentials admanager
-.\venv\Scripts\python.exe -m services.access_review_v1.configure_credentials fortianalyzer
-.\venv\Scripts\python.exe -m services.access_review_v1.configure_credentials fortimanager
-```
-
-Usuario e senha sao solicitados com entrada oculta e armazenados pelo `core.secret_store.JsonSecretStore`, com DPAPI CurrentUser. O manifesto JSON contem apenas referencias. A versao anterior `credentials.env` deixou de ser lida; ela nao e migrada automaticamente. Se ainda existir preenchida, remova-a com o procedimento operacional da equipe apos cadastrar e testar os acessos no cofre. O cofre e resolvido apenas pelo coletor durante a execucao; os testes usam um cofre simulado.
-
-| Comando | Referencias gravadas no cofre | Usado por |
+| Área | Escopo | Documentos |
 | --- | --- | --- |
-| `configure_credentials zabbix` | `access-review/zabbix/username` e `/password` | Linux / Zabbix |
-| `configure_credentials grafana` | `access-review/grafana/username` e `/password` | Linux / Grafana |
-| `configure_credentials admanager` | `access-review/admanager/username` e `/password` | ADManager Plus |
-| `configure_credentials fortianalyzer` | `access-review/fortianalyzer/username` e `/password` | Firewalls / FortiAnalyzer |
-| `configure_credentials fortimanager` | `access-review/fortimanager/username` e `/password` | Firewalls / FortiManager |
+| Servidores Windows | Grupos, membros e permissões do AD; usuários locais e membros diretos de Administradores dos servidores | DOCX de evidências, XLSX de usuários do AD ou ambos |
+| Linux | Usuários e perfis de acesso do Zabbix e Grafana | DOCX |
+| ADManager Plus | Configuração de conexão com o AD e delegações administrativas | DOCX |
+| Firewalls | Dispositivos, contas e administradores dos sistemas de gerenciamento e firewalls regionais | DOCX |
 
-Em cada comando, informe primeiro o usuario e depois a senha quando solicitado. As duas entradas ficam ocultas. Nao informe credenciais como argumento, nao edite o arquivo do cofre manualmente e nao execute o cadastro com uma conta Windows diferente da conta do Sentinel. A mensagem `Acesso salvo no cofre para a conta Windows atual.` confirma apenas a gravacao; a homologacao final ocorre executando a auditoria isolada daquela area.
+O inventário Windows é consultado no AD a cada execução. O WinRM retorna todas as contas locais, inclusive desativadas, e os membros diretos de Administradores. A cobertura da GPO é informativa: falhas nessa verificação geram alertas e permitem continuar a consulta. SIDs não resolvidos são preservados para conferência.
 
-As URLs usam HTTPS com validacao de certificados por padrao. Instale a cadeia de confianca corporativa no Windows. O ADManager deste ambiente usa HTTP e seu exemplo define `allow_http: true`; essa excecao fica limitada ao arquivo `config/admanager.json`. O trafego de login do ADManager nao e criptografado, portanto o acesso deve permanecer em rede interna controlada e ser aceito pelo responsavel pelo ambiente. Linux e Firewalls continuam com `allow_http: false`. `verify_tls: false` permanece uma excecao separada para certificados HTTPS nao confiaveis e nao foi habilitada.
+Um menu expansível apresenta os servidores cadastrados no Sentinel, excluindo os identificados como Linux e suas distribuições. Há busca e seleção individual. O botão marca todos quando a seleção está vazia ou parcial e desmarca quando completa, inclusive os itens ocultos pela busca. Nenhum marcado mantém somente a coleta do AD. A seleção é conferida contra o inventário atualizado antes do WinRM e não altera os grupos, permissões ou usuários do XLSX.
 
-A conta operacional deve ter somente leitura nos sistemas auditados. Restrinja por ACL o acesso a `instance/access_review`, incluindo modelos, evidencias, diagnosticos e bancos. O `.gitignore` evita versionamento; ele nao substitui as permissoes NTFS. A sessao grafica deve ser dedicada a auditoria, pois as capturas incluem o monitor inteiro.
+As evidências Windows mostram o console real do PowerShell, a identificação do ambiente e o relógio da barra de tarefas. Nome e IPv4 identificam os servidores nas capturas e no documento. O XLSX reúne contas ativas e desativadas, dados cadastrais, grupos e último logon aproximado. Consulte o [escopo técnico do AD](AD-V2.md) para os critérios e limites dessas consultas.
 
-Fornecer em `instance/access_review/modelos/`:
+## Execução e acompanhamento
 
-- `Auditoria Galaxia Servidores Windows - Exemplo.docx`
-- `Auditoria Galaxia Linux - Exemplo.docx`
-- `Auditoria Galaxia ADManager - Exemplo.docx`
-- `Auditoria Galaxia Firewalls - Exemplo.docx`
+As coletas completas utilizam uma sessão Windows da conta técnica, administrada pelo Power Automate Desktop em modo não assistido. As áreas podem rodar isoladamente ou em lote, com coordenação das capturas para evitar disputa pelo desktop.
 
-Os exemplos vazios versionados ficam em `services/access_review_v1/config/`. Os arquivos preenchidos, modelos, evidencias, bancos e resultados ficam em `instance/`, ignorada pelo Git. Nao e necessario alterar `environment.json`, configurar HMAC, URL de retorno ou caminho de outro repositorio.
+- **Manual:** o usuário autenticado solicita pelo Sentinel. O backend reserva a execução e chama o fluxo cloud por HTTP autenticado. Documentos e histórico identificam o solicitante.
+- **Mensal:** um fluxo cloud agendado chama o mesmo desktop flow com origem `Mensal`. O escopo vem das áreas habilitadas em `config/auditorias.json`, inclui todos os servidores elegíveis e registra autoria **Sentinel**.
 
-## Execucao
+O agendamento é no **dia 1, às 06h, em Brasília**. Novos pedidos manuais ficam bloqueados a partir das **04h30**. A conclusão da mensal libera os pedidos; se ela não iniciar até **06h30**, a janela é liberada e a ausência de início gera um aviso. A reserva compartilhada em SQLite permite apenas uma revisão pendente ou em execução.
 
-A conta que inicia o Sentinel deve possuir acesso de leitura aos sistemas auditados. A captura exige Windows com sessao grafica aberta, monitor ativo e Microsoft Edge. A auditoria Windows exige RSAT/ActiveDirectory, ADUC, dsacls e Server Manager. As dependencias Python sao as do `requirements.txt` do Sentinel; o runner sempre usa o mesmo interpretador do processo web. A automacao nao instala dependencias durante uma execucao.
+Quando faltam vagas RDP, o executor apresenta um aviso com o solicitante. Cada operador tem 90 segundos para responder. Um aceite autoriza desconectar a conexão após três minutos, com nova conferência da identidade e da sessão. Basta liberar uma vaga; o procedimento preserva o login do operador sem executar logoff.
 
-Preencha apenas as configuracoes das areas que pretende executar. A API valida a selecao, os modelos e as configuracoes antes de enfileirar. O conteudo das credenciais e validado pelo coletor na execucao e nao e devolvido ao navegador.
+Todos os usuários autorizados veem o mesmo progresso, solicitante, etapa, duração e log em tempo real. Na coleta Windows, a barra acompanha as capturas salvas em relação ao plano, reservando o final para montagem e validação. Consultas anteriores ao plano são identificadas por etapa.
 
-`POST /api/revisao-acessos/executions` exige sessao de operador e CSRF e recebe `{"mode":"completa","audits":["linux","firewalls"]}`. O painel principal oferece somente `Iniciar revisao`. O historico mostra os icones de cada area e um indicador sobreposto: X vermelho para falha de coleta, ! amarelo para falha de geracao/validacao e sinal verde de conclusao. Uma unica legenda explica esses estados. Falhas anteriores sem classificacao tambem exibem X vermelho; a explicacao ao passar o mouse informa que a etapa nao foi registrada, sem presumir uma causa.
+Os eventos informam inventário, grupos, usuários, regionais, GPO, consultas por servidor e capturas. Um aviso por minuto registra o tempo sem novo marco; após três minutos, `COLLECTOR_WAITING` indica espera prolongada, sem afirmar travamento. Os logs técnicos incluem códigos, operação e tipo de falha, sem mensagens brutas de exceções ou credenciais.
 
-`Gerar documentos novamente` aparece na execucao com falha de geracao e expande a selecao individual. A API recebe `{"mode":"somente_montagem","audits":["linux"],"source_execution_id":"<uuid-original>"}`. A nova execucao entra na mesma fila, registra a origem e possui seu proprio log. A recuperacao exige comprovacao de coleta concluida pelo processo e evidencias completas preservadas em `dados/recuperacao/<uuid>/<area>/home`; modelos, inventario e insumos necessarios tambem sao preservados, sem credenciais. Os arquivos sao conferidos por SHA-256 antes de enfileirar e novamente ao executar. A geracao usa uma copia de trabalho isolada em `runtime/regeneracao/<novo-uuid>/<area>/`, sem reutilizar a pasta de capturas da rodada atual. Coleta incompleta, arquivos ausentes ou alterados impedem a recuperacao. Retorna `202` com `job_id`; selecao invalida retorna `400`, evidencias indisponiveis `409`, fila cheia `429` e configuracao indisponivel `503`.
+## Resultados e interrupção
 
-`GET /api/background-jobs/<job_id>` retorna estados `queued`, `running`, `completed` ou `failed` e eventos amigaveis por etapa. A fila e FIFO, persistida em `instance/access_review/queue.sqlite3`, com consumidor unico protegido entre processos. O limite e de 100 pedidos aguardando. Pedidos pendentes sao retomados ao abrir a pagina ou enfileirar. Uma execucao que estava em andamento quando o Sentinel parou fica marcada como interrompida, sem repeticao automatica da coleta. Confira e encerre janelas remanescentes da sessao antes de iniciar outro lote apos uma parada abrupta.
+A revisão pode terminar com sucesso, alertas, falha, cancelamento ou interrupção. Pendências do AD e dos servidores podem disponibilizar documentos com os alertas reunidos ao final, mantendo a revisão **não aprovada**.
 
-Cada area tem tentativas e timeout configuraveis. A falha de uma area nao impede o processamento das seguintes. O timeout encerra a arvore do processo de captura. A barra informa areas realmente processadas; o resultado final exige um DOCX novo ou atualizado que passe na validacao Open XML.
+O painel solicita o encerramento da revisão e das áreas restantes. Um supervisor independente aplica o limite global, de uma hora por padrão, e acompanha os processos identificados pela execução. Cancelar apenas o fluxo cloud não garante o encerramento imediato do processo Windows. Se o término não puder ser confirmado, a reserva permanece protegida e exige intervenção.
 
-A barra de progresso usa marcos reais publicados pelos coletores: preparacao, acessos aos sistemas, capturas, montagem e validacao. Nao existe preenchimento artificial por tempo. O arquivo temporario de progresso aceita somente um identificador de etapa, percentual e contadores numericos, fica em `instance/access_review/runtime/` e e removido ao final da tentativa; saida bruta, URLs, credenciais e conteudo das evidencias nao sao enviados ao navegador. Tentativas que ainda terao repeticao aparecem em amarelo, conclusoes em verde e falhas definitivas em vermelho.
+Quando a coleta foi preservada e a montagem falhou, **Gerar documentos novamente** reutiliza os insumos e verifica sua integridade, sem consultar os sistemas novamente. Os hashes SHA-256 permitem conferir integridade; não constituem assinatura digital.
 
-## Dados e resultados
+## Documentos e armazenamento
 
-O painel mostra somente o alvo em processamento; os eventos completos ficam no visualizador de log com rolagem interna. O bot AD encerra a area Windows depois de cinco regionais consecutivas com falha, reiniciando o contador quando uma regional termina com sucesso. Nessa condicao nao repete o lote Windows e segue para a proxima area selecionada. O botao de interrupcao solicita o encerramento de toda a execucao selecionada, inclusive suas areas restantes; outros pedidos da fila continuam independentes.
+Os documentos usam a logo do projeto e classificação **Restrita**. O rodapé identifica o responsável e o horário da coleta, preservados nas remontagens.
 
-Neste ambiente, Linux e Firewalls usam `verify_tls: false` nas configuracoes locais para contornar `NET::ERR_CERT_AUTHORITY_INVALID`, confirmado nos prints de erro. A excecao aplica-se aos contextos de navegador desses coletores; os exemplos versionados mantem `verify_tls: true`. Para voltar a validar a identidade HTTPS dos servicos, instale a cadeia corporativa e reative essa opcao.
+Os arquivos finais ficam em `instance/access_review/dados/documentos/`:
 
-Documentos montados pelos bots: `instance/access_review/dados/execucoes/<area>/`.
-
-Copias finais aprovadas para download: `instance/access_review/dados/documentos/<id-da-execucao>/<area>/`. Cada execucao tem seu manifesto de aprovacao e copias independentes; o arquivo Windows da pasta de trabalho pode ser sobrescrito pelo bot sem alterar o historico de downloads.
-
-Evidencias: `instance/access_review/dados/evidencias/<area>/`.
-
-Eventos sanitizados para o sino: `instance/access_review/executions.sqlite3`.
-
-Os PNGs das areas selecionadas so sao removidos depois da conferencia de todos os documentos finais do lote, quando `remover_prints_apos_validacao` estiver ativo. Isso tambem vale para gerar novamente. Uma falha ou interrupcao preserva os prints. O historico do sino usa `retention_days` e `max_events`; documentos permanecem disponiveis para a operacao. A configuracao de notificacoes controla a exibicao no sino, sem impedir o registro dos resultados.
-
-O card `Documentos das revisoes` permite selecionar a execucao e marcar uma ou mais areas para baixar suas copias finais aprovadas. `GET /api/revisao-acessos/documents` lista as execucoes e areas disponiveis; `GET /api/revisao-acessos/documents.zip?execution_id=<uuid>&area=linux&area=admanager` exporta somente as areas selecionadas, organizadas em pastas dentro do ZIP. Sem o filtro `area`, a API mantem a exportacao de todas as areas da execucao para compatibilidade. Ambos exigem operador autenticado. O registro interno confere nome, tamanho e data de modificacao; arquivos antigos sem aprovacao, intermediarios e resultados alterados nao entram no pacote. Durante uma execucao, o download retorna 409; sem documentos aprovados, retorna 404. O ZIP e temporario e nao inclui modelos, PNGs, configuracoes ou logs. Se uma execucao tiver falhas em outras areas, a lista identifica somente os documentos finais aprovados disponiveis, sem incluir os documentos das areas que falharam.
-
-Os eventos de fila/execucao e mensagens amigaveis ficam no estado persistente do job. O logger do Sentinel registra identificador, area e estado. Saida bruta do PowerShell nao e exibida no navegador. Os auxiliares Windows mantem diagnosticos locais na pasta de execucao, com acesso restrito a conta operacional.
-
-## Validacao
-
-```powershell
-.\venv\Scripts\python.exe -m unittest tests.unit.access_review_runner_test tests.unit.access_review_notifications_test
+```text
+2027/
+  Jan/
+    Servidores Windows/
+      Windows_RevisaoMensal_20270101.docx
+      Windows_RevisaoMensal_20270101.xlsx
+    Linux/
+      Linux_RevisaoMensal_20270101.docx
+    Firewall/
+      Firewall_RevisaoMensal_20270101.docx
+    ADManager/
+      ADManager_RevisaoMensal_20270101.docx
+  Fev/
+  ...
+RevisoesManuais/
+  <ID>_AAAAMMDD_HHMM.zip
 ```
 
-Os testes usam configuracoes e documentos sinteticos, sem acessar os sistemas auditados.
+O ZIP manual contém documentos com nomes de sistema, como `Windows.docx`, `Windows.xlsx`, `Linux.docx`, `Firewall.docx` e `ADManager.docx`, conforme o escopo. Os nomes usam o início da revisão em Brasília. Reexecuções mensais do mesmo sistema e dia recebem um identificador adicional para preservar as anteriores.
+
+As mensais permanecem no histórico sem expiração automática. As manuais são removidas **45 dias após o encerramento**, incluindo documentos, capturas, recuperação, logs e registros associados. Execuções ativas e origens não confirmadas são preservadas. Capturas, índices e arquivos de trabalho ficam separados em caminhos curtos de `runtime`.
+
+O download permite escolher as áreas disponíveis e reúne somente os documentos. Configurações, cofres, modelos e logs técnicos ficam fora do ZIP.
+
+### Publicação mensal no SharePoint
+
+As mensais podem preparar uma fila de publicação para o conector SharePoint do Power Automate Desktop. Os documentos locais permanecem preservados. A fila contém somente DOCX/XLSX registrados, com integridade conferida por SHA-256; manuais e revisões canceladas ou sem documentos não são publicadas.
+
+O destino segue ano, mês e sistema. Os nomes remotos acrescentam o ID da execução para preservar revisões distintas. Uma cópia baixada pelo conector é conferida antes de registrar cada confirmação. Falhas deixam o envio pendente no log, sem repetir a coleta nem alterar seu resultado. Consulte a [configuração de publicação](SHAREPOINT.md).
+
+## Configuração
+
+O módulo utiliza o Python e as dependências do `requirements.txt` do Sentinel. Para preparar a instância, execute na raiz do projeto:
+
+```powershell
+python -m services.access_review_v1.setup
+```
+
+A preparação cria os diretórios e copia exemplos ausentes. Preencha em `instance/access_review/`:
+
+| Local | Conteúdo |
+| --- | --- |
+| `config/auditorias.json` | Áreas habilitadas, tentativas, limites e limpeza de capturas |
+| `config/linux.json` | URLs e navegador de Zabbix/Grafana |
+| `config/admanager.json` | URL e navegador do ADManager Plus |
+| `config/firewalls.json` | Sistemas de gerenciamento e ADOMs |
+| `config/notifications.json` | Notificações |
+| `config/sharepoint.json` | Habilitação da fila, endereço do site e pasta-base na biblioteca; sem credenciais |
+| `credentials/credentials.json` | Referências de acesso, sem senhas |
+| `modelos/` | Modelos DOCX de Linux, ADManager e Firewalls; o AD gera seu próprio documento |
+
+### Cofres e identidades
+
+O cadastro solicita usuário e senha com entrada oculta:
+
+```powershell
+python -m services.access_review_v1.configure_credentials ad
+```
+
+Para usar uma janela com usuário visível, senha mascarada e botão **Colar**:
+
+```powershell
+python -m services.access_review_v1.configure_credentials ad --gui
+python -m services.access_review_v1.configure_credentials zabbix --gui
+```
+
+A janela requer Tkinter e sessão gráfica. Cancelar não abre o cofre; falhas na abertura não acionam outro modo de entrada. O cadastro confirma a leitura dos valores gravados, sem testar autenticação ou iniciar coleta. Não passe senhas por argumentos, código, histórico ou arquivos temporários. O botão Colar acessa a área de transferência apenas quando acionado; limpe seu histórico depois.
+
+Os outros identificadores são `zabbix`, `grafana`, `admanager`, `fortianalyzer` e `fortimanager`. Os segredos são protegidos por **DPAPI CurrentUser**, vinculado à identidade Windows que os cadastrou.
+
+- **AD:** cadastro pela conta do backend e pela conta técnica, cada uma em `.credentials/access-review-ad/<SID>/secrets.json`.
+- **Sistemas web:** cadastro pela conta técnica que executa o PAD, em `.credentials/access-review-web/<SID>/secrets.json`.
+- **URL do Automate:** cadastro exclusivamente pela conta Windows do backend, com `python -m services.access_review_v1.configure_automate sas`.
+
+No primeiro cadastro web para a conta Windows atual, o configurador preserva os acessos web existentes que essa mesma conta consegue ler no cofre antigo. Somente as referências de usuário e senha dos cinco sistemas web são copiadas; o cofre antigo permanece intacto. A URL do Automate, os acessos SQL e os acessos AD permanecem nos seus cofres existentes.
+
+Se o cofre antigo existir e não puder ser lido, o cadastro é interrompido antes de criar um cofre web incompleto. Para uma identidade Windows nova, que deve cadastrar seus próprios acessos sem importar o cofre antigo, use `python -m services.access_review_v1.configure_credentials zabbix --gui --skip-legacy-import` e cadastre também os demais sistemas necessários. Depois que o cofre por conta existe, os leitores usam exclusivamente esse cofre web; referências ausentes exigem cadastro nessa conta.
+
+A URL assinada funciona como um segredo e permanece no cofre. O navegador do Sentinel envia apenas o pedido da revisão ao backend. Copiar o cofre entre identidades Windows não transfere a capacidade de descriptografá-lo.
+
+### Power Automate
+
+Para cadastrar a URL em janela com campo mascarado e botão Colar:
+
+```powershell
+python -m services.access_review_v1.configure_automate sas --gui
+```
+
+O cadastro valida o formato e confirma a leitura no cofre, sem chamar o fluxo. Cancelar não grava acesso. Cole a URL integralmente, sem aspas, espaços ou Markdown. `--gui` não pode ser combinado com `test-sas`, que executa uma chamada HTTP.
+
+O processo do backend deve receber estas configurações, sem segredos:
+
+```text
+SENTINEL_AD_EXECUTOR=power_automate
+SENTINEL_AUTOMATE_AUTH=sas
+SENTINEL_AUTOMATE_WINDOWS_ACCOUNT=DOMINIO\conta.tecnica
+```
+
+`SENTINEL_AD_EXECUTOR` habilita o Automate para todas as coletas completas do módulo. O desktop flow recebe `ExecutionId` e `Origem` (`Manual` ou `Mensal`) e chama `automation/Executar-PAD.ps1` com o Python do Sentinel. A origem mensal pertence ao fluxo agendado, sem ser definida pelo navegador. O iniciador retorna `0` para término normal ou cancelamento tratado, `2` para alertas e outros códigos para falhas.
+
+## Requisitos
+
+- Windows com PowerShell 5.1, módulos ActiveDirectory e GroupPolicy e leitura do domínio.
+- Power Automate Desktop e Machine Runtime registrados, conexão da conta técnica e capacidade de RPA não assistido.
+- Logon RDP autorizado e desktop disponível durante as capturas; permissões WTS para os avisos e desconexões autorizadas.
+- WinRM do coletor aos servidores, com permissão de consultar contas locais e Administradores.
+- Microsoft Edge, acesso aos sistemas web e modelos DOCX preenchidos.
+- Leitura do código/Python e alteração nos diretórios de dados, runtime, cofres próprios e banco SQLite, incluindo os arquivos auxiliares.
+- Autenticação, autorização e CSRF no Sentinel, além de ACLs NTFS para os arquivos operacionais.
+
+A conta técnica pode aparecer nos dados auditados quando pertencer aos grupos consultados. A qualidade visual das evidências e as permissões do ambiente precisam ser conferidas no Windows de destino.
+
+## Referências e testes
+
+- [AD V2: funcionamento e escopo](AD-V2.md).
+- [Coletor AD: execução e resultados](automation/ad_v2/LEIA-ME.md).
+
+Os testes usam dados sintéticos e cobrem execução, cofres, escopo, progresso, documentos, recuperação e retenção. Na raiz do repositório:
+
+```powershell
+python -m unittest discover -s tests/unit -p "access_review*_test.py"
+git diff --check
+```
+
+## Futuras melhorias
+
+- Classificar contas como CLT, Terceiro ou Genérico a partir de uma fonte corporativa confirmada.

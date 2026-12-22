@@ -6,6 +6,7 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
+from services import regional_structure_write_guard as guard
 
 from scripts.database.import_link_catalog import (
     COLUMNS, ImportErrorSafe, build_link_catalog, inspect_link_catalog, write_link_catalog, main,
@@ -41,7 +42,17 @@ def build(records=None):
 def connection(ones, lists=()):
     conn, cursor = MagicMock(), MagicMock()
     conn.cursor.return_value.__enter__.return_value = cursor
-    cursor.fetchone.side_effect = ones
+    pending = iter(ones)
+
+    def fetchone():
+        sql = cursor.execute.call_args.args[0]
+        if sql == guard.ISOLATION_SQL:
+            return ('read committed',)
+        if sql == guard.TABLE_SQL:
+            return (False,)
+        return next(pending)
+
+    cursor.fetchone.side_effect = fetchone
     cursor.fetchall.side_effect = lists
     return conn, cursor
 

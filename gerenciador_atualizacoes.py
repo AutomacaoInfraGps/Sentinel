@@ -23,16 +23,19 @@ OUTPUT_DIR.mkdir(exist_ok=True)
 # Arquivo de status
 STATUS_FILE = OUTPUT_DIR / "status_atualizacao.json"
 
-# Configuração para Windows - força UTF-8
-if sys.platform == "win32":
-    import codecs
-    
-    # Tenta configurar UTF-8 para saída
-    try:
-        sys.stdout = codecs.getwriter("utf-8")(sys.stdout.detach())
-        sys.stderr = codecs.getwriter("utf-8")(sys.stderr.detach())
-    except Exception as e:
-        print(f"Erro em {__file__}: {e}")
+def _configure_stdio():
+    # Preserve streams already referenced by Flask and logging handlers.
+    if sys.platform != "win32":
+        return
+    for name in ("stdout", "stderr"):
+        stream = getattr(sys, name, None)
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError, OSError):
+            pass
+
+
+_configure_stdio()
 
 def log_message(message):
     """Registra mensagem com timestamp"""
@@ -148,56 +151,19 @@ def update_status(component, next_update_seconds):
         return False
 
 def check_replication():
-    """Verifica replicação AD"""
-    interval = 300  # 5 minutos
-    
+    """Coleta unificada; preserva a espera de cinco minutos entre execucoes."""
+    from services.replication_runtime import INTERVAL_SECONDS, run_cycle
+    interval = INTERVAL_SECONDS
     while True:
         try:
-            log_message("Verificando replicação AD...")
-            
-            # Importa a função executar_repadmin do módulo web_config
-            try:
-                from web_config import executar_repadmin
-                
-                # Executa a função
-                result = executar_repadmin()
-                
-                if result["success"]:
-                    # Obtém os dados de replicação
-                    replicacao_data = result["data"]
-                    
-                    # Salva os dados em formato JSON
-                    import json
-                    json_path = PROJECT_ROOT / "data" / "replicacao.json"
-                    with open(json_path, 'w', encoding='utf-8') as f:
-                        json.dump(replicacao_data, f, indent=2, ensure_ascii=False)
-                    
-                    log_message(f"Dados de replicação AD atualizados: {len(replicacao_data['servidores'])} servidores")
-                    success = True
-                else:
-                    log_message(f"Erro ao executar verificação de replicação: {result['error']}")
-                    success = False
-            except ImportError:
-                log_message("Função executar_repadmin não encontrada, usando script PowerShell")
-                
-                # Executa o script PowerShell (versão web que não abre o HTML)
-                script_path = PROJECT_ROOT / "Replicacao_Servers_Web.ps1"
-                success = run_powershell_script(script_path)
-            
-            # Atualiza o status
+            log_message("Iniciando coleta unificada de replicacao AD...")
+            result = run_cycle()
+            log_message(f"Coleta de replicacao AD: {result['state']}")
+            if result.get('publication', {}).get('state') == 'partial':
+                log_message('Publicacao dos arquivos de compatibilidade ficou parcial; relatorio unificado preservado.')
             update_status('replicacao_ad', interval)
-            
-            # Verifica se o arquivo foi gerado
-            replicacao_json = PROJECT_ROOT / "data" / "replicacao.json"
-            if replicacao_json.exists():
-                log_message(f"Arquivo de replicação gerado: {replicacao_json}")
-            else:
-                log_message("Arquivo de replicação não foi gerado")
-        
-        except Exception as e:
-            log_message(f"Erro ao verificar replicação AD: {str(e)}")
-        
-        # Aguarda o intervalo
+        except Exception:
+            log_message("Falha na coleta unificada de replicacao AD")
         time.sleep(interval)
 
 def check_unifi():
@@ -229,32 +195,30 @@ def check_unifi():
         time.sleep(interval)
 
 def check_servers():
-    """Verifica servidores"""
-    interval = 120  # 2 minutos
+    """Atualiza conectividade compartilhada sem depender de cliques no mapa."""
+    from services.server_connectivity import POLL_SECONDS, poll_catalog
+    interval = POLL_SECONDS
     
     while True:
+        started = time.monotonic()
         try:
-            log_message("Verificando servidores...")
+            log_message("Verificando conectividade dos servidores...")
             
-            # Executa o script Python
-            script_path = PROJECT_ROOT / "verificar_servidores_v2.py"
-            success = run_script(script_path, ["--modo=rapido"])
+            status = poll_catalog(PROJECT_ROOT / 'estrutura_regionais.json')
             
             # Atualiza o status
             update_status('servidores', interval)
             
-            # Verifica se os arquivos foram gerados
-            dashboard_file = PROJECT_ROOT / "output" / "dashboard_hierarquico.html"
-            if dashboard_file.exists():
-                log_message(f"Dashboard hierárquico gerado: {dashboard_file}")
-            else:
-                log_message("Dashboard hierárquico não foi gerado")
+            log_message(
+                f"Conectividade automatica: {status['concluidos']} alvos; "
+                f"{status['confirmados']} confirmados; {status['inconclusivos']} inconclusivos"
+            )
         
-        except Exception as e:
-            log_message(f"Erro ao verificar servidores: {str(e)}")
+        except Exception:
+            log_message('falha_monitoramento_conectividade_servidores')
         
         # Aguarda o intervalo
-        time.sleep(interval)
+        time.sleep(max(1, interval - (time.monotonic() - started)))
 
 def check_gps():
     """Verifica GPS Amigo"""

@@ -1,13 +1,16 @@
 from __future__ import annotations
 
+from .access_policy import ACCESS_ALERT_KINDS, access_alerts_exempt
+
 import ctypes
 import json
+import ipaddress
 import os
 import sqlite3
 import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Iterable
 
@@ -17,14 +20,32 @@ from .contracts import (
     EventCheckpoint,
     OperationalOccurrence,
 )
-from .formatting import event_attentions, format_alert
-from .models import ADGroupEvent, Action, GroupScope
+from .formatting import event_attentions, format_alert, _brasilia_timezone
+from .logging_setup import sanitize_text
+from .models import (ADGroupEvent, AccountLockoutEvent, AuthenticationEvent,
+                     AccountNotification, ACCOUNT_ALERT_TITLES, Action, GroupScope)
 
 
-CURRENT_SCHEMA_VERSION = 5
+CURRENT_SCHEMA_VERSION = 7
 CURRENT_SNAPSHOT_VERSION = 1
 MAX_DELIVERY_QUERY_LIMIT = 500
 DATABASE_MODES = frozenset({"production", "dry_run"})
+
+
+def _has_multiple_authentication_origins(
+    connection: sqlite3.Connection, account_sid: str, start: str, end: str,
+) -> bool:
+    # The signal needs only "three or more", not the full number of origins.
+    # COUNT(DISTINCT ...) ignores NULL, so exclude it before applying LIMIT.
+    count = connection.execute('''SELECT COUNT(*) FROM (
+        SELECT DISTINCT COALESCE(ip_address, workstation)
+        FROM authentication_events
+        WHERE account_sid=? AND outcome='failure'
+          AND occurred_at_utc>? AND occurred_at_utc<=?
+          AND COALESCE(ip_address, workstation) IS NOT NULL
+        LIMIT 3
+    )''', (account_sid, start, end)).fetchone()[0]
+    return count >= 3
 
 
 class CheckpointConflictError(RuntimeError):
@@ -90,7 +111,9 @@ class AlertSnapshot:
             and bool(self.message.strip())
         )
 
-    def to_event(self) -> ADGroupEvent:
+    def to_event(self) -> ADGroupEvent | AccountNotification:
+        if self.action == 'authentication':
+            return AccountNotification(self.event_id, self.target_user_name)
         if self.action is None or self.group_scope is None:
             raise RuntimeError("Snapshot legado não permite reconstruir o evento")
         return ADGroupEvent(
@@ -272,6 +295,31 @@ class EventStore:
             if version < 5:
                 self._migrate_to_v5(connection)
                 connection.execute("PRAGMA user_version = 5")
+                version = 5
+            if version < 6:
+                connection.execute("""
+                    CREATE TABLE account_lockouts (
+                        account_sid TEXT PRIMARY KEY, locked_out INTEGER NOT NULL,
+                        locked_at_utc TEXT, state_at_utc TEXT NOT NULL,
+                        next_check_at_utc TEXT, checked_at_utc TEXT,
+                        check_error TEXT, source_server TEXT, revision TEXT NOT NULL
+                    )
+                """)
+                connection.execute("""
+                    CREATE INDEX idx_lockouts_due ON account_lockouts(next_check_at_utc)
+                """)
+                connection.execute("""
+                    CREATE TABLE lockout_history (
+                        entry_key TEXT PRIMARY KEY, account_sid TEXT NOT NULL,
+                        occurred_at_utc TEXT NOT NULL, kind TEXT NOT NULL,
+                        source_server TEXT
+                    )
+                """)
+                connection.execute("PRAGMA user_version = 6")
+                version = 6
+            if version < 7:
+                self._migrate_to_v7(connection)
+                connection.execute('PRAGMA user_version = 7')
             self._validate_schema(connection)
             persisted_mode = connection.execute(
                 "SELECT value FROM runtime_metadata WHERE key = 'database_mode'"
@@ -287,6 +335,29 @@ class EventStore:
             raise
         finally:
             connection.close()
+
+    @staticmethod
+    def _migrate_to_v7(connection: sqlite3.Connection) -> None:
+        connection.execute('''CREATE INDEX IF NOT EXISTS idx_lockout_history_account_time
+            ON lockout_history(account_sid, occurred_at_utc)''')
+        connection.execute('''CREATE TABLE IF NOT EXISTS monitored_accounts (
+            account_sid TEXT PRIMARY KEY, account_name TEXT NOT NULL,
+            user_principal_name TEXT, enabled INTEGER NOT NULL)''')
+        connection.execute('''CREATE TABLE IF NOT EXISTS authentication_events (
+            event_key TEXT PRIMARY KEY, account_sid TEXT NOT NULL, event_id INTEGER NOT NULL,
+            occurred_at_utc TEXT NOT NULL, received_at_utc TEXT NOT NULL,
+            event_record_id INTEGER NOT NULL, source_computer TEXT NOT NULL,
+            outcome TEXT NOT NULL, status TEXT, substatus TEXT, ip_address TEXT,
+            workstation TEXT, logon_type TEXT, authentication_package TEXT,
+            after_lockout INTEGER NOT NULL, signals_json TEXT NOT NULL)''')
+        connection.execute('''CREATE INDEX IF NOT EXISTS idx_auth_account_time
+            ON authentication_events(account_sid, occurred_at_utc)''')
+        connection.execute('''CREATE TABLE IF NOT EXISTS authentication_state (
+            account_sid TEXT PRIMARY KEY, evaluated_at_utc TEXT NOT NULL,
+            level INTEGER NOT NULL)''')
+        connection.execute('''CREATE TABLE IF NOT EXISTS account_alerts (
+            event_key TEXT PRIMARY KEY REFERENCES events(event_key),
+            kind TEXT NOT NULL, severity TEXT NOT NULL, failure_count INTEGER NOT NULL)''')
 
     @staticmethod
     def _migrate_to_v1(connection: sqlite3.Connection) -> None:
@@ -797,6 +868,51 @@ class EventStore:
                 f"esperada: {CURRENT_SCHEMA_VERSION}"
             )
         cls._validate_v2_schema(connection)
+        cls._require_columns(connection, 'authentication_events', {
+            'event_key': ('TEXT', False), 'account_sid': ('TEXT', True),
+            'event_id': ('INTEGER', True), 'occurred_at_utc': ('TEXT', True),
+            'received_at_utc': ('TEXT', True), 'event_record_id': ('INTEGER', True),
+            'source_computer': ('TEXT', True), 'outcome': ('TEXT', True),
+            'status': ('TEXT', False), 'substatus': ('TEXT', False),
+            'ip_address': ('TEXT', False), 'workstation': ('TEXT', False),
+            'logon_type': ('TEXT', False), 'authentication_package': ('TEXT', False),
+            'after_lockout': ('INTEGER', True), 'signals_json': ('TEXT', True),
+        })
+        cls._require_primary_key(connection, 'authentication_events', ('event_key',))
+        cls._require_index(connection, 'idx_auth_account_time', 'authentication_events',
+                           ('account_sid', 'occurred_at_utc'))
+        cls._require_columns(connection, 'monitored_accounts', {
+            'account_sid': ('TEXT', False), 'account_name': ('TEXT', True),
+            'user_principal_name': ('TEXT', False), 'enabled': ('INTEGER', True),
+        })
+        cls._require_primary_key(connection, 'monitored_accounts', ('account_sid',))
+        cls._require_columns(connection, 'authentication_state', {
+            'account_sid': ('TEXT', False), 'evaluated_at_utc': ('TEXT', True),
+            'level': ('INTEGER', True),
+        })
+        cls._require_primary_key(connection, 'authentication_state', ('account_sid',))
+        cls._require_columns(connection, 'account_alerts', {
+            'event_key': ('TEXT', False), 'kind': ('TEXT', True),
+            'severity': ('TEXT', True), 'failure_count': ('INTEGER', True),
+        })
+        cls._require_primary_key(connection, 'account_alerts', ('event_key',))
+        cls._require_index(connection, 'idx_lockout_history_account_time', 'lockout_history',
+                           ('account_sid', 'occurred_at_utc'))
+        cls._require_columns(connection, "account_lockouts", {
+            "account_sid": ("TEXT", False), "locked_out": ("INTEGER", True),
+            "locked_at_utc": ("TEXT", False), "state_at_utc": ("TEXT", True),
+            "next_check_at_utc": ("TEXT", False), "checked_at_utc": ("TEXT", False),
+            "check_error": ("TEXT", False), "source_server": ("TEXT", False),
+            "revision": ("TEXT", True),
+        })
+        cls._require_primary_key(connection, "account_lockouts", ("account_sid",))
+        cls._require_columns(connection, "lockout_history", {
+            "entry_key": ("TEXT", False), "account_sid": ("TEXT", True),
+            "occurred_at_utc": ("TEXT", True), "kind": ("TEXT", True),
+            "source_server": ("TEXT", False),
+        })
+        cls._require_primary_key(connection, "lockout_history", ("entry_key",))
+        cls._require_index(connection, "idx_lockouts_due", "account_lockouts", ("next_check_at_utc",))
         cls._require_columns(
             connection,
             "events",
@@ -1251,6 +1367,290 @@ class EventStore:
                 self._advance_checkpoint(connection, checkpoint_advance, now)
             return inserted
 
+    def sync_monitored_accounts(self, accounts: Iterable[dict]) -> None:
+        with self._connection(immediate=True) as connection:
+            connection.execute('UPDATE monitored_accounts SET enabled=0 WHERE enabled=1')
+            connection.executemany('''INSERT INTO monitored_accounts VALUES (?, ?, ?, 1)
+                ON CONFLICT(account_sid) DO UPDATE SET account_name=excluded.account_name,
+                    user_principal_name=excluded.user_principal_name, enabled=1''',
+                ((item['SID'], item['SamAccountName'], item.get('UserPrincipalName')) for item in accounts))
+
+    def _add_account_alert(
+        self, connection: sqlite3.Connection, *, key: str, sid: str, name: str,
+        kind: str, severity: str, at: datetime, source: str, channels: Iterable[str],
+        event_id: int = 0, record_id: int = 0, failure_count: int = 0,
+        details: str = '',
+    ) -> None:
+        if kind in ACCESS_ALERT_KINDS and access_alerts_exempt(name):
+            return
+        message = '\n'.join((
+            'SENTINEL | MONITORAMENTO DE CONTAS PRIVILEGIADAS',
+            ACCOUNT_ALERT_TITLES[kind], f'Conta: {sanitize_text(name)}',
+            f'Severidade: {severity}',
+            f'Data/hora: {at.astimezone(_brasilia_timezone()):%d/%m/%Y %H:%M:%S} (Brasília)',
+            f'Origem: {sanitize_text(source)}', details,
+        ))
+        now = _utc_iso(datetime.now(timezone.utc))
+        inserted = connection.execute('''INSERT OR IGNORE INTO events (
+            event_key, event_key_version, event_id, event_record_id, source_computer,
+            channel, time_created_utc, target_user_name, member_sid, member_name,
+            attentions_json, received_at_utc, action, alert_message, snapshot_version
+            ) VALUES (?, 2, ?, ?, ?, 'Security', ?, ?, ?, ?, '[]', ?,
+                      'authentication', ?, ?)''',
+            (key, event_id, record_id, source, _utc_iso(at), name, sid, name,
+             now, message, CURRENT_SNAPSHOT_VERSION)).rowcount == 1
+        if not inserted:
+            return
+        connection.execute('''INSERT INTO event_identity_aliases (alias_key, event_key, key_version)
+            VALUES (?, ?, 2)''', (key, key))
+        connection.execute('INSERT INTO account_alerts VALUES (?, ?, ?, ?)',
+                           (key, kind, severity, failure_count))
+        if self.database_mode != 'dry_run':
+            connection.executemany('''INSERT INTO deliveries (
+                event_key, channel, status, attempts, updated_at_utc)
+                VALUES (?, ?, 'pending', 0, ?)''',
+                ((key, channel, now) for channel in dict.fromkeys(channels)))
+
+    def add_authentication_event(
+        self, event: AuthenticationEvent, *, account_sid: str, account_name: str,
+        channels: Iterable[str], checkpoint_advance: CheckpointAdvance, now: datetime,
+    ) -> bool:
+        at = event.time_created_utc
+        timestamp = _utc_iso(at)
+        if at > now + timedelta(minutes=5):
+            raise ValueError('Evento de autenticação com horário futuro')
+        start = _utc_iso(at - timedelta(hours=1))
+        with self._connection(immediate=True) as connection:
+            history = connection.execute('''SELECT kind FROM lockout_history
+                WHERE account_sid=? AND occurred_at_utc<=?
+                  AND kind IN ('4740', '4767', 'ad_unlocked', 'ad_locked')
+                ORDER BY occurred_at_utc DESC,
+                         CASE WHEN kind IN ('4767', 'ad_unlocked') THEN 0 ELSE 1 END
+                LIMIT 1''', (account_sid, timestamp)).fetchone()
+            blocked_response = any(value and int(value, 16) == 0xC0000234
+                                   for value in (event.status, event.substatus))
+            after_lockout = event.outcome == 'failure' and (
+                blocked_response or (history is not None and history['kind'] in {'4740', 'ad_locked'}))
+            signals = []
+            if blocked_response:
+                signals.append('rejeitada_por_bloqueio')
+            ip = event.ip_address
+            if ip:
+                try:
+                    parsed_ip = ipaddress.ip_address(ip)
+                    if isinstance(parsed_ip, ipaddress.IPv6Address) and parsed_ip.ipv4_mapped:
+                        parsed_ip = parsed_ip.ipv4_mapped
+                    ip = str(parsed_ip)
+                    if parsed_ip.is_global:
+                        signals.append('origem_publica')
+                except ValueError:
+                    ip = None
+            inserted = connection.execute('''INSERT OR IGNORE INTO authentication_events
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''', (
+                    event.event_key, account_sid, event.event_id, timestamp, _utc_iso(now),
+                    event.event_record_id, event.source_computer, event.outcome,
+                    event.status, event.substatus, ip, event.workstation, event.logon_type,
+                    event.authentication_package, int(after_lockout), json.dumps(signals),
+                )).rowcount == 1
+            if inserted:
+                previous = connection.execute('SELECT * FROM authentication_state WHERE account_sid=?',
+                                              (account_sid,)).fetchone()
+                current = previous is None or timestamp >= previous['evaluated_at_utc']
+                # Reavaliar eventos atrasados na janela mais recente da conta,
+                # sem voltar seu marco temporal ao horário do evento recebido.
+                evaluated_at = (at if current else
+                                datetime.fromisoformat(previous['evaluated_at_utc']))
+                evaluated_timestamp = _utc_iso(evaluated_at)
+                evaluation_start = _utc_iso(evaluated_at - timedelta(hours=1))
+                counts = connection.execute('''SELECT event_id, COUNT(*) AS total
+                    FROM authentication_events WHERE account_sid=? AND outcome='failure'
+                      AND occurred_at_utc>? AND occurred_at_utc<=? GROUP BY event_id''',
+                    (account_sid, evaluation_start, evaluated_timestamp)).fetchall()
+                # Sem identificador comum entre protocolos, somar IDs inflaria a contagem.
+                failure_count = max((row['total'] for row in counts), default=0)
+                if _has_multiple_authentication_origins(connection, account_sid, start, timestamp):
+                    signals.append('multiplas_origens')
+                if after_lockout:
+                    signals.append('tentativa_com_conta_bloqueada')
+                connection.execute('UPDATE authentication_events SET signals_json=? WHERE event_key=?',
+                                   (json.dumps(signals), event.event_key))
+                level = min(failure_count, 3)
+                # Fora da janela, o evento fica somente no histórico. Dentro dela,
+                # o nível persistido evita reenviar o alerta já gerado/entregue.
+                if current or timestamp > evaluation_start:
+                    previous_level = (previous['level'] if previous is not None
+                                      and previous['evaluated_at_utc'] > evaluation_start else 0)
+                    before_count = max((row['total'] - int(row['event_id'] == event.event_id
+                                         and event.outcome == 'failure') for row in counts), default=0)
+                    previous_level = min(previous_level, before_count)
+                    kinds = []
+                    if level >= 2 and level > previous_level and event.outcome == 'failure':
+                        kinds.append('critical' if level >= 3 else 'preventive')
+                    for signal, kind in ((after_lockout, 'after_lockout'),
+                                         ('origem_publica' in signals, 'public_origin')):
+                        if current and signal and connection.execute('''SELECT 1 FROM account_alerts a
+                            JOIN events e ON e.event_key=a.event_key
+                            WHERE e.member_sid=? AND a.kind=? AND e.time_created_utc>?
+                            LIMIT 1''', (account_sid, kind, start)).fetchone() is None:
+                            kinds.append(kind)
+                    for kind in kinds:
+                        self._add_account_alert(connection,
+                            key=event.event_key + ':' + kind, sid=account_sid, name=account_name,
+                            kind=kind, severity='warning' if kind in {'preventive', 'public_origin'} else 'critical',
+                            at=evaluated_at if kind in {'preventive', 'critical'} else at,
+                            source=event.source_computer, channels=channels,
+                            event_id=event.event_id, record_id=event.event_record_id, failure_count=failure_count,
+                            details=(f'Falhas na janela de 1 hora (maior contagem por tipo de evento): {failure_count}.\n'
+                                     f'IP: {sanitize_text(ip or "Não informado")}. '
+                                     f'Estação: {sanitize_text(event.workstation or "Não informada")}.\n'
+                                     'Sinais: ' + (', '.join(signals) or 'nenhum sinal adicional') + '.\n'
+                                     'Criticidade não confirma bloqueio nem ataque externo.'))
+                    connection.execute('''INSERT INTO authentication_state VALUES (?, ?, ?)
+                        ON CONFLICT(account_sid) DO UPDATE SET evaluated_at_utc=excluded.evaluated_at_utc,
+                            level=excluded.level''', (account_sid, evaluated_timestamp, level))
+            self._advance_checkpoint(connection, checkpoint_advance, _utc_iso(now))
+            return inserted
+
+    def add_lockout_event(
+        self, event: AccountLockoutEvent, *, checkpoint_advance: CheckpointAdvance,
+        channels: Iterable[str] = (), account_name: str | None = None,
+    ) -> bool:
+        timestamp = _utc_iso(event.time_created_utc)
+        next_check = (_utc_iso(event.time_created_utc + timedelta(minutes=65))
+                      if event.event_id == 4740 else None)
+        with self._connection(immediate=True) as connection:
+            inserted = connection.execute(
+                "INSERT OR IGNORE INTO lockout_history VALUES (?, ?, ?, ?, ?)",
+                (event.event_key, event.account_sid, timestamp, str(event.event_id), event.source_computer),
+            ).rowcount == 1
+            if inserted:
+                self._reconcile_lockout_attempts(connection, event.account_sid)
+                changed = connection.execute("""
+                    INSERT INTO account_lockouts (
+                        account_sid, locked_out, locked_at_utc, state_at_utc,
+                        next_check_at_utc, checked_at_utc, check_error, source_server, revision
+                    ) VALUES (?, ?, ?, ?, ?, NULL, NULL, ?, ?)
+                    ON CONFLICT(account_sid) DO UPDATE SET
+                        locked_out=excluded.locked_out, locked_at_utc=excluded.locked_at_utc,
+                        state_at_utc=excluded.state_at_utc, next_check_at_utc=excluded.next_check_at_utc,
+                        checked_at_utc=NULL, check_error=NULL,
+                        source_server=excluded.source_server, revision=excluded.revision
+                    WHERE excluded.state_at_utc > account_lockouts.state_at_utc
+                       OR (excluded.state_at_utc = account_lockouts.state_at_utc
+                           AND excluded.locked_out = 0 AND account_lockouts.locked_out = 1)
+                """, (event.account_sid, int(event.event_id == 4740),
+                      timestamp if event.event_id == 4740 else None, timestamp,
+                      next_check, event.source_computer, uuid.uuid4().hex)).rowcount == 1
+                if changed:
+                    connection.execute('DELETE FROM runtime_metadata WHERE key=?',
+                                       ('lockout_check_attempts:' + event.account_sid,))
+                if changed and account_name is not None:
+                    self._add_account_alert(connection, key=event.event_key,
+                        sid=event.account_sid, name=account_name,
+                        kind='locked' if event.event_id == 4740 else 'unlocked',
+                        severity='critical' if event.event_id == 4740 else 'info',
+                        at=event.time_created_utc, source=event.source_computer,
+                        channels=channels, event_id=event.event_id, record_id=event.event_record_id)
+            self._advance_checkpoint(connection, checkpoint_advance, _utc_iso(datetime.now(timezone.utc)))
+            return inserted
+
+    @staticmethod
+    def _reconcile_lockout_attempts(connection: sqlite3.Connection, sid: str) -> None:
+        # WEF pode entregar a autenticação antes do bloqueio que a precedeu.
+        rows = connection.execute('''SELECT e.event_key, e.after_lockout, e.signals_json,
+            (SELECT kind FROM lockout_history h WHERE h.account_sid=e.account_sid
+                AND h.occurred_at_utc<=e.occurred_at_utc
+                AND kind IN ('4740', '4767', 'ad_unlocked', 'ad_locked')
+                ORDER BY h.occurred_at_utc DESC,
+                    CASE WHEN kind IN ('4767', 'ad_unlocked') THEN 0 ELSE 1 END LIMIT 1) AS lock_kind
+            FROM authentication_events e WHERE e.account_sid=? AND e.outcome='failure' ''', (sid,))
+        for row in rows:
+            signals = json.loads(row['signals_json'])
+            after = 'rejeitada_por_bloqueio' in signals or row['lock_kind'] in {'4740', 'ad_locked'}
+            if after != bool(row['after_lockout']):
+                signals = [signal for signal in signals if signal != 'tentativa_com_conta_bloqueada']
+                if after:
+                    signals.append('tentativa_com_conta_bloqueada')
+                connection.execute('''UPDATE authentication_events SET after_lockout=?, signals_json=?
+                    WHERE event_key=?''', (int(after), json.dumps(signals), row['event_key']))
+
+    def due_lockout_checks(self, now: datetime, *, limit: int = 20) -> list[dict]:
+        if not 1 <= limit <= 500:
+            raise ValueError("Limite de verificações deve estar entre 1 e 500")
+        with self._connection() as connection:
+            return [dict(row) for row in connection.execute("""
+                SELECT * FROM account_lockouts
+                WHERE next_check_at_utc IS NOT NULL AND next_check_at_utc <= ?
+                ORDER BY next_check_at_utc LIMIT ?
+            """, (_utc_iso(now), limit))]
+
+    def get_lockout_state(self, sid: str) -> dict | None:
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT * FROM account_lockouts WHERE account_sid = ?", (sid,),
+            ).fetchone()
+            return dict(row) if row is not None else None
+
+    def finish_lockout_check(
+        self, pending: dict, *, now: datetime, locked_out: bool | None,
+        source_server: str | None = None, locked_at: datetime | None = None,
+        out_of_scope: bool = False,
+        channels: Iterable[str] = (), account_name: str | None = None,
+    ) -> bool:
+        previous_lock = _optional_datetime(pending["locked_at_utc"])
+        # Só uma nova data de bloqueio confirmada pelo AD inicia outro prazo de 65 min.
+        new_lock = (locked_out is True and locked_at is not None
+                    and previous_lock is not None and locked_at > previous_lock)
+        next_check = (locked_at + timedelta(minutes=65) if new_lock
+                      else now + timedelta(minutes=5))
+        if locked_out is False or out_of_scope:
+            next_check = None
+        kind = ("out_of_scope" if out_of_scope else "ad_unavailable" if locked_out is None
+                else "ad_locked" if locked_out else "ad_unlocked")
+        with self._connection(immediate=True) as connection:
+            # O limite acompanha o bloqueio e sobrevive ao reinício, sem mudar o esquema.
+            counter_key = 'lockout_check_attempts:' + pending['account_sid']
+            counter = connection.execute(
+                'SELECT value FROM runtime_metadata WHERE key=?', (counter_key,),
+            ).fetchone()
+            attempts = (0 if new_lock or out_of_scope else
+                        (int(counter['value']) if counter is not None else 0) + 1)
+            exhausted = attempts >= 3 and locked_out is not False and not out_of_scope
+            if exhausted:
+                next_check = None
+            check_error = (kind if locked_out is None else
+                           'lockout_checks_exhausted' if exhausted else None)
+            updated = connection.execute("""
+                UPDATE account_lockouts SET locked_out=?, locked_at_utc=?, state_at_utc=?,
+                    next_check_at_utc=?, checked_at_utc=?, check_error=?, source_server=?, revision=?
+                WHERE account_sid=? AND revision=?
+            """, (
+                pending["locked_out"] if locked_out is None else int(locked_out),
+                _utc_iso(locked_at) if new_lock else pending["locked_at_utc"],
+                _utc_iso(now) if locked_out is not None else pending["state_at_utc"],
+                _utc_iso(next_check) if next_check else None, _utc_iso(now),
+                check_error, source_server or pending["source_server"],
+                uuid.uuid4().hex, pending["account_sid"], pending["revision"],
+            )).rowcount == 1
+            if updated:
+                if locked_out is False or out_of_scope:
+                    connection.execute('DELETE FROM runtime_metadata WHERE key=?', (counter_key,))
+                else:
+                    connection.execute('''INSERT INTO runtime_metadata (key, value) VALUES (?, ?)
+                        ON CONFLICT(key) DO UPDATE SET value=excluded.value''',
+                        (counter_key, str(attempts)))
+                connection.execute("INSERT INTO lockout_history VALUES (?, ?, ?, ?, ?)", (
+                    uuid.uuid4().hex, pending["account_sid"], _utc_iso(now), kind, source_server,
+                ))
+                self._reconcile_lockout_attempts(connection, pending['account_sid'])
+                if locked_out is False and account_name is not None:
+                    self._add_account_alert(connection, key='ad-unlocked:' + pending['revision'],
+                        sid=pending['account_sid'], name=account_name, kind='ad_unlocked',
+                        severity='info', at=now, source=source_server or 'Active Directory',
+                        channels=channels,
+                        details='Confirmação por consulta ao AD; instante e causa do desbloqueio desconhecidos.')
+            return updated
+
     def get_checkpoint(self, source: str) -> EventCheckpoint | None:
         if not isinstance(source, str) or not source.strip():
             raise ValueError("source do checkpoint não pode ser vazio")
@@ -1400,6 +1800,14 @@ class EventStore:
                     "SELECT COUNT(*) FROM deliveries WHERE claim_token IS NOT NULL"
                 ).fetchone()[0]
             )
+            lockouts = connection.execute("""
+                SELECT COUNT(*) AS total,
+                    COUNT(next_check_at_utc) AS scheduled,
+                    COALESCE(SUM(CASE WHEN check_error='ad_unavailable' THEN 1 ELSE 0 END), 0) AS unconfirmed
+                FROM account_lockouts
+            """).fetchone()
+            authentications = connection.execute('SELECT COUNT(*) FROM authentication_events').fetchone()[0]
+            monitored = connection.execute('SELECT COUNT(*) FROM monitored_accounts WHERE enabled=1').fetchone()[0]
         result = {
             "events": event_total,
             "open_occurrences": open_occurrences,
@@ -1407,6 +1815,11 @@ class EventStore:
             "sent": 0,
             "failed": 0,
             "active_claims": active_claims,
+            "lockout_accounts": int(lockouts["total"]),
+            "scheduled_lockout_checks": int(lockouts["scheduled"]),
+            "unconfirmed_lockout_checks": int(lockouts["unconfirmed"]),
+            'authentication_events': int(authentications),
+            'monitored_accounts': int(monitored),
         }
         for row in delivery_rows:
             result[str(row["status"])] = int(row["total"])

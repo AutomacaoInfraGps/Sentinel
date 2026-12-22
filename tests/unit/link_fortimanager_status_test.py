@@ -205,7 +205,7 @@ class LinkFortimanagerStatusTest(unittest.TestCase):
 
     @patch.object(web_config.gerenciador_fortigate, "obter_vpn_ipsec_fortimanager")
     @patch.object(web_config.gerenciador_fortigate, "obter_vpn_ipsec")
-    def test_vpn_operational_status_prefers_fortigate_summary(
+    def test_vpn_operational_status_uses_manager_without_direct_fortigate(
         self, direct_status, manager_status
     ):
         direct_status.return_value = {
@@ -214,18 +214,20 @@ class LinkFortimanagerStatusTest(unittest.TestCase):
         }
         manager_status.return_value = {
             "success": True,
+            "source": "fortimanager_proxy",
             "vpns": [{"tunel": "T001_PR_01", "status": "up"}],
         }
 
         result = web_config._obter_vpns_operacionais()
 
-        self.assertEqual("down", result["vpns"][0]["status"])
-        self.assertEqual("fortigate_ssh", result["source"])
-        manager_status.assert_not_called()
+        self.assertEqual("up", result["vpns"][0]["status"])
+        self.assertEqual("fortimanager_proxy", result["source"])
+        manager_status.assert_called_once_with()
+        direct_status.assert_not_called()
 
     @patch.object(web_config.gerenciador_fortigate, "obter_vpn_ipsec_fortimanager")
     @patch.object(web_config.gerenciador_fortigate, "obter_vpn_ipsec")
-    def test_vpn_operational_status_uses_manager_only_as_fallback(
+    def test_vpn_operational_status_does_not_attach_a_direct_connection_warning(
         self, direct_status, manager_status
     ):
         direct_status.return_value = {"success": False, "message": "SSH indisponivel"}
@@ -239,7 +241,8 @@ class LinkFortimanagerStatusTest(unittest.TestCase):
             result = web_config._obter_vpns_operacionais()
 
         self.assertEqual("fortimanager_proxy", result["source"])
-        self.assertEqual("SSH indisponivel", result["warning"])
+        self.assertNotIn("warning", result)
+        direct_status.assert_not_called()
 
     def test_control_regional_requires_the_specific_unit_name(self):
         devices = [

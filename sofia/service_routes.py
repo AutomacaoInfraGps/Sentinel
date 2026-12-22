@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 import json
 
 from flask import Blueprint, current_app, jsonify, request
+from services.request_timing import timed_stage
 
 from .service_auth import authenticate_service_request
 from .map_alerts import load_map_alert_snapshot
@@ -65,6 +66,7 @@ SERVICE_CAPABILITIES = (
 
 
 @sofia_service_bp.before_request
+@timed_stage('service_auth')
 def require_service_identity():
     return authenticate_service_request()
 

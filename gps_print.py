@@ -640,8 +640,230 @@ def gerar_print_gps_amigo(timeout: int = 30) -> None:
         _gerar_print_via_headless_cli()
 
 
-def gerar_print_appgate(timeout: int = 45) -> Path:
+def _appgate_login_fields(driver):
+    from selenium.webdriver.common.by import By
+
+    def usable(elements):
+        return [element for element in elements if element.is_displayed() and element.is_enabled()]
+
+    # The show-password control can change the type to text; identity stays the same.
+    passwords = usable(driver.find_elements(By.CSS_SELECTOR, 'input#secretkey'))
+    if not passwords:
+        return False
+    if len(passwords) != 1:
+        raise RuntimeError('Formulario AppGate ambiguo; login nao enviado.')
+    password_input = passwords[0]
+    forms = password_input.find_elements(By.XPATH, 'ancestor::form[1]')
+    scope = forms[0] if forms else driver
+    username_input = None
+    for selector in (
+        "input#username[name='username']",
+    ):
+        candidates = usable(scope.find_elements(By.CSS_SELECTOR, selector))
+        if len(candidates) > 1:
+            raise RuntimeError('Campo de usuario AppGate ambiguo; login nao enviado.')
+        if candidates:
+            username_input = candidates[0]
+            break
+    if username_input is None:
+        return False
+    return scope, username_input, password_input
+
+
+def _appgate_submit_login(driver, username, password, before_submit=None) -> bool:
+    from selenium.webdriver.common.keys import Keys
+
+    fields = _appgate_login_fields(driver)
+    if not fields:
+        return False
+    scope, username_input, password_input = fields
+    # Keyboard edits trigger the same input events as an interactive login.
+    for element, value in ((username_input, username), (password_input, password)):
+        element.click()
+        element.send_keys(Keys.CONTROL, 'a')
+        element.send_keys(Keys.BACKSPACE)
+        element.send_keys(value)
+        element.send_keys(Keys.TAB)
+    # Check what the browser will submit without logging either field value.
+    username_matches = username_input.get_property('value') == username
+    password_matches = password_input.get_property('value') == password
+    if username_matches and not password_matches:
+        # Edge input events, not a DOM setter: preserve the page's login handlers.
+        password_input.click()
+        password_input.send_keys(Keys.CONTROL, 'a')
+        password_input.send_keys(Keys.BACKSPACE)
+        try:
+            driver.execute_cdp_cmd('Input.insertText', {'text': password})
+        except Exception:
+            raise RuntimeError('Entrada alternativa da senha AppGate indisponivel; login nao enviado.') from None
+        password_input.send_keys(Keys.TAB)
+        username_matches = username_input.get_property('value') == username
+        password_matches = password_input.get_property('value') == password
+    if before_submit is not None:
+        before_submit(username_matches, password_matches)
+        from selenium.common.exceptions import StaleElementReferenceException, TimeoutException
+        from selenium.webdriver.support.ui import WebDriverWait
+        from urllib.parse import urlsplit
+
+        def relocated_fields(browser):
+            current_fields = _appgate_login_fields(browser)
+            if current_fields:
+                return current_fields
+            path = urlsplit(browser.current_url or '').path.lower()
+            if path.startswith(('/prompt/centrally-managed-check', '/ng/system/dashboard/')):
+                return True
+            return False
+
+        try:
+            fields = WebDriverWait(
+                driver, 5, ignored_exceptions=(StaleElementReferenceException,),
+            ).until(relocated_fields)
+        except TimeoutException as error:
+            raise RuntimeError('Pagina mudou durante a pausa; login nao reenviado.') from error
+        if fields is True:
+            # Navigation already happened; let the dashboard waiter verify it.
+            return True
+        scope, username_input, password_input = fields
+        username_matches = username_input.get_property('value') == username
+        password_matches = password_input.get_property('value') == password
+    if not username_matches or not password_matches:
+        raise RuntimeError(
+            'Preenchimento do login AppGate nao conferiu; login nao enviado. '
+            f'usuario_confere={username_matches}; senha_confere={password_matches}'
+        )
+    try:
+        submitted = driver.execute_script(
+            """
+            if (typeof try_login !== 'function' || typeof elm_username === 'undefined' ||
+                typeof elm_secretkey === 'undefined' ||
+                elm_username !== arguments[0] || elm_secretkey !== arguments[1]) {
+                return 'form_not_ready';
+            }
+            if (typeof buf_request_in_progress !== 'undefined' && buf_request_in_progress) {
+                return 'request_in_progress';
+            }
+            try_login();
+            return 'submitted';
+            """,
+            username_input, password_input,
+        )
+    except Exception:
+        raise RuntimeError('Falha ao acionar o login AppGate; nao repetir sem conferir a pagina.') from None
+    if submitted != 'submitted':
+        raise RuntimeError('Formulario AppGate nao pronto ou requisicao em andamento; login nao reenviado.')
+    return True
+
+
+def _appgate_post_login_prompt(driver) -> bool:
+    from selenium.webdriver.common.by import By
+
+    if '/prompt/centrally-managed-check' in (driver.current_url or '').lower():
+        xpath = (
+            "//*[self::button or self::a or self::input]"
+            "[normalize-space(.)='Login Read-Only' or @value='Login Read-Only']"
+        )
+    else:
+        # Only dismiss the FortiOS welcome dialog, never a generic confirmation.
+        xpath = (
+            "//*[self::div or self::section]"
+            "[.//*[not(*) and starts-with(normalize-space(.), 'FortiOS ')]]"
+            "//*[self::button or self::a][normalize-space(.)='OK']"
+        )
+    for element in driver.find_elements(By.XPATH, xpath):
+        if element.is_displayed():
+            if element.is_enabled():
+                element.click()
+            return True
+    return False
+
+
+def _appgate_dashboard_ready(driver) -> bool:
+    from selenium.webdriver.common.by import By
+
+    if _appgate_post_login_prompt(driver):
+        return False
+    if '/ng/system/dashboard/' not in (driver.current_url or '').lower():
+        return False
+    if any(element.is_displayed() for element in driver.find_elements(By.CSS_SELECTOR, "input[type='password']")):
+        return False
+    return 'dashboard' in driver.find_element(By.TAG_NAME, 'body').text.lower()
+
+
+def _appgate_select_status(driver) -> bool:
+    from selenium.webdriver.common.by import By
+
+    if _appgate_post_login_prompt(driver):
+        return False
+    # Prefer the dashboard navigation link; support a text node inside menu items.
+    for xpath in (
+        "//a[contains(@href, '/ng/system/dashboard/')][normalize-space(.)='Status']",
+        "//*[not(*) and normalize-space(.)='Status']",
+    ):
+        matches = [element for element in driver.find_elements(By.XPATH, xpath)
+                   if element.is_displayed() and element.is_enabled()]
+        if len(matches) == 1:
+            matches[0].click()
+            return True
+        if len(matches) > 1:
+            return False
+    return False
+
+
+def _appgate_status_content_ready(driver) -> bool:
+    from selenium.webdriver.common.by import By
+    from urllib.parse import urlsplit
+
+    if _appgate_post_login_prompt(driver):
+        return False
+    # Status can navigate to a different dashboard route for this account.
+    if not urlsplit(driver.current_url or '').path.lower().startswith('/ng/'):
+        return False
+    if any(element.is_displayed() for element in driver.find_elements(By.CSS_SELECTOR, 'input#secretkey')):
+        return False
+    text = driver.find_element(By.TAG_NAME, 'body').text.lower()
+    return all(label in text for label in ('system information', 'hostname', 'firmware', 'uptime'))
+
+
+def _appgate_failure_diagnostic(driver) -> str:
+    from datetime import datetime
+    from urllib.parse import urlsplit
+    from selenium.webdriver.common.by import By
+
+    stage = 'pagina_nao_identificada'
+    try:
+        path = urlsplit(driver.current_url or '').path.lower()
+        if path.startswith('/prompt/centrally-managed-check'):
+            stage = 'aviso_fortimanager'
+        elif any(element.is_displayed() for element in driver.find_elements(By.CSS_SELECTOR, "input[type='password']")):
+            stage = 'tela_login'
+        elif '/ng/system/dashboard/' in path:
+            stage = 'dashboard_nao_confirmado'
+        # Do not persist DOM, URLs, query strings or field values in diagnostics.
+        driver.execute_script(
+            "document.querySelectorAll('input, textarea').forEach(el => { el.style.visibility = 'hidden'; });"
+        )
+        directory = Path(__file__).resolve().parent / 'logs'
+        directory.mkdir(parents=True, exist_ok=True)
+        image = directory / ('appgate-falha-' + datetime.now().strftime('%Y%m%d-%H%M%S-%f') + '.png')
+        if driver.save_screenshot(str(image)):
+            return f'Etapa: {stage}. Captura local: {image}'
+    except Exception:
+        pass
+    return f'Etapa: {stage}. Captura de diagnostico indisponivel.'
+
+
+def _appgate_pause_before_login(username_matches, password_matches):
+    print(f'Antes do envio: usuario_confere={username_matches}; senha_confere={password_matches}', flush=True)
+    print('No Edge, apague e redigite a senha manualmente. Nao clique em Login.', flush=True)
+    input('Depois volte a este terminal e pressione Enter para conferir e enviar: ')
+
+
+def gerar_print_appgate(timeout: int = 45, *, diagnostico_interativo: bool = False) -> Path:
     """Gera um print autenticado do dashboard do AppGate."""
+    import sys
+
+    if diagnostico_interativo and not sys.stdin.isatty():
+        raise RuntimeError('Diagnostico AppGate exige terminal interativo.')
     ensure_directories()
     OUTPUT_DIR_PUBLIC.mkdir(parents=True, exist_ok=True)
     APPGATE_HTML.parent.mkdir(parents=True, exist_ok=True)
@@ -656,13 +878,15 @@ def gerar_print_appgate(timeout: int = 45) -> Path:
         raise RuntimeError("appgate.password nao configurado no environment.json")
 
     from selenium import webdriver
+    from selenium.common.exceptions import TimeoutException
     from selenium.webdriver.common.by import By
     from selenium.webdriver.common.keys import Keys
     from selenium.webdriver.support.ui import WebDriverWait
     from selenium.webdriver.support import expected_conditions as EC
 
     opts = webdriver.EdgeOptions()
-    opts.add_argument("--headless=new")
+    if not diagnostico_interativo:
+        opts.add_argument("--headless=new")
     opts.add_argument("--disable-gpu")
     opts.add_argument("--no-first-run")
     opts.add_argument("--no-default-browser-check")
@@ -675,62 +899,29 @@ def gerar_print_appgate(timeout: int = 45) -> Path:
     drv = webdriver.Edge(options=opts)
 
     try:
-        def _dashboard_loaded() -> bool:
-            current_url = (drv.current_url or "").lower()
-            body_text = drv.find_element(By.TAG_NAME, "body").text.lower()
-            return "/ng/system/dashboard/" in current_url and "dashboard" in body_text
-
         drv.get(url)
         WebDriverWait(drv, timeout).until(EC.presence_of_element_located((By.TAG_NAME, "body")))
         time.sleep(3)
 
-        password_input = _find_input(drv, [
-            "//input[@type='password']",
-            "//input[contains(translate(@name,'PASSWORDSENHA','passwordsenha'),'password') or contains(translate(@id,'PASSWORDSENHA','passwordsenha'),'password') or contains(translate(@placeholder,'PASSWORDSENHA','passwordsenha'),'password') or contains(translate(@placeholder,'PASSWORDSENHA','passwordsenha'),'senha')]",
-        ])
+        try:
+            if drv.find_elements(By.CSS_SELECTOR, "input[type='password']"):
+                WebDriverWait(drv, timeout).until(
+                    lambda driver: _appgate_submit_login(
+                        driver, username, password,
+                        before_submit=_appgate_pause_before_login if diagnostico_interativo else None,
+                    )
+                )
+            WebDriverWait(drv, timeout).until(_appgate_dashboard_ready)
+        except TimeoutException as erro:
+            diagnostic = _appgate_failure_diagnostic(drv)
+            raise RuntimeError("Nao foi possivel abrir o dashboard do AppGate apos o login. " + diagnostic) from erro
 
-        if password_input:
-            username_input = _find_input(drv, [
-                "//input[@type='text' or @type='email'][1]",
-                "//input[contains(translate(@name,'USERNAMEUSUARIOLOGIN','usernameusuariologin'),'user') or contains(translate(@name,'USERNAMEUSUARIOLOGIN','usernameusuariologin'),'usuario') or contains(translate(@name,'USERNAMEUSUARIOLOGIN','usernameusuariologin'),'login')]",
-                "//input[contains(translate(@id,'USERNAMEUSUARIOLOGIN','usernameusuariologin'),'user') or contains(translate(@id,'USERNAMEUSUARIOLOGIN','usernameusuariologin'),'usuario') or contains(translate(@id,'USERNAMEUSUARIOLOGIN','usernameusuariologin'),'login')]",
-                "//input[contains(translate(@placeholder,'USERNAMEUSUARIOLOGIN','usernameusuariologin'),'user') or contains(translate(@placeholder,'USERNAMEUSUARIOLOGIN','usernameusuariologin'),'usuario') or contains(translate(@placeholder,'USERNAMEUSUARIOLOGIN','usernameusuariologin'),'login')]",
-            ])
-
-            if username_input:
-                username_input.clear()
-                username_input.send_keys(username)
-
-            password_input.clear()
-            password_input.send_keys(password)
-
-            submitted = False
-            for xpath in [
-                "//button[@type='submit']",
-                "//input[@type='submit']",
-                "//button[@type='button' and contains(normalize-space(.), 'Login')]",
-                "//button[contains(@onclick, 'try_login')]",
-                "//button[contains(translate(normalize-space(.),'ENTRARLOGINACCESSSIGN IN','entrarloginaccesssign in'),'login')]",
-            ]:
-                try:
-                    button = drv.find_element(By.XPATH, xpath)
-                    drv.execute_script("arguments[0].click();", button)
-                    submitted = True
-                    break
-                except Exception:
-                    continue
-
-            if not submitted:
-                password_input.send_keys(Keys.ENTER)
-
-        for _ in range(10):
-            drv.get(url)
-            WebDriverWait(drv, timeout).until(EC.presence_of_element_located((By.TAG_NAME, "body")))
-            time.sleep(5)
-            if _dashboard_loaded():
-                break
-        else:
-            raise RuntimeError("Nao foi possivel abrir o dashboard do AppGate apos o login")
+        try:
+            WebDriverWait(drv, timeout).until(_appgate_select_status)
+            WebDriverWait(drv, timeout).until(_appgate_status_content_ready)
+        except TimeoutException as erro:
+            diagnostic = _appgate_failure_diagnostic(drv)
+            raise RuntimeError('Nao foi possivel carregar os widgets de Status do AppGate. ' + diagnostic) from erro
 
         time.sleep(3)
         drv.save_screenshot(str(APPGATE_IMG))

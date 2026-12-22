@@ -932,6 +932,10 @@ def render_replicacao_card():
     Exibe a replicação usando 1) fragmento, 2) HTML completo, ou 3) JSON
     (nesta ordem). Assim evita duplicidade.
     """
+    from services.replication_report_presentation import primary_report
+    primary = primary_report()
+    if primary is not None:
+        return '<section class="card"><h2>Replicacao AD</h2><div class="card-body">' + primary['html'] + '</div></section>'
     # 1) Fragmento (sem <html>), se existir
     if REPLICACAO_HTML_FRAGMENT and Path(REPLICACAO_HTML_FRAGMENT).exists():
         frag = Path(REPLICACAO_HTML_FRAGMENT).read_text(encoding="utf-8")
@@ -972,6 +976,10 @@ def render_replicacao_card():
 
 def _carregar_replicacao_html():
     """Carrega o melhor artefato de replicação disponível para o dashboard final."""
+    from services.replication_report_presentation import primary_report
+    primary = primary_report()
+    if primary is not None:
+        return primary['html']
     if REPLICACAO_HTML_FRAGMENT and Path(REPLICACAO_HTML_FRAGMENT).exists():
         return Path(REPLICACAO_HTML_FRAGMENT).read_text(encoding="utf-8")
 
@@ -1007,18 +1015,20 @@ def _carregar_replicacao_html():
 """
 
 
-# Configuração para Windows - força UTF-8
-if sys.platform == "win32":
-    import codecs
-    import locale
-    
-    # Tenta configurar UTF-8
-    try:
-        sys.stdout = codecs.getwriter("utf-8")(sys.stdout.detach())
-        sys.stderr = codecs.getwriter("utf-8")(sys.stderr.detach())
-    except:
-        # Se falhar, usa print seguro sem emojis
-        pass
+def _configure_utf8_streams():
+    # Keep logging handlers attached to the same stream objects. detach()
+    # invalidates handlers created by modules imported earlier in this process.
+    for stream in (sys.stdout, sys.stderr):
+        configure = getattr(stream, 'reconfigure', None)
+        if callable(configure):
+            try:
+                configure(encoding='utf-8', errors='replace')
+            except (OSError, ValueError):
+                pass
+
+
+if sys.platform == 'win32':
+    _configure_utf8_streams()
 
 # Função para print seguro (sem emojis no Windows)
 def safe_print(message):
@@ -1152,8 +1162,9 @@ def _carregar_servidores_do_txt_legado():
 
 
 def _carregar_servidores_da_estrutura():
+    from services.regional_structure_storage import source_available
     estrutura_path = PROJECT_ROOT / "estrutura_regionais.json"
-    if not estrutura_path.exists():
+    if not source_available(estrutura_path):
         return []
 
     from gerenciar_regionais import GerenciadorRegionais
@@ -1198,15 +1209,20 @@ def _carregar_servidores_da_estrutura():
 
 
 def _carregar_servidores_configurados():
+    from services.regional_structure_storage import enabled, source_available, RegionalStructureError
+    if enabled():
+        return _carregar_servidores_da_estrutura()
     estrutura_path = PROJECT_ROOT / "estrutura_regionais.json"
     try:
         servidores_estrutura = _carregar_servidores_da_estrutura()
         if servidores_estrutura:
             print(f"[INFO] {len(servidores_estrutura)} servidores carregados de estrutura_regionais.json")
             return servidores_estrutura
-        if estrutura_path.exists():
+        if source_available(estrutura_path):
             print("[INFO] estrutura_regionais.json encontrado, mas sem servidores ativos válidos")
             return []
+    except RegionalStructureError:
+        raise
     except Exception as e:
         print(f"[AVISO] Erro ao carregar estrutura_regionais.json: {e}")
 
@@ -1225,11 +1241,14 @@ def _carregar_servidores_configurados():
 
 
 def _contar_total_regionais_cadastradas():
+    from services.regional_structure_storage import source_available, read_structure, RegionalStructureError
     estrutura_path = PROJECT_ROOT / "estrutura_regionais.json"
-    if estrutura_path.exists():
+    if source_available(estrutura_path):
         try:
-            data = json.loads(estrutura_path.read_text(encoding="utf-8"))
+            data = read_structure(estrutura_path)
             return len((data.get("regionais") or {}).keys())
+        except RegionalStructureError:
+            raise
         except Exception as e:
             print(f"[AVISO] Erro ao contar regionais em estrutura_regionais.json: {e}")
 
@@ -1376,12 +1395,15 @@ def _gerar_tokens_regional(valor):
 
 
 def _carregar_indice_regionais():
+    from services.regional_structure_storage import source_available, read_structure, RegionalStructureError
     estrutura_path = PROJECT_ROOT / "estrutura_regionais.json"
-    if not estrutura_path.exists():
+    if not source_available(estrutura_path):
         return []
 
     try:
-        data = json.loads(estrutura_path.read_text(encoding="utf-8"))
+        data = read_structure(estrutura_path)
+    except RegionalStructureError:
+        raise
     except Exception:
         return []
 
@@ -1497,15 +1519,18 @@ def _mapear_interface_preferida(link_cadastrado):
 
 
 def _carregar_links_cadastrados_fortigate(regiao):
+    from services.regional_structure_storage import source_available, read_structure, RegionalStructureError
     estrutura_path = PROJECT_ROOT / "estrutura_regionais.json"
     regional_por_regiao = _FORTIGATE_PARA_REGIONAL
 
     regional_codigo = regional_por_regiao.get((regiao or "").strip().upper())
-    if not regional_codigo or not estrutura_path.exists():
+    if not regional_codigo or not source_available(estrutura_path):
         return []
 
     try:
-        data = json.loads(estrutura_path.read_text(encoding="utf-8"))
+        data = read_structure(estrutura_path)
+    except RegionalStructureError:
+        raise
     except Exception as e:
         print(f"[AVISO] Erro ao carregar links cadastrados de {regiao}: {e}")
         return []
@@ -1926,14 +1951,16 @@ for servidor in servidores_configurados:
 
     # Executa o script de checklist apropriado baseado no 'tipo'
     try:
-        from vm_manager import verificar_vm_online
+        from services.server_connectivity import verificar_online as verificar_vm_online
 
         nome_servidor = servidor.get('servidor_nome') or ip
         print(f"[EXEC] Verificando servidor virtual {nome_servidor} ({ip})")
 
-        inicio = datetime.now()
-        online = verificar_vm_online(ip)
-        tempo_resposta = round((datetime.now() - inicio).total_seconds(), 2)
+        evidencia_conectividade = {}
+        online = verificar_vm_online(ip, evidencia=evidencia_conectividade)
+        if evidencia_conectividade.get('coleta_status_confirmada') is not True:
+            raise RuntimeError('Coleta de conectividade nao confirmada')
+        tempo_resposta = evidencia_conectividade.get('tempo_resposta')
 
         if online:
             resultado_hardware = coletar_hardware_vm(servidor)
@@ -2081,20 +2108,13 @@ for regional_data in regionais_processadas.values():
     """
     blocos_html_regionais_with_status.append((regional_html_block, regional_data["has_error"]))
 
-# === 3. EXECUTA REPLICAÇÃO AD ===
-print("[EXEC] Executando verificação de replicação AD...")
+# === 3. CONSOME A COLETA UNIFICADA DE REPLICACAO AD ===
+print("[EXEC] Carregando o ultimo resultado de replicacao AD...")
 try:
-    # Executa o script PowerShell para verificação de replicação AD
-    env_replicacao = os.environ.copy()
-    env_replicacao["AUTOMACAO_SKIP_REPL_BROWSER"] = "1"
-    subprocess.run(
-        ["powershell", "-ExecutionPolicy", "Bypass", "-File", "Replicacao_Servers.ps1"],
-        check=True,
-        env=env_replicacao,
-    )
-except subprocess.CalledProcessError:
-    print("[ERRO] Erro ao executar Replicacao_Servers.ps1")
-
+    from services.replication_runtime import publish_last_summary
+    publish_last_summary()
+except Exception:
+    print("[ERRO] Nao foi possivel atualizar os artefatos de replicacao AD")
 # === 4. EXECUTA COLETA DAS APs UNIFI ===
 print("[EXEC] Coletando informações das APs UniFi...")
 try:
@@ -2110,23 +2130,30 @@ vms_online = 0
 vms_offline = 0
 relatorio_vms = ""
 try:
-    # Carrega VMs do arquivo de dados
+    from services import vm_storage
+    vms_sql_only = vm_storage.enabled()
+    # The SQL branch does not even stat the retired VM data file.
     vms_file = PROJECT_ROOT / "data" / "vms.json"
-    if vms_file.exists():
+    if vms_sql_only:
+        vms_configuradas = vm_storage.list_native()
+    elif vms_file.exists():
         import json
         with open(vms_file, 'r', encoding='utf-8') as f:
             vms_configuradas = json.load(f)
     else:
         vms_configuradas = []
     
-    from vm_manager import verificar_vm_online
+    from services.server_connectivity import verificar_online as verificar_vm_online
     
     for vm in vms_configuradas:
         try:
             print(f"[EXEC] Verificando VM {vm['name']} ({vm['ip']})")
             
             # Verifica se a VM está online
-            vm_online = verificar_vm_online(vm['ip'])
+            evidencia_conectividade = {}
+            vm_online = verificar_vm_online(vm['ip'], evidencia=evidencia_conectividade)
+            if evidencia_conectividade.get('coleta_status_confirmada') is not True:
+                raise RuntimeError('Coleta de conectividade nao confirmada')
             
             vm_info = {
                 'name': vm['name'],
@@ -2134,7 +2161,9 @@ try:
                 'regional': vm.get('regional', 'N/A'),
                 'username': vm.get('username', 'N/A'),
                 'description': vm.get('description', 'N/A'),
-                'last_check': datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+                'last_check': datetime.fromisoformat(
+                    evidencia_conectividade['ultima_verificacao']
+                ).astimezone().strftime('%Y-%m-%d %H:%M:%S')
             }
             
             if vm_online:
@@ -2145,11 +2174,12 @@ try:
                 print(f"[EXEC] Gerando relatório detalhado da VM {vm['name']}...")
                 from vm_manager import gerar_relatorio_simples
                 
-                relatorio = gerar_relatorio_simples(
-                    vm['ip'], 
-                    vm.get('username', ''), 
-                    vm.get('password', '')
-                )
+                vm_user, vm_password = (vm_storage.credentials(vm) if vms_sql_only else
+                                        (vm.get('username', ''), vm.get('password', '')))
+                try:
+                    relatorio = gerar_relatorio_simples(vm['ip'], vm_user, vm_password)
+                finally:
+                    del vm_user, vm_password
                 
                 if relatorio.get('success', False):
                     print(f"[OK] Relatório detalhado gerado para VM {vm['name']}")
@@ -3059,10 +3089,11 @@ try:
     regioes_fortigate = {str(k).strip().upper() for k in (fortigates or {}).keys()}
     # IPs já coletados via FortiGate (para evitar duplicatas)
     ips_fortigate = {_normalizar_link_ip(l.get("ip")) for l in links_data if l.get("ip")}
+    from services.regional_structure_storage import source_available, read_structure, RegionalStructureError
     estrutura_path = PROJECT_ROOT / "estrutura_regionais.json"
-    if estrutura_path.exists():
+    if source_available(estrutura_path):
         try:
-            estrutura_data = json.loads(estrutura_path.read_text(encoding="utf-8"))
+            estrutura_data = read_structure(estrutura_path)
             for codigo_reg, reg_info in (estrutura_data.get("regionais") or {}).items():
                 if not isinstance(reg_info, dict):
                     continue
@@ -3127,6 +3158,8 @@ try:
                         "ultima_verificacao": str(ultima_verif)[:16],
                     })
                     print(f"[LINKS] {regiao_label}: {nome_exibicao} ({ip_link}) — {status_link}")
+        except RegionalStructureError:
+            raise
         except Exception as exc_reg:
             print(f"[AVISO] Erro ao carregar links das regionais cadastradas: {exc_reg}")
 
@@ -3389,13 +3422,18 @@ appgate_html = _montar_appgate_html()
 unifi_clientes_html = _montar_unifi_clientes_html()
 
 
-rep_html = REPLICACAO_HTML.read_text(encoding="utf-8") if REPLICACAO_HTML.exists() else """
-<div class="error-container">
-    <div class="error-icon">[ERROR]</div>
-    <div class="error-title">Arquivo não encontrado</div>
-    <div class="error-message">replsummary.html não encontrado</div>
-</div>
-"""
+from services.replication_report_presentation import primary_report as _primary_replication_report
+rep_primary_report = _primary_replication_report()
+if rep_primary_report is not None:
+    rep_html = rep_primary_report['html']
+else:
+    rep_html = REPLICACAO_HTML.read_text(encoding="utf-8") if REPLICACAO_HTML.exists() else """
+    <div class="error-container">
+        <div class="error-icon">[ERROR]</div>
+        <div class="error-title">Arquivo não encontrado</div>
+        <div class="error-message">replsummary.html não encontrado</div>
+    </div>
+    """
 # Reconstrói regionais_html a partir dos blocos armazenados com seus status
 regionais_html = "".join([block_string for block_string, _ in blocos_html_regionais_with_status])
 if not blocos_html_regionais_with_status:
@@ -3511,9 +3549,10 @@ aps_online = 0
 aps_offline = 0
 aps_maintenance = 0
 try:
-    unifi_json_path = PROJECT_ROOT / "data" / "unifi.json"
-    if unifi_json_path.exists():
-        _unifi_json = json.loads(unifi_json_path.read_text(encoding="utf-8"))
+    from data_store import load_data
+    from services.unifi_observation_repository import UniFiObservationError
+    _unifi_json = load_data('unifi')
+    if _unifi_json is not None:
         _unifi_json = apply_zabbix_maintenance(
             _unifi_json,
             gerenciador_switches.obter_hosts_em_manutencao_direta(),
@@ -3528,6 +3567,8 @@ try:
         # fallback: conta pelo HTML se o JSON não existir
         aps_online = unifi_html.count('"status-online"') or unifi_html.count('status-online')
         aps_offline = unifi_html.count('"status-offline"') or unifi_html.count('status-offline')
+except UniFiObservationError:
+    raise
 except Exception as _e:
     print(f"[AVISO] Falha ao contar APs pelo JSON, usando HTML: {_e}")
     aps_online = unifi_html.count("Online") if "[ERROR]" not in unifi_html else 0
@@ -3536,9 +3577,11 @@ except Exception as _e:
 # Métrica regional das APs: quantas regionais têm ao menos 1 AP offline
 aps_regionais_status = {}
 try:
-    unifi_json_path = PROJECT_ROOT / "data" / "unifi.json"
-    if unifi_json_path.exists():
-        unifi_json_data = json.loads(unifi_json_path.read_text(encoding="utf-8"))
+    from services import unifi_observation_storage
+    _unifi_bindings = (unifi_observation_storage.read_projection()[1]
+                       if unifi_observation_storage.display_enabled() else None)
+    unifi_json_data = load_data('unifi')
+    if unifi_json_data is not None:
         unifi_json_data = apply_zabbix_maintenance(
             unifi_json_data,
             gerenciador_switches.obter_hosts_em_manutencao_direta(),
@@ -3546,7 +3589,8 @@ try:
         for ap in unifi_json_data.get("aps", []):
             if ap.get("oculto") or is_device_in_maintenance(ap):
                 continue
-            regional_ap = _extrair_chave_regional(ap.get("site"))
+            regional_ap = ((_unifi_bindings.get(ap.get('site_id')) or 'N/A')
+                           if _unifi_bindings is not None else _extrair_chave_regional(ap.get("site")))
             if regional_ap == "N/A":
                 continue
 
@@ -3556,6 +3600,8 @@ try:
                 dados_regional["online"] += 1
             else:
                 dados_regional["offline"] += 1
+except UniFiObservationError:
+    raise
 except Exception as e:
     print(f"[AVISO] Não foi possível calcular APs por regional: {e}")
 
@@ -3576,59 +3622,68 @@ if "[ERROR]" in unifi_html:
 # === LÓGICA CORRETA DE CONTAGEM BASEADA EM LATÊNCIA E ERRO ===
 # Lista de servidores com falha de replicação explícita (erros operacionais)
 # Busca por padrões como "58 - ALDEBARAN.Galaxia.local" ou "58 - ELTANIN.Galaxia.local"
-replication_errors_list = re.findall(r"\d+\s*-\s*([A-Z0-9\.\-]+\.(?:Galaxia\.)?local)", rep_html, re.IGNORECASE)
+replication_errors_list = list(rep_primary_report.get('errors', [])) if rep_primary_report is not None else []
+if rep_primary_report is None:
+    replication_errors_list = re.findall(r"\d+\s*-\s*([A-Z0-9\.\-]+\.(?:Galaxia\.)?local)", rep_html, re.IGNORECASE)
 
-# Busca por dados na tabela HTML - padrão mais flexível
-# Procura por linhas da tabela que contenham dados de servidor
-table_rows = re.findall(r"<tr[^>]*>.*?<td[^>]*>([A-Z0-9\-]+)</td>.*?<td[^>]*>([^<]+)</td>.*?<td[^>]*>([^<]+)</td>.*?<td[^>]*>(\d+)</td>.*?</tr>", rep_html, re.IGNORECASE | re.DOTALL)
+    # Busca por dados na tabela HTML - padrão mais flexível
+    # Procura por linhas da tabela que contenham dados de servidor
+    table_rows = re.findall(r"<tr[^>]*>.*?<td[^>]*>([A-Z0-9\-]+)</td>.*?<td[^>]*>([^<]+)</td>.*?<td[^>]*>([^<]+)</td>.*?<td[^>]*>(\d+)</td>.*?</tr>", rep_html, re.IGNORECASE | re.DOTALL)
 
-# Conta servidores com erro na tabela (coluna Erros > 0)
-table_errors = 0
-rep_ok = 0
-
-# Processa cada linha da tabela
-for servidor, latencia, sucesso_total, erros in table_rows:
-    servidor_clean = servidor.strip().upper()
-    erros_num = int(erros.strip())
-    
-    if erros_num > 0:
-        table_errors += 1
-    else:
-        # Verifica se não está na lista de erros operacionais
-        servidor_base = servidor_clean.split('.')[0]  # Remove domínio se houver
-        is_in_error_list = any(servidor_base in erro.upper() or servidor_clean in erro.upper() for erro in replication_errors_list)
-        
-        # Conta como OK se não tem erros e não está na lista de erros operacionais
-        if not is_in_error_list:
-            rep_ok += 1
-
-# Total de erros = erros operacionais + erros da tabela
-rep_fail = len(replication_errors_list) + table_errors
-rep_total = rep_ok + rep_fail
-rep_taxa_ok = (rep_ok / rep_total * 100) if rep_total else 0
-
-# Debug: adiciona informações para troubleshooting
-print(f"[CHECK] Debug Replicação AD:")
-print(f"   - Servidores OK: {rep_ok}")
-print(f"   - Erros operacionais: {len(replication_errors_list)}")
-print(f"   - Erros da tabela: {table_errors}")
-print(f"   - Total de erros: {rep_fail}")
-print(f"   - Total geral: {rep_total}")
-if replication_errors_list:
-    print(f"   - Lista de erros operacionais: {replication_errors_list}")
-print(f"   - Linhas da tabela encontradas: {len(table_rows)}")
-
-# Ensure rep_ok is not negative
-if rep_ok < 0:
+    # Conta servidores com erro na tabela (coluna Erros > 0)
+    table_errors = 0
     rep_ok = 0
 
-# Determine AD replication status display with icons.
-if rep_fail == 0:
-    rep_status_display = "<i class='fas fa-check-circle text-green-500'></i> Sucesso"
-else:
-    rep_status_display = "<i class='fas fa-times-circle text-red-500'></i> Erro"
+    # Processa cada linha da tabela
+    for servidor, latencia, sucesso_total, erros in table_rows:
+        servidor_clean = servidor.strip().upper()
+        erros_num = int(erros.strip())
+
+        if erros_num > 0:
+            table_errors += 1
+        else:
+            # Verifica se não está na lista de erros operacionais
+            servidor_base = servidor_clean.split('.')[0]  # Remove domínio se houver
+            is_in_error_list = any(servidor_base in erro.upper() or servidor_clean in erro.upper() for erro in replication_errors_list)
+
+            # Conta como OK se não tem erros e não está na lista de erros operacionais
+            if not is_in_error_list:
+                rep_ok += 1
+
+    # Total de erros = erros operacionais + erros da tabela
+    rep_fail = len(replication_errors_list) + table_errors
+    rep_total = rep_ok + rep_fail
+    rep_taxa_ok = (rep_ok / rep_total * 100) if rep_total else 0
+
+    # Debug: adiciona informações para troubleshooting
+    print(f"[CHECK] Debug Replicação AD:")
+    print(f"   - Servidores OK: {rep_ok}")
+    print(f"   - Erros operacionais: {len(replication_errors_list)}")
+    print(f"   - Erros da tabela: {table_errors}")
+    print(f"   - Total de erros: {rep_fail}")
+    print(f"   - Total geral: {rep_total}")
+    if replication_errors_list:
+        print(f"   - Lista de erros operacionais: {replication_errors_list}")
+    print(f"   - Linhas da tabela encontradas: {len(table_rows)}")
+
+    # Ensure rep_ok is not negative
+    if rep_ok < 0:
+        rep_ok = 0
+
+    # Determine AD replication status display with icons.
+    if rep_fail == 0:
+        rep_status_display = "<i class='fas fa-check-circle text-green-500'></i> Sucesso"
+    else:
+        rep_status_display = "<i class='fas fa-times-circle text-red-500'></i> Erro"
 
 # Debug das novas métricas
+if rep_primary_report is not None:
+    rep_ok = rep_primary_report['ok']
+    rep_fail = rep_primary_report['problem']
+    rep_total = rep_primary_report['controllers']
+    rep_taxa_ok = (rep_ok / rep_total * 100) if rep_total else 0
+    rep_status_display = html.escape(rep_primary_report['status'])
+
 print(f"[CHECK] Debug VMs:")
 print(f"   - VMs Online: {vms_online}")
 print(f"   - VMs Offline: {vms_offline}")
@@ -3764,7 +3819,7 @@ gps_section = render_bloco_gps()
 # --- INÍCIO DA LÓGICA DE VPN ---
 try:
     # 1. Busca os dados usando seu gerenciador existente
-    dados_vpn = gerenciador_fortigate.obter_vpn_ipsec()
+    dados_vpn = gerenciador_fortigate.obter_vpn_ipsec_fortimanager()
     lista_vpns = dados_vpn.get("vpns", []) if dados_vpn and dados_vpn.get("success") else []
     lista_vpns = [
         vpn for vpn in lista_vpns
@@ -5562,7 +5617,7 @@ dashboard_html = f"""
                         </div>
                     </div>
                 </div>
-                {"<ul>" + ''.join(f"<li>{srv}</li>" for srv in replication_errors_list) + "</ul>" if replication_errors_list else ""}
+                {"<ul>" + ''.join(f"<li>{html.escape(str(srv))}</li>" for srv in replication_errors_list) + "</ul>" if replication_errors_list else ""}
             </div>
 
             <div class="kpi nav-detail-trigger" data-detail-target="switches" role="button" tabindex="0">
@@ -5712,7 +5767,7 @@ dashboard_html = f"""
                         </div>
                     </div>
                 </div>
-                {"<ul>" + ''.join(f"<li>{srv}</li>" for srv in replication_errors_list) + "</ul>" if replication_errors_list else ""}
+                {"<ul>" + ''.join(f"<li>{html.escape(str(srv))}</li>" for srv in replication_errors_list) + "</ul>" if replication_errors_list else ""}
             </div>
             <div class="kpi nav-detail-trigger" data-detail-target="switches" role="button" tabindex="0">
                 <div class="kpi-header">
@@ -6635,7 +6690,8 @@ for file in REGIONAL_HTMLS_DIR.glob("*.html"):
     file.unlink() # Remove cada arquivo HTML regional
 if GPS_HTML.exists():
     GPS_HTML.unlink() # Remove o arquivo HTML do GPS
-if REPLICACAO_HTML.exists():
+from services.replication_report_storage import legacy_allowed as _replication_legacy_allowed
+if _replication_legacy_allowed() and REPLICACAO_HTML.exists():
     REPLICACAO_HTML.unlink() # Remove o arquivo HTML do resumo de replicação
 if UNIFI_HTML.exists():
     UNIFI_HTML.unlink() # Remove o arquivo HTML dos dados das APs UniFi

@@ -6,7 +6,7 @@ from zoneinfo import ZoneInfo
 
 BASE = "https://docs.fortinet.com"
 INDEX = BASE + "/product/fortigate/"
-_VERSION = re.compile(r"(?<!\d)(\d+)\.(\d+)\.(\d+)(?!\d)")
+_VERSION = re.compile(r"(?<![\d.])(\d+)\.(\d+)\.(\d+)(?![\d.]|\s*\.\s*\d)")
 _MODEL = re.compile(r"\b(?:FG|FWF)-[A-Z0-9]+(?:-[A-Z0-9]+)*\b")
 
 
@@ -95,5 +95,5 @@ def assess(catalog, hardware, firmware, checked_at=None):
 
 
 def format_firmware(value):
-    """Padroniza apenas a apresentação do build, sem alterar o inventário."""
-    return re.sub(r"\bbuild\s*(\d+)", r"Build \1", str(value or "N/A"), flags=re.IGNORECASE)
+    """Oculta o build na apresentação, sem alterar o inventário."""
+    return re.sub(r",?\s*\bbuild\s*\d+\b", "", str(value or "N/A"), flags=re.IGNORECASE).strip()

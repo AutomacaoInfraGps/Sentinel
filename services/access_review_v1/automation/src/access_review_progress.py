@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 
-def publish_detail(stage, *, target='', status='running', error=None):
+def publish_detail(stage, *, target='', status='running', error=None, metric=None):
     """Eventos estruturados: nunca serializar excecoes, stdout ou credenciais."""
     value = os.environ.get('SENTINEL_ACCESS_REVIEW_PROGRESS_FILE', '')
     if not value:
@@ -22,11 +22,17 @@ def publish_detail(stage, *, target='', status='running', error=None):
         payload = dict(stage=clean(stage), target=clean(target), status=status,
                        error_type=type(error).__name__ if error else '',
                        occurred_at=datetime.now(timezone.utc).isoformat())
+        if metric is not None:
+            payload['metric'] = metric
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open('a', encoding='utf-8') as stream:
             stream.write(json.dumps(payload, ensure_ascii=False) + '\n')
     except (KeyError, OSError, ValueError):
         pass
+
+
+def publish_metric(system, kind, **numbers):
+    publish_detail('metric', metric=dict(system=system, kind=kind, **numbers))
 
 
 def publish_progress(stage, percent, *, current=None, total=None):

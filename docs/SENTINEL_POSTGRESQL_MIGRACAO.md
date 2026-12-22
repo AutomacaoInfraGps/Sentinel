@@ -178,11 +178,14 @@ retornou tres tabelas vazias e os cinco grupos de permissoes verdadeiros. A caus
 exata da diferenca de entrada do getpass nao foi determinada; nao atribuir ao `$`
 nem a uma vulnerabilidade do driver sem evidencia.
 
-A entrada `--password-stdin` foi estendida para `--apply`. A carga ainda exige
-hash revisado, computador Rigel, identidade SQL esperada, tabelas vazias,
-transacao unica e conferencia de contagens. Para confirmar a nova versao no
-servidor, a ajuda deve dizer `Com --check-database ou --apply` na opcao
-`--password-stdin`. Nenhuma gravacao foi confirmada por essa mudanca de codigo.
+Na etapa inicial, a entrada `--password-stdin` foi estendida para `--apply`.
+Em 16/12/2026, o ajuste local conferido no Rigel foi incorporado ao repositorio:
+pipe agora e permitido somente com `--check-database`. A CLI e `apply_plan`
+recusam escrita por pipe antes de ler senha ou conectar, mesmo com hash valido
+e host correto. A ajuda informa `Somente com --check-database`. A carga interativa
+continua exigindo hash revisado, Rigel, identidade SQL esperada, tabelas vazias,
+transacao unica e conferencia de contagens. O corte 045 usa o migrador proprio
+e a credencial existente no cofre; nao depende desta opcao de entrada legada.
 
 ## Carga confirmada e preparacao da credencial de runtime
 

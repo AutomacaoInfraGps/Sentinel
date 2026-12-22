@@ -4,41 +4,16 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Mapping
-
-try:
-    from zoneinfo import ZoneInfo
-except ImportError:  # pragma: no cover - Python 3.11 possui zoneinfo
-    ZoneInfo = None  # type: ignore[assignment]
+from urllib.parse import urlencode
 
 from services.alertad_v1.src.alertad.sentinel_read import SentinelAlertReader
 
 
 _TRUE_VALUES = frozenset({"1", "true", "yes", "on", "sim"})
 _FALSE_VALUES = frozenset({"0", "false", "no", "off", "nao", "não", ""})
-
-
-def _brasilia_timezone():
-    if ZoneInfo is not None:
-        try:
-            return ZoneInfo("America/Sao_Paulo")
-        except Exception:
-            pass
-    return timezone(timedelta(hours=-3), name="BRT")
-
-
-def _display_datetime(value: object) -> str:
-    raw_value = str(value or "").strip()
-    try:
-        parsed = datetime.fromisoformat(raw_value.replace("Z", "+00:00"))
-    except ValueError:
-        return raw_value or "Não informado"
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
-    local_time = parsed.astimezone(_brasilia_timezone())
-    return f"{local_time:%d/%m/%Y %H:%M:%S} (Brasília)"
 
 
 def _common_name(value: object) -> str:
@@ -138,28 +113,62 @@ class AlertADNotificationSettings:
 
 def _notification(alert) -> dict[str, object]:
     """Seleciona explicitamente apenas campos aprovados para a API web."""
-    message = "\n".join(
-        (
-            f"Grupo: {alert.group_name}",
-            f"Usuário: {_common_name(alert.member_label)}",
-            f"Executor: {alert.actor_label}",
-            f"Origem: {alert.source_computer}",
-            f"Data/hora: {_display_datetime(alert.occurred_at_utc)}",
+    authentication = alert.action == 'authentication'
+    password = alert.action == 'password_expiry'
+    title = alert.title
+    url = '/admin-logins?area=ad'
+    if password:
+        title = 'SENTINEL | MONITORAMENTO DE CONTAS'
+        validity = alert.password_expiry
+        detail = (f'Senha expirada há {validity["expired_days"]} dia(s).'
+                  if validity['status'] == 'expired' else
+                  f'Senha expira em {validity["days_remaining"]} dia(s).')
+        message = '\n'.join((detail, f'Conta: {alert.member_label}'))
+        if validity.get('stale'):
+            message += '\nConsulta de hoje não confirmada; exibindo a última validade conhecida.'
+        url = '/admin-logins?' + urlencode({'area':'ad', 'account':alert.account_sid})
+    elif authentication:
+        title = 'SENTINEL | MONITORAMENTO DE CONTAS'
+        kind = ('Tentativa de acesso após bloqueio'
+                if alert.account_alert_kind == 'after_lockout' else alert.title)
+        attempts = (str(alert.failed_events_last_hour)
+                    if alert.failed_events_last_hour is not None else 'Não informado')
+        message = '\n'.join((kind, f'Conta: {alert.member_label}',
+                             f'Tentativas de login (1h): {attempts}'))
+        if alert.account_sid:
+            url = '/admin-logins?' + urlencode({'area':'ad', 'account':alert.account_sid})
+    else:
+        message = "\n".join(
+            (
+                f"Grupo: {alert.group_name}",
+                f"Usuário: {_common_name(alert.member_label)}",
+                f"Executor: {alert.actor_label}",
+            )
         )
-    )
     return {
         "id": alert.notification_id,
         "type": "alertad",
-        "severity": "critical",
+        "severity": alert.severity,
         "icon": "bi-shield-lock-fill",
-        "title": alert.title,
+        "title": title,
         "message": message,
         "regional": "Active Directory",
-        "device": alert.group_name,
-        "persistent": False,
+        "device": alert.member_label if authentication or password else alert.group_name,
+        "persistent": alert.persistent,
         "occurred_at": alert.occurred_at_utc,
-        "url": "#",
+        "url": url,
     }
+
+
+def _notification_order(notice):
+    try:
+        instant = datetime.fromisoformat((notice.get('occurred_at') or '').replace('Z', '+00:00'))
+        if instant.utcoffset() is None:
+            raise ValueError('timezone required')
+        instant = instant.astimezone(timezone.utc)
+    except (AttributeError, TypeError, ValueError, OverflowError):
+        instant = datetime.min.replace(tzinfo=timezone.utc)
+    return instant, str(notice.get('id') or '')
 
 
 def load_alertad_notifications(
@@ -169,12 +178,27 @@ def load_alertad_notifications(
     logger=None,
     reader_factory=SentinelAlertReader,
     environ: Mapping[str, str] | None = None,
+    now=None,
 ) -> list[dict[str, object]]:
     """Carrega alertas sem expor estado, erro ou metadado a não operadores."""
     if not authorized:
         return []
 
     try:
+        from services import alertad_v2_bridge as v2
+        root=v2.settings(environment_config,environ=environ)
+        if root is not None:
+            notices=list(v2.notifications(root,now=now))
+            try:
+                legacy=AlertADNotificationSettings.from_external_config(environment_config,environ=environ)
+                if legacy.enabled:
+                    notices += [_notification(alert) for alert in reader_factory(legacy.database_path).list_recent(limit=legacy.recent_limit)
+                                if alert.action not in {'authentication','password_expiry'}]
+            except Exception as exc:
+                if logger is not None:
+                    logger.warning('AlertAD group feed unavailable; reason=%s',type(exc).__name__)
+            # Limit the merged timeline, not the first backend's share of it.
+            return sorted(notices, key=_notification_order, reverse=True)[:100]
         settings = AlertADNotificationSettings.from_external_config(
             environment_config,
             environ=environ,
@@ -182,10 +206,15 @@ def load_alertad_notifications(
         if not settings.enabled:
             return []
         reader = reader_factory(settings.database_path)
-        return [
+        active_reader = getattr(reader, 'list_password_expiry_notices', None)
+        options = {'limit': settings.recent_limit}
+        if now is not None:
+            options['now'] = now
+        active = list(active_reader(**options)) if callable(active_reader) else []
+        return [_notification(alert) for alert in active] + [
             _notification(alert)
             for alert in reader.list_recent(limit=settings.recent_limit)
-        ]
+        ][:max(settings.recent_limit - len(active), 0)]
     except Exception as exc:
         if logger is not None:
             logger.warning(

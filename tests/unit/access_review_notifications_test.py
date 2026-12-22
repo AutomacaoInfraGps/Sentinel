@@ -49,6 +49,19 @@ def valid_payload(**changes):
 
 
 class AuditNotificationServiceTest(unittest.TestCase):
+    def test_requester_is_persisted_and_monthly_has_only_sentinel(self):
+        for context, label in (({'trigger':'manual','requester':'TESTE\\pessoa'}, 'TESTE\\pessoa'),
+                               ({'trigger':'monthly','requester':None}, 'Sentinel')):
+            with self.subTest(context=context):
+                payload = valid_payload()
+                payload['execucao_id'] += context['trigger']
+                payload['resumo']['attribution'] = context
+                store_audit_execution(payload, path=self.database)
+                result = next(row for row in load_access_review_notifications(authorized=True, path=self.database)
+                              if row['id'].endswith(payload['execucao_id']))
+                self.assertEqual(result['requested_by'], label)
+                self.assertEqual(result['attribution'], context)
+
     def setUp(self):
         self.temp_dir = tempfile.TemporaryDirectory()
         self.database = Path(self.temp_dir.name) / "audits.sqlite3"
@@ -116,15 +129,14 @@ class AuditNotificationServiceTest(unittest.TestCase):
         with self.assertRaises(AuditPayloadError):
             sanitize_audit_payload(valid_payload(mensagem="x" * 2001))
 
-    def test_retention_removes_old_records(self):
+    def test_unknown_origin_is_not_deleted_as_if_it_were_manual(self):
         old_now = datetime(2025, 1, 1, tzinfo=timezone.utc)
         store_audit_execution(valid_payload(), path=self.database, now=old_now)
         second = valid_payload(execucao_id="new-execution")
         second["data"] = "2026-10-19T10:00:00-03:00"
-        with patch("services.access_review_v1.notifications._retention_days", return_value=30):
-            store_audit_execution(second, path=self.database, now=old_now + timedelta(days=31))
+        store_audit_execution(second, path=self.database, now=old_now + timedelta(days=1000))
         notifications = load_access_review_notifications(authorized=True, path=self.database)
-        self.assertEqual([item["id"] for item in notifications], ["auditoria:new-execution"])
+        self.assertEqual(len(notifications),2)
 
 
 
