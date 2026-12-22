@@ -6,7 +6,17 @@ O cadastro de vínculos de grupos a regionais ainda tem base estática em `regio
 
 O levantamento foi conferido no Rigel em 21/12/2026: base estática com 31 grupos e 44 vínculos; dois vínculos adicionais, uma exclusão, dois grupos aprovados e quatro eventos administrativos. Não foram encontrados campos desconhecidos, BOM ou duplicados exatos. Não houve consulta AD/SQL ou alteração de permissões.
 
-O modelo 053 e seu repositório agora estão preparados e inativos. O SQL não foi aplicado e o aplicativo não importa esse repositório. A fila e o histórico da Revisão de Acessos já migrados em 052 permanecem fora de qualquer recarga.
+O modelo 053 foi ativado no Rigel com carga de produção na revisão 1, conteúdo integral conferido e PostgreSQL exclusivo selecionado. O ensaio anterior dos consumidores chegou à revisão sintética 7 no isolado. A fila e o histórico da Revisão de Acessos já migrados em 052 permanecem fora de qualquer recarga.
+
+### Retorno do corte e correção de desempenho em 22/12/2026
+
+O retorno do Rigel confirmou a carga de produção na revisão 1, comparação integral, seleção `postgresql_exclusivo`, ausência de fallback JSON e HTTP 200 após reinício. Backup: `sentinel-20261222T103507279397Z.dump` (82 tabelas antes de aplicar 053); cópia restrita em `E:\Sentinel\PostgreSQL\backups\regional-access-cutover-20261222_073505_566`. O escopo e o CRUD no navegador continuam precisando de conferência; abrir a página com administrador não comprova isoladamente o escopo de todas as contas.
+
+Após o corte foram relatados login/navegação/sino lentos. O cálculo de escopo era chamado repetidamente nos filtros por registro, abrindo uma conexão/leitura de permissões por operação. Agora leituras reutilizam um snapshot somente dentro da mesma requisição HTTP, identificado pelo objeto de requisição e pela fonte; não há TTL ou reutilização entre requisições/usuários. Escritas continuam lendo SQL novo, usam CAS e descartam o snapshot antes/depois, inclusive se falharem. Fora de HTTP não há cache entre operações. A etapa `regional_access_sql` fica registrada no Server-Timing e nos avisos de desempenho existentes.
+
+O checklist tinha uma falha independente: `replication_errors_list` só era definida no caminho HTML legado e era usada também no caminho SQL. Passa a usar a lista de erros do relatório SQL, mantendo os indicadores e escapando a apresentação. A configuração UTF-8 deixa de destacar os buffers de stdout/stderr, preservando os handlers de logging criados antes pelo aplicativo. A aplicação dessas correções exige atualização do código e reinício da web, sem repetir a migração de permissões. O ganho de tempo e a conclusão do checklist ainda precisam ser conferidos no Rigel.
+
+Passaram 169 testes locais: 76 verificações reutilizam uma leitura de permissões na requisição, nova requisição vê revogação mesmo com contexto de aplicação compartilhado, escrita/falha invalida o snapshot, CLI não reutiliza leituras e handlers de log continuam funcionando. A regressão cobriu também mapas, notificações, inventário, relatórios de replicação e autorização HTTP.
 
 ## Conferência no Rigel
 
@@ -56,7 +66,130 @@ O digest público inclui vínculos, estados e datas, mas exclui ator, nome exibi
 
 O repositório guarda o conjunto completo em um único documento JSONB versionado, para atualizar vínculos, exclusões, descobertas e auditoria na mesma transação. Usa revisão esperada para recusar concorrência obsoleta, valida todo o estado lido de volta e admite verificação das fontes antes de confirmar a inicialização. Não há grants públicos nem autorização SQL para apagar a autoridade pelo coletor.
 
-Não execute `053_regional_access_repository.sql` diretamente em produção nesta etapa. Ensaio isolado, integração dos leitores/escritores, atualização transacional dos eventos administrativos e ativação continuam pendentes.
+Não execute `053_regional_access_repository.sql` diretamente em produção. Os ensaios da carga e dos consumidores foram confirmados; a aplicação em produção deve seguir a ativação controlada descrita ao final.
+
+## Ensaio isolado com rollback
+
+A simulação foi confirmada no Rigel: 31 grupos/44 vínculos na base, dois vínculos adicionais, uma exclusão, dois grupos aprovados e quatro eventos administrativos. Digest revisado: `1a7da3ee5fda54fe47c9fce58ba33ae39223bea1a33bad347d9fa6d74e284bdc`.
+
+Na mesma conta Windows da tarefa web, execute:
+
+```powershell
+& {
+    $ErrorActionPreference = 'Stop'
+    if ($env:COMPUTERNAME -ne 'RIGEL') { throw 'Execute no Rigel.' }
+    Set-Location 'C:\Automacao'
+    git pull --ff-only origin main
+    if ($LASTEXITCODE -ne 0) { throw 'Atualizacao falhou.' }
+    & '.\scripts\database\rehearse_regional_access.ps1' `
+        -ExpectedDigest '1a7da3ee5fda54fe47c9fce58ba33ae39223bea1a33bad347d9fa6d74e284bdc'
+}
+```
+
+Os utilitários PostgreSQL pedem a senha SQL de `sentinel_admin`, que administra o banco isolado. A carga usa a credencial `sentinel_collector` já existente no DPAPI da conta atual. Nenhum segredo deve ser enviado no retorno.
+
+O script verifica a instância Sentinel na porta 5433, cria uma pasta sem herança de ACL (conta atual, SYSTEM e Administradores), salva um dump e congela as quatro fontes em uma cópia agregada restrita. A cópia inclui os autores e IPs para comparação integral, mas esses valores não aparecem no relatório. O digest esperado detecta mudança na projeção pública; não autentica esses campos privados nem substitui a comparação integral. As duas passagens de leitura não são um snapshot atômico entre os arquivos; a web continua ativa.
+
+O dump é restaurado com seus proprietários e ACLs em um banco novo `sentinel_regional_access_rehearsal_<data_hora_milisegundo>`, sem CONNECT para PUBLIC. O schema 053 é aplicado somente nele. A inicialização compara o conteúdo integral retornado pelo INSERT e relê a cópia antes de sair da transação; todas as conexões de ensaio fazem rollback e close, sem entrar no contexto de conexão que confirmaria a transação. Uma nova conexão confirma que a autoridade continua vazia. Os fingerprints de todas as tabelas de aplicação do banco isolado devem coincidir antes/depois.
+
+Não há `--apply` neste utilitário. O schema e a restauração são confirmados no banco isolado; `commit_dados_executado: false` refere-se à carga ensaiada. Produção, leitores, escritores, regras de acesso e arquivos originais continuam intactos. O banco isolado, dump e cópia são mantidos para diagnóstico. Se houver interrupção, envie a etapa e o retorno sanitizado; não repita a carga automaticamente.
+
+O ensaio nativo foi confirmado no Rigel em 21/12/2026: conteúdo integral retornado confere, rollback confirmado, autoridade vazia após rollback e 83 tabelas preservadas. Banco mantido: `sentinel_regional_access_rehearsal_20261221_164001_215`; backup e cópia em `E:\Sentinel\PostgreSQL\backups\regional-access-rehearsal-20261221_164001_215`. Produção não ativada. A preparação anterior passou 57 testes locais, inclusive ACL real em arquivos temporários sintéticos.
+
+## Integração dos consumidores — preparada, sem ativação
+
+`services/regional_access_storage.py` mantém uma cópia consistente por operação, com base, vínculos, exclusões, descobertas e auditoria da mesma revisão SQL. `regional_access.py` conserva as regras de normalização, precedência, grupos administrativos e escopo. Quando selecionado, o backend não lê/escreve os três JSONs nem usa a base estática como fallback. Sob falha SQL, até o cálculo de escopo de um grupo com visão completa é interrompido; não há ampliação de acesso.
+
+O formulário administrativo envia alteração e autor para `change_group_mapping`. Adição, remoção, restauração ou edição e seu evento são salvos em uma única atualização com revisão esperada. Conflito concorrente e falha de auditoria não gravam uma alteração parcial. Escritores administrativos individuais sem a transação externa são recusados no modo SQL. Descobertas continuam pendentes e não concedem acesso; a retenção atual de mil eventos é preservada.
+
+Sem os dois arquivos de seleção, o comportamento legado continua ativo. Uma seleção parcial, inválida ou fora do Rigel de produção é recusada. Os arquivos são `instance/regional-access-storage.json` (`{"backend":"postgresql"}`) e `instance/regional-access-sql-only.json` (`{"version":1}`). **Não os crie manualmente**: o script de ativação prepara backup, carga e conferência antes de selecioná-los.
+
+Antes da ativação, execute os consumidores reais com dados sintéticos na autoridade vazia do banco isolado já conferido:
+
+```powershell
+& {
+    $ErrorActionPreference = 'Stop'
+    if ($env:COMPUTERNAME -ne 'RIGEL') { throw 'Execute no Rigel.' }
+    Set-Location 'C:\Automacao'
+    git pull --ff-only origin main
+    if ($LASTEXITCODE -ne 0) { throw 'Atualizacao falhou.' }
+    $py = Join-Path (Get-Location).Path '.venv31410\Scripts\python.exe'
+    & $py -B -X utf8 scripts/database/rehearse_regional_access_consumers.py `
+        --database sentinel_regional_access_rehearsal_20261221_164001_215
+    if ($LASTEXITCODE -ne 0) { throw 'Ensaio nao confirmado. Preserve o banco e envie o retorno.' }
+}
+```
+
+Esse segundo ensaio confirma dados sintéticos apenas na tabela 053 do banco isolado. Recusa autoridade já inicializada, confere as outras tabelas antes/depois e mantém o resultado para diagnóstico. Usa o DPAPI SQL existente, não pede a senha administrativa, não consulta AD, não cria flags e não muda a fonte da web. Se falhar, não repita automaticamente no mesmo banco: parte dos dados sintéticos pode já estar confirmada. Esse ensaio tem commits sintéticos; ele é diferente do teste anterior de rollback da cópia real.
+
+A integração passou duas baterias locais de regressão (111 e 128 testes, com sobreposição) envolvendo as permissões legadas, autenticação com consultas simuladas, filtros de mapas, alertas e segurança da Revisão de Acessos. O conjunto específico cobre também seleção parcial ou `null`, isolamento do contexto, precedência entre exclusão e vínculo adicional, retenção, autoria obrigatória, conflito concorrente, falha de commit e respostas HTTP 403/409/503. O resultado nativo dos consumidores está registrado abaixo.
+
+### Retomada conferida da revisão sintética 5
+
+A primeira execução dos consumidores interrompeu com código `indisponivel`, sem etapa interna suficiente para identificar a causa. As conferências posteriores no Rigel confirmaram leitura das 83 tabelas e base sintética na revisão 5. A edição C para D foi reproduzida com a conexão de rollback obrigatório e confirmou `estado_integral_preservado: true`, revisão 5. A falha original não se reproduziu; sua causa não está estabelecida. Isso não é confirmação da ativação nem conclusão do ensaio dos consumidores.
+
+O utilitário agora aceita `--resume-revision 5`. Antes de gravar, confere a revisão e todo o conteúdo esperado do checkpoint: base, vínculo C, exclusões vazias, descoberta pendente, aprovação C e os três eventos add/delete/restore com autores e metadados sintéticos. Apenas timestamps válidos dos campos conhecidos podem variar. Um ator, IP, vínculo, estado, ordem de evento ou campo inesperado interrompe a retomada. O digest público não substitui essa comparação.
+
+Esta retomada não repete inicialização, descoberta, adição, exclusão ou restauração. Executa a edição, falha sintética de auditoria, disputa entre conexões e verificações finais. Uma revisão concorrente diferente de 5 é recusada antes do save ou pelo CAS. As outras tabelas são comparadas entre o início e o fim desta execução; isso não constitui uma comparação retroativa com o início do ensaio interrompido.
+
+No mesmo banco isolado já conferido, pela conta do backend:
+
+```powershell
+& {
+    $ErrorActionPreference = 'Stop'
+    if ($env:COMPUTERNAME -ne 'RIGEL') { throw 'Execute no Rigel.' }
+    Set-Location 'C:\Automacao'
+    git pull --ff-only origin main
+    if ($LASTEXITCODE -ne 0) { throw 'Atualizacao falhou.' }
+    $py = Join-Path (Get-Location).Path '.venv31410\Scripts\python.exe'
+    & $py -B -X utf8 scripts/database/rehearse_regional_access_consumers.py `
+        --database sentinel_regional_access_rehearsal_20261221_164001_215 `
+        --resume-revision 5
+    if ($LASTEXITCODE -ne 0) { throw 'Ensaio nao confirmado. Preserve o banco e envie o retorno.' }
+}
+```
+
+O resultado esperado é revisão final 7 e `retomado_da_revisao: 5`. A seleção da produção permanece intacta. Em caso de falha, o JSON identifica a etapa interna e uma cadeia limitada de tipos de exceção e SQLSTATE, sem mensagens, consultas ou conteúdo privado. Não repita automaticamente se o banco avançar para 6 ou 7.
+
+A retomada e o diagnóstico passaram testes locais com modelo transacional, incluindo rejeição de revisão divergente, alteração de autoria com digest público equivalente, nova revisão entre validação e edição e ausência de mensagens privadas no diagnóstico. A execução nativa foi posteriormente confirmada na revisão 7.
+
+## Ativação controlada — preparada após o ensaio nativo
+
+A retomada foi confirmada no Rigel: revisão final 7, checkpoint integral validado, leitores/base SQL, edição e auditoria, descoberta sem concessão de acesso, falha de auditoria, disputa entre conexões e indisponibilidade sem fallback. As outras tabelas foram preservadas entre início e fim da retomada. As regras de produção e o AD permaneceram inalterados; os dados sintéticos estão somente no isolado.
+
+`activate_regional_access.ps1` confere a conta da tarefa web, elevação, fonte revisada integral e ausência do schema 053 em produção. Faz backup atual pelo mecanismo existente (com DPAPI), verifica a integridade do dump/manifesto, pausa a web e congela as fontes em pasta restrita. Só então aplica 053, inicializa uma autoridade vazia, relê o conteúdo completo e seleciona o backend. Após reiniciar, exige HTTP 200 e nova conferência SQL. O backup novo tem integridade conferida; isso não significa que sua restauração tenha sido testada de novo.
+
+No PowerShell **elevado**, na conta do backend, com outros escritores de permissões pausados:
+
+```powershell
+& {
+    $ErrorActionPreference = 'Stop'
+    if ($env:COMPUTERNAME -ne 'RIGEL') { throw 'Execute no Rigel.' }
+    Set-Location 'C:\Automacao'
+    git pull --ff-only origin main
+    if ($LASTEXITCODE -ne 0) { throw 'Atualizacao falhou.' }
+    & '.\scripts\database\activate_regional_access.ps1' `
+        -ReviewedSource 'E:\Sentinel\PostgreSQL\backups\regional-access-rehearsal-20261221_164001_215\permissoes-regionais.json' `
+        -ExpectedDigest '1a7da3ee5fda54fe47c9fce58ba33ae39223bea1a33bad347d9fa6d74e284bdc'
+}
+```
+
+O script apresenta as contagens e pede `ATIVAR SQL`. A senha solicitada pelo psql é a senha SQL de `sentinel_admin`, somente para o schema 053. A carga e o backup usam o DPAPI SQL existente. Não há mudança de usuários, grupos ou permissões no AD; as regras migradas preservam o escopo anterior do Sentinel.
+
+Mudança em qualquer conteúdo privado da cópia revisada, mesmo com digest público igual, interrompe a preparação. A seleção só ocorre após comparação integral da cópia, fontes atuais e autoridade SQL. Os JSONs originais são preservados como legado, mas deixam de ser consultados pelo caminho operacional selecionado; não há fallback. Não se apagam arquivos ou dados de outros módulos.
+
+Se falhar antes de tentar a carga e sem flags, o script pode reiniciar a fonte anterior. Depois de qualquer tentativa de carga, não reinicia o legado automaticamente, não remove flags e não repete a inicialização. Preserve o diretório `regional-access-cutover-...` indicado e envie a etapa/retorno. A opção `-Retomar -BackupDirectory <diretorio>` somente confere uma autoridade já confirmada contra a cópia restrita e conclui a seleção/reinício; nunca executa `--apply` ou DDL. Destino vazio ou estado diferente interrompe a retomada para revisão.
+
+Depois da ativação, a conferência somente de leitura é:
+
+```powershell
+$py = Join-Path 'C:\Automacao' '.venv31410\Scripts\python.exe'
+& $py -B -X utf8 'C:\Automacao\scripts\database\cutover_regional_access.py' --check-database --require-selected
+```
+
+Essa conferência não lê o cadastro JSON. HTTP 200 e autoridade válida não provam o escopo de uma sessão no navegador: a página de permissões, o escopo por regional e uma edição administrativa ainda precisam de conferência visual após o corte. A ativação em produção não foi executada durante o desenvolvimento.
+
+A preparação da ativação passou 98 testes locais, incluindo o fluxo PowerShell real com fronteiras de SQL, tarefas e serviço substituídas por simulações. Cobriu ordenação backup/parada/captura/carga/seleção/reinício, retomada sem INSERT, destino vazio na retomada, falhas antes/depois da tentativa de carga, preservação das flags sob falha HTTP e comparação de autoria/IPs que não entram no digest público. Nenhum desses testes ativou produção.
 
 ## Contratos para as próximas etapas
 

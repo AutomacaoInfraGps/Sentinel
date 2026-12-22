@@ -44,7 +44,7 @@ from flask import Flask, render_template, jsonify, request, redirect, url_for, c
 from services.firewall_licenses import license_alert_flags
 from flask_login import LoginManager, login_required, current_user
 from regional_access import (
-    approve_group_mapping,
+    change_group_mapping,
     access_scope,
     can_access_regional,
     dynamic_group_mapping,
@@ -59,10 +59,6 @@ from regional_access import (
     is_corporate,
     normalize_regional_code,
     pending_group_suggestions,
-    record_mapping_audit,
-    remove_group_mapping,
-    restore_group_mapping,
-    update_group_mapping,
 )
 from security_hardening import configure_security
 from services.request_timing import configure_request_timing, notification_timing, timed_stage
@@ -103,6 +99,7 @@ from services.vpn_observation_repository import VPNObservationError
 from services.unifi_observation_repository import UniFiObservationError
 from services.switch_firmware_inventory_repository import FirmwareInventoryError
 from services.admin_baseline_repository import AdminBaselineError
+from services.regional_access_repository import RegionalAccessError
 from services.admin_observation_repository import AdminObservationError
 from services.firewall_observation_repository import FirewallObservationError
 from verificar_servidores_v2 import VerificadorServidoresV2
@@ -272,6 +269,13 @@ def admin_baseline_unavailable(error):
     status = {'conflito': 409, 'dados_invalidos': 400}.get(error.code, 503)
     return jsonify({'success': False, 'code': error.code,
                     'message': 'Alteracao da baseline nao confirmada. Confira o estado antes de repetir.'}), status
+
+
+@app.errorhandler(RegionalAccessError)
+def regional_access_unavailable(error):
+    status = {'conflito': 409, 'dados_invalidos': 400}.get(error.code, 503)
+    return jsonify({'success': False, 'code': error.code,
+                    'message': 'Permissoes regionais SQL nao confirmadas. Sem fallback local; confira antes de repetir.'}), status
 
 
 @app.errorhandler(VPNObservationError)
@@ -595,33 +599,21 @@ def permissoes_regionais():
             flash('Regional inválida para a associação.', 'error')
             return redirect(url_for('permissoes_regionais'))
         try:
-            audit_details = None
-            if action == 'delete':
-                removed = remove_group_mapping(group, old_regional)
-                audit_details = (removed['group'], removed['regional'], None)
-                flash(f"Vínculo {removed['group']} -> {removed['regional']} desativado.", 'success')
-            elif action == 'restore':
-                restored = restore_group_mapping(group, old_regional)
-                audit_details = (restored['group'], None, restored['regional'])
-                flash(f"Vínculo {restored['group']} -> {restored['regional']} restaurado.", 'success')
-            elif action == 'update':
-                updated = update_group_mapping(group, old_regional, regional)
-                audit_details = (updated['group'], old_regional, regional)
-                flash(f"Vínculo de {updated['group']} atualizado para {regional}.", 'success')
-            else:
-                approved = approve_group_mapping(group, regional)
+            if action not in {'add', 'update', 'delete', 'restore'}:
                 action = 'add'
-                audit_details = (approved['group'], None, regional)
-                flash(f"{approved['group']} associado a {regional} com sucesso.", 'success')
-            record_mapping_audit(
-                action,
-                audit_details[0],
-                current_user.get_id(),
-                old_regional=audit_details[1],
-                new_regional=audit_details[2],
-                source_ip=request.remote_addr,
+            changed = change_group_mapping(
+                action, group, actor=current_user.get_id(), regional=regional,
+                old_regional=old_regional, source_ip=request.remote_addr,
                 actor_display=getattr(current_user, 'display_name', ''),
             )
+            if action == 'delete':
+                flash(f"Vínculo {changed['group']} -> {changed['regional']} desativado.", 'success')
+            elif action == 'restore':
+                flash(f"Vínculo {changed['group']} -> {changed['regional']} restaurado.", 'success')
+            elif action == 'update':
+                flash(f"Vínculo de {changed['group']} atualizado para {regional}.", 'success')
+            else:
+                flash(f"{changed['group']} associado a {regional} com sucesso.", 'success')
         except ValueError as exc:
             flash(str(exc), 'error')
         return redirect(url_for('permissoes_regionais'))

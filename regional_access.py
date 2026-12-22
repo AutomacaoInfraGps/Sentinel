@@ -12,6 +12,7 @@ from pathlib import Path
 from threading import Lock
 
 from config import PROJECT_ROOT
+from services import regional_access_storage as access_storage
 
 
 CORPORATE_GROUP = "GGS_SUPORTE_CORPORATIVO"
@@ -113,6 +114,8 @@ def normalize_regional_code(value):
 
 
 def _load_json(path):
+    if access_storage.selected():
+        return access_storage.read_part(path)
     try:
         payload = json.loads(Path(path).read_text(encoding="utf-8"))
         return payload if isinstance(payload, dict) else {}
@@ -121,6 +124,9 @@ def _load_json(path):
 
 
 def _write_json(payload, path):
+    if access_storage.selected():
+        access_storage.stage_part(path, payload)
+        return
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     descriptor, temporary_name = tempfile.mkstemp(
@@ -137,6 +143,7 @@ def _write_json(payload, path):
             os.unlink(temporary_name)
 
 
+@access_storage.scoped
 def dynamic_group_mapping(path=None):
     payload = _load_json(path or DYNAMIC_MAPPINGS_FILE)
     return {
@@ -148,6 +155,7 @@ def dynamic_group_mapping(path=None):
     }
 
 
+@access_storage.scoped
 def excluded_group_mapping(path=None):
     payload = _load_json(path or DYNAMIC_MAPPINGS_FILE)
     return {
@@ -159,10 +167,15 @@ def excluded_group_mapping(path=None):
     }
 
 
+def _base_group_mapping():
+    return access_storage.base_mapping() if access_storage.selected() else GROUP_REGIONALS
+
+
+@access_storage.scoped
 def normalized_group_mapping(dynamic_path=None):
     mapping = {
         normalize_group_name(group): {normalize_regional_code(code) for code in codes}
-        for group, codes in GROUP_REGIONALS.items()
+        for group, codes in _base_group_mapping().items()
     }
     for group, codes in excluded_group_mapping(dynamic_path).items():
         mapping.setdefault(group, set()).difference_update(codes)
@@ -171,13 +184,14 @@ def normalized_group_mapping(dynamic_path=None):
     return mapping
 
 
+@access_storage.scoped
 def group_mapping_inventory(available_regionals=None, path=None):
     available = {
         normalize_regional_code(code) for code in (available_regionals or [])
     }
     base = {
         normalize_group_name(group): {normalize_regional_code(code) for code in codes}
-        for group, codes in GROUP_REGIONALS.items()
+        for group, codes in _base_group_mapping().items()
     }
     dynamic = dynamic_group_mapping(path)
     excluded = excluded_group_mapping(path)
@@ -198,6 +212,7 @@ def group_mapping_inventory(available_regionals=None, path=None):
     return rows
 
 
+@access_storage.scoped(write=True, require_transaction=True)
 def record_mapping_audit(
     action,
     group,
@@ -237,6 +252,7 @@ def record_mapping_audit(
     return event
 
 
+@access_storage.scoped
 def mapping_audit_log(limit=50, path=None):
     """Retorna os eventos mais recentes, do mais novo para o mais antigo."""
     try:
@@ -283,6 +299,7 @@ def has_sentinel_login_access(username, groups):
     return any(group.startswith("GGS_SUPORTE_") for group in group_names)
 
 
+@access_storage.scoped(write=True)
 def observe_support_groups(groups, path=None):
     known = set(normalized_group_mapping()) | {normalize_group_name(CORPORATE_GROUP)}
     observed = {
@@ -323,6 +340,7 @@ def suggest_regional(group, available_regionals):
     return regional, round(score, 3)
 
 
+@access_storage.scoped
 def pending_group_suggestions(available_regionals, path=None):
     state = _load_json(path or DISCOVERED_GROUPS_FILE)
     known = set(normalized_group_mapping()) | {normalize_group_name(CORPORATE_GROUP)}
@@ -342,6 +360,7 @@ def pending_group_suggestions(available_regionals, path=None):
     return suggestions
 
 
+@access_storage.scoped(write=True, require_transaction=True)
 def approve_group_mapping(group, regional, mappings_path=None, discovered_path=None):
     group_name = normalize_group_name(group)
     regional_code = normalize_regional_code(regional)
@@ -372,6 +391,7 @@ def approve_group_mapping(group, regional, mappings_path=None, discovered_path=N
     return {"group": group_name, "regional": regional_code}
 
 
+@access_storage.scoped(write=True, require_transaction=True)
 def remove_group_mapping(group, regional, mappings_path=None):
     group_name = normalize_group_name(group)
     regional_code = normalize_regional_code(regional)
@@ -382,7 +402,7 @@ def remove_group_mapping(group, regional, mappings_path=None):
 
     mapping_path = Path(mappings_path or DYNAMIC_MAPPINGS_FILE)
     base_codes = {
-        normalize_regional_code(code) for code in GROUP_REGIONALS.get(group_name, set())
+        normalize_regional_code(code) for code in _base_group_mapping().get(group_name, set())
     }
     with _files_lock:
         mappings = _load_json(mapping_path)
@@ -403,6 +423,7 @@ def remove_group_mapping(group, regional, mappings_path=None):
     return {"group": group_name, "regional": regional_code}
 
 
+@access_storage.scoped(write=True, require_transaction=True)
 def restore_group_mapping(group, regional, mappings_path=None):
     group_name = normalize_group_name(group)
     regional_code = normalize_regional_code(regional)
@@ -423,6 +444,7 @@ def restore_group_mapping(group, regional, mappings_path=None):
     return {"group": group_name, "regional": regional_code}
 
 
+@access_storage.scoped(write=True, require_transaction=True)
 def update_group_mapping(group, old_regional, new_regional, mappings_path=None, discovered_path=None):
     old_code = normalize_regional_code(old_regional)
     new_code = normalize_regional_code(new_regional)
@@ -438,6 +460,33 @@ def update_group_mapping(group, old_regional, new_regional, mappings_path=None, 
     )
 
 
+@access_storage.scoped(write=True)
+def change_group_mapping(action, group, *, actor, regional=None, old_regional=None,
+                         source_ip=None, actor_display=None):
+    """Apply a binding and its administrative event as one SQL revision."""
+    if not isinstance(actor, str) or not actor.strip():
+        raise ValueError('Autor da alteracao obrigatorio.')
+    action = str(action or '').strip().lower()
+    if action == 'delete':
+        result = remove_group_mapping(group, old_regional)
+        before, after = result['regional'], None
+    elif action == 'restore':
+        result = restore_group_mapping(group, old_regional)
+        before, after = None, result['regional']
+    elif action == 'update':
+        result = update_group_mapping(group, old_regional, regional)
+        before, after = old_regional, result['regional']
+    elif action == 'add':
+        result = approve_group_mapping(group, regional)
+        before, after = None, result['regional']
+    else:
+        raise ValueError('Acao de auditoria invalida.')
+    record_mapping_audit(action, result['group'], actor, old_regional=before, new_regional=after,
+                         source_ip=source_ip, actor_display=actor_display)
+    return result
+
+
+@access_storage.scoped
 def access_scope(groups, available_regionals=None, dynamic_path=None):
     group_names = {normalize_group_name(group) for group in (groups or [])}
     available = {
