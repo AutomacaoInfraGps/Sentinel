@@ -14,7 +14,7 @@ def primary_report():
     except Exception:
         return {'html': '<div class="error-container">Replicacao indisponivel. Nenhuma ausencia de falhas confirmada.</div>',
                 'available': False, 'ok': 0, 'problem': 0, 'controllers': 0, 'unknown': 0,
-                'operational_errors': 0, 'status': 'Indisponivel'}
+                'operational_errors': 0, 'errors': [], 'status': 'Indisponivel'}
     rows = []
     for row in view['rows']:
         values = (row['name'], row['section'], row['state'], row['delta'],
@@ -31,4 +31,4 @@ def primary_report():
               + '</h3><ul>' + errors + '</ul>')
     return {'html': markup, 'available': True, 'ok': view['ok'], 'problem': view['problem'],
             'controllers': view['controllers'], 'unknown': view['unknown'],
-            'operational_errors': len(view['errors']), 'status': status}
+            'operational_errors': len(view['errors']), 'errors': list(view['errors']), 'status': status}

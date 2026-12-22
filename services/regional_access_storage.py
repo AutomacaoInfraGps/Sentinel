@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import stat
+from time import monotonic
 
 from services.regional_access_repository import RegionalAccessError, RegionalAccessRepository
 
@@ -68,6 +69,45 @@ class Document:
     write: bool
 
 
+def _http_cache():
+    try:
+        from flask import g, has_request_context, request
+    except ImportError:
+        return None
+    if not has_request_context():
+        return None
+    identity = request._get_current_object()
+    source = (ROOT, CONFIG_PATH, REQUIRED_PATH)
+    cache = getattr(g, '_regional_permissions_snapshot', None)
+    # g may survive multiple requests when an outer app context is present.
+    # Include the real request object, never just the user or application.
+    if cache is None or cache['request'] is not identity or cache['source'] != source:
+        cache = g._regional_permissions_snapshot = {'request': identity, 'source': source, 'snapshot': None}
+    return cache
+
+
+def _read_snapshot(repo, *, write):
+    cache = _http_cache()
+    if cache is not None:
+        if write:
+            cache['snapshot'] = None
+        elif cache['snapshot'] is not None:
+            return cache['snapshot']
+    started = monotonic()
+    try:
+        snapshot = repo.read()
+    finally:
+        if cache is not None:
+            from flask import g
+            stages = getattr(g, 'response_stage_ms', None)
+            if stages is None:
+                stages = g.response_stage_ms = {}
+            stages['regional_access_sql'] = stages.get('regional_access_sql', 0) + (monotonic()-started)*1000
+    if cache is not None and not write:
+        cache['snapshot'] = snapshot
+    return snapshot
+
+
 @contextmanager
 def operation(*, write=False):
     active = _current.get()
@@ -80,7 +120,7 @@ def operation(*, write=False):
         yield None
         return
     repo = RegionalAccessRepository()
-    snapshot = repo.read()
+    snapshot = _read_snapshot(repo, write=write)
     original = deepcopy(snapshot.payload)
     document = Document(deepcopy(original), write)
     token = _current.set(document)
@@ -92,6 +132,10 @@ def operation(*, write=False):
             repo.save(document.payload, expected_revision=snapshot.revision)
     finally:
         _current.reset(token)
+        if write:
+            cache = _http_cache()
+            if cache is not None:
+                cache['snapshot'] = None
 
 
 def scoped(function=None, *, write=False, require_transaction=False):
