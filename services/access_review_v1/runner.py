@@ -97,7 +97,7 @@ def _record_collector_diagnostic(root, work_root, execution_id, area, attempt, d
                       working_directory=str(root), collection_directory=str(work_root),
                       script_present=(CODE_ROOT / 'execute.ps1').is_file(),
                       config_present=(work_root / 'config' / f'{area}.json').is_file(),
-                      credential_manifest_present=(work_root / 'credentials' / 'credentials.json').is_file())
+                      credential_manifest_present=(root / 'credentials' / 'credentials.json').is_file())
     logger = logging.getLogger(__name__)
     logger.log(logging.WARNING if diagnostic.get('returncode') != 0 else logging.INFO,
                'review=%s area=%s stage=subprocess attempt=%s diagnostic=%s',
@@ -515,6 +515,10 @@ def _run_access_review(mode, *, audit_ids=None, windows_output='ambos', windows_
                 attempt_env = dict(child_env)
                 attempt_env['SENTINEL_ACCESS_REVIEW_HOME'] = str(work_root.resolve())
                 attempt_env['SENTINEL_ACCESS_REVIEW_PROGRESS_FILE'] = str(progress_file)
+                if area != 'windows':
+                    # O diretório da coleta não contém o manifesto de referências ao cofre.
+                    attempt_env['SENTINEL_ACCESS_REVIEW_CREDENTIAL_MANIFEST'] = str(
+                        root.resolve() / 'credentials' / 'credentials.json')
                 if area == 'windows' and windows_servers is not None:
                     attempt_env['SENTINEL_ACCESS_REVIEW_SERVERS'] = json.dumps(windows_servers)
                 command = ['powershell.exe', '-NoLogo', '-NoProfile']

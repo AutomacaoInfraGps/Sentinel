@@ -36,7 +36,12 @@ $OutputDir = Join-Path $Root "dados\execucoes\$Name"
 New-Item -ItemType Directory -Path $Evidence,$OutputDir -Force | Out-Null
 if (-not $SomenteMontagem) {
     Set-ReviewProgress -Stage 'collecting' -Percent 12
-    & $Python (Join-Path $CodeRoot "src\auditoria_${Area}_web.py") '--config' (Join-Path $Root "config\$Area.json") '--credentials' (Join-Path $Root 'credentials\credentials.json') '--output' $Evidence
+    $CredentialManifest = $env:SENTINEL_ACCESS_REVIEW_CREDENTIAL_MANIFEST
+    if (-not $CredentialManifest) { $CredentialManifest = Join-Path $Root 'credentials\credentials.json' }
+    if (-not (Test-Path -LiteralPath $CredentialManifest -PathType Leaf)) {
+        throw 'INPUT_FILE_MISSING: Manifesto de referencias da Revisao de Acessos ausente.'
+    }
+    & $Python (Join-Path $CodeRoot "src\auditoria_${Area}_web.py") '--config' (Join-Path $Root "config\$Area.json") '--credentials' $CredentialManifest '--output' $Evidence
     if ($LASTEXITCODE -ne 0) { throw 'A coleta de evidencias falhou.' }
     Set-ReviewProgress -Stage 'collected' -Percent 78
     if ($env:SENTINEL_ACCESS_REVIEW_PROGRESS_FILE) { Set-Content -LiteralPath ($env:SENTINEL_ACCESS_REVIEW_PROGRESS_FILE + '.collected') -Value 'OK' -Encoding ASCII }

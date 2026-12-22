@@ -59,7 +59,7 @@ def classify_output(text):
         result['code'] = 'ACCESS_DENIED'
     elif missing or 'modulenotfounderror' in lower or 'importerror' in lower:
         result['code'] = 'COLLECTOR_DEPENDENCY_MISSING'
-    elif 'filenotfounderror' in lower or 'cannot find path' in lower:
+    elif any(marker in lower for marker in ('filenotfounderror', 'cannot find path', 'input_file_missing:')):
         result['code'] = 'INPUT_FILE_MISSING'
     elif 'jsondecodeerror' in lower or 'configuração ausente:' in lower or 'configuracao ausente:' in lower:
         result['code'] = 'COLLECTOR_CONFIG_INVALID'

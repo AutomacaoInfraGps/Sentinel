@@ -8,7 +8,7 @@ import shutil
 from zipfile import ZipFile, ZIP_DEFLATED
 
 ROOT = Path(__file__).resolve().parents[2]
-MODULES = ('__init__', 'activity', 'server_selection', 'ad_v2', 'ad_vault', 'attribution', 'configure_credentials', 'diagnose_session',
+MODULES = ('__init__', 'activity', 'collector_diagnostics', 'setup', 'server_selection', 'ad_v2', 'ad_vault', 'attribution', 'configure_credentials', 'diagnose_session',
            'documents', 'errors', 'metrics', 'notifications', 'persistence', 'process_guard',
            'recovery', 'rigel_test', 'runner', 'service_account', 'settings', 'outcomes', 'session_gate', 'windows_sessions',
            'automate', 'configure_automate', 'run_automate', 'run_monthly', 'sharepoint_publication', 'integrated_test', 'session_test', 'session_notice', 'security_test', 'front_test', 'watchdog', 'schedule', 'storage', 'maintenance')
@@ -39,6 +39,14 @@ def build(destination, source=ROOT, label=None):
     names += [package / 'automation/ad_v2' / name for name in AD_FILES]
     names += [package / 'automation/ad_v2/assets' / name for name in ('grupo-gps.png','acl-right-names.json')]
     names += [package / 'automation/src' / name for name in ('validar_documentos.py', 'export_domain_users.py', 'document_metadata.py', 'access_review_credentials.py')]
+    names += [package / 'automation/src' / name for name in (
+        'access_review_progress.py', 'windows_evidence.py', 'Capturar-Monitor.ps1',
+        'collection_completion.py', 'paginated_users.py', 'document_footer.py', 'document_layout.py',
+        'auditoria_linux_web.py', 'auditoria_firewalls_web.py', 'auditoria_admanager_web.py',
+        'render_auditoria_linux.py', 'render_auditoria_firewalls.py', 'render_auditoria_admanager.py')]
+    names += [package / 'config' / name for name in (
+        'auditorias.example.json', 'credentials.example.json', 'linux.example.json',
+        'firewalls.example.json', 'admanager.example.json')]
     names += [Path('tests/unit') / (name + '.py') for name in SECURITY_TESTS]
     names += [Path('templates/revisao_acessos.html')]
     for name in names:
@@ -63,6 +71,11 @@ def build(destination, source=ROOT, label=None):
     ps_script.write_text(ps_script.read_text(encoding='utf-8'), encoding='utf-8-sig')
     integration_script = folder / 'Testar-Integracao.ps1'
     integration_script.write_text(integration_script.read_text(encoding='utf-8'), encoding='utf-8-sig')
+    for name in ('Homologar-PA.py', 'Executar-Homologacao.ps1'):
+        original = source / package / 'automation/test_rigel' / name
+        target = folder / name
+        target.write_text(original.read_text(encoding='utf-8-sig'),
+                          encoding='utf-8-sig' if name.endswith('.ps1') else 'utf-8')
     (folder / 'Testar-Rigel.py').write_text('from services.access_review_v1.rigel_test import main\nraise SystemExit(main())\n', encoding='utf-8')
     manifest = {'kind':'sentinel-rigel-precommit-test', 'label':label,
                 'created_at':datetime.now().astimezone().isoformat(),

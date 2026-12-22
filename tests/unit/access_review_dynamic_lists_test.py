@@ -1,5 +1,6 @@
 """Testes locais sintéticos, sem configurações nem acessos corporativos."""
 import ast
+from contextlib import closing
 import importlib.util
 import json
 import os
@@ -18,6 +19,7 @@ previous_home = os.environ.get('SENTINEL_ACCESS_REVIEW_HOME')
 os.environ['SENTINEL_ACCESS_REVIEW_HOME'] = tempfile.gettempdir()
 import paginated_users
 import render_auditoria_linux as render
+import auditoria_linux_web as linux
 if previous_home is None:
     os.environ.pop('SENTINEL_ACCESS_REVIEW_HOME', None)
 else:
@@ -188,6 +190,67 @@ class DynamicAuditTests(unittest.TestCase):
             self.assertEqual(seen, {f'u{i}' for i in range(26)})
         finally:
             page.close()
+
+    def test_grafana_reads_delayed_users_from_active_panel_and_both_pages(self):
+        for accessible_grid in (False, True):
+            with (self.subTest(accessible_grid=accessible_grid),
+                  tempfile.TemporaryDirectory() as directory,
+                  closing(self.browser.new_page()) as page):
+                header = (
+                    '<div role="row"><span role="columnheader">Login</span>'
+                    '<span role="columnheader">Role</span></div>' if accessible_grid else
+                    '<thead><tr><th>Login</th><th>Role</th></tr></thead>'
+                )
+                listing = (f'<div role="grid" id="users" aria-busy="true">{header}<div id="rows" role="rowgroup"></div></div>'
+                           if accessible_grid else
+                           f'<table id="users" aria-busy="true">{header}<tbody id="rows"></tbody></table>')
+                page.set_content('''<style>
+                  [role=row]{display:flex;gap:1rem} section{padding:10px}
+                </style>
+                <table><thead><tr><th>Login</th><th>Role</th></tr></thead>
+                  <tbody><tr><td>fora-do-painel</td><td>Viewer</td></tr></tbody></table>
+                <section role="tabpanel" aria-label="Organization users">''' + listing + '''
+                  <button aria-label="Next page" disabled>Next</button>
+                </section>''')
+                self.assertEqual(linux.extract_table(page.locator('#users')), [])
+                page.evaluate('''grid => {
+                    const table = document.querySelector('#users');
+                    const rows = document.querySelector('#rows');
+                    const next = document.querySelector('button');
+                    function load(names) {
+                        table.setAttribute('aria-busy', 'true');
+                        rows.innerHTML = grid ? '<div role="row"><span role="gridcell">Loading</span></div>' :
+                            '<tr><td colspan="2">Loading</td></tr>';
+                        next.disabled = true;
+                        setTimeout(() => {
+                            rows.innerHTML = names.map(name => grid ?
+                                `<div role="row"><span role="gridcell">${name}</span><span role="gridcell">Viewer</span></div>` :
+                                `<tr><td>${name}</td><td>Viewer</td></tr>`).join('');
+                            table.setAttribute('aria-busy', 'false');
+                            next.disabled = names.length === 1;
+                        }, 450);
+                    }
+                    next.onclick = () => load(['carla']);
+                    load(['ana', 'bia']);
+                }''', accessible_grid)
+                output = Path(directory)
+                users, images = linux.collect_grafana_users(
+                    page, output, timeout_seconds=5,
+                    capture=lambda page, path, **_: page.screenshot(path=path),
+                )
+                self.assertEqual(users, [{'Login': name, 'Role': 'Viewer'} for name in ('ana', 'bia', 'carla')])
+                self.assertEqual(images, ['p023_1.png', 'p023_2.png'])
+                for image in images:
+                    self.assertTrue((output / image).read_bytes().startswith(b'\x89PNG\r\n\x1a\n'))
+
+    def test_grafana_role_uses_selected_option(self):
+        with closing(self.browser.new_page()) as page:
+            page.set_content('''<table><thead><tr><th>Login</th><th>Role</th></tr></thead>
+                <tbody><tr><td>usuario-ficticio</td><td><select>
+                <option>Viewer</option><option selected>Editor</option><option>Admin</option>
+                </select></td></tr></tbody></table>''')
+            self.assertEqual(linux.extract_grafana_table(page.locator('table')),
+                             [{'Login': 'usuario-ficticio', 'Role': 'Editor'}])
 
     def test_docx_includes_every_dynamic_image(self):
         w, a, wp, r = render.W, render.A, render.WP, render.R
