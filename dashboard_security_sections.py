@@ -17,6 +17,16 @@ def _normalize(value):
 
 def _load(root, name):
     path = Path(root) / "output" / f"dashboard_{name}_cache.json"
+    # The report consumes the same selected authority as the web pages. SQL
+    # failures must not become empty legacy caches and healthy-looking zeros.
+    if name == 'firewalls':
+        from services import firewall_observation_storage as storage
+        if storage.enabled():
+            return storage.read(path).payload
+    elif name == 'admins':
+        from services import admin_observation_storage as storage
+        if storage.enabled():
+            return storage.read(path).payload
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
         return data if isinstance(data, dict) else {}

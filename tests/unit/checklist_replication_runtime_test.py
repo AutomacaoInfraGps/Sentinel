@@ -22,7 +22,7 @@ class ChecklistReplicationRuntimeTest(unittest.TestCase):
     def metrics(self, primary, legacy=''):
         nodes = []
         for node in self.tree.body:
-            if isinstance(node, ast.Assign) and any(isinstance(t,ast.Name) and t.id=='replication_errors_list' for t in node.targets):
+            if isinstance(node, ast.Assign) and any(isinstance(t,ast.Name) and t.id in {'replication_errors_list', 'rep_alerts'} for t in node.targets):
                 nodes.append(node)
             elif isinstance(node, ast.If) and isinstance(node.test,ast.Compare) and isinstance(node.test.left,ast.Name) and node.test.left.id=='rep_primary_report':
                 if any(isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id=='rep_fail' for t in n.targets) for n in ast.walk(node)):
@@ -44,6 +44,17 @@ class ChecklistReplicationRuntimeTest(unittest.TestCase):
         namespace = self.metrics(primary, '<tr><td>PRIVATE-OLD</td><td>0</td><td>1/1</td><td>0</td></tr>')
         self.assertEqual(namespace['replication_errors_list'], [])
         self.assertEqual(namespace['rep_status_display'], 'Indisponivel')
+
+    def test_operational_errors_count_as_alerts_without_reclassifying_controllers(self):
+        primary = {'ok':33, 'problem':0, 'controllers':33, 'status':'Erro / alerta',
+                   'errors':['58 - SYNTHETIC-A.local', '1722 - SYNTHETIC-B.local']}
+        namespace = self.metrics(primary)
+        self.assertEqual(namespace['rep_alerts'], 2)
+        self.assertEqual((namespace['rep_ok'], namespace['rep_fail'], namespace['rep_total']), (33,0,33))
+
+    def test_legacy_alerts_are_not_counted_twice(self):
+        namespace = self.metrics(None, '58 - SYNTHETIC-A.local')
+        self.assertEqual(namespace['rep_alerts'], 1)
 
     def test_legacy_html_remains_supported(self):
         namespace = self.metrics(None, '58 - SYNTHETIC-A.local')
