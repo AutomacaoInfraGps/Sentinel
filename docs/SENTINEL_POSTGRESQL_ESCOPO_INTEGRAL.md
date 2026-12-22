@@ -56,10 +56,13 @@ legados com backend SQL selecionado, caches e artefatos. Ausencia de ocorrencia
 tambem nao comprova completude; chamadas indiretas, integracoes e fluxos exigem
 revisao. Nao tratar a contagem de chamadas como quantidade de bancos ou pendencias.
 
-O proximo levantamento de fontes e o das permissoes regionais:
-[SENTINEL_POSTGRESQL_PERMISSOES_REGIONAIS.md](SENTINEL_POSTGRESQL_PERMISSOES_REGIONAIS.md).
-Nao altera regras, consulta o AD ou ativa SQL; confere apenas a base estatica no
-codigo e os tres arquivos padrao existentes, retornando contagens sanitizadas.
+Permissoes regionais ja tiveram ativacao conferida; nao repetir esse corte.
+O proximo levantamento preparado e o das seis configuracoes operacionais da
+Revisao de Acessos:
+[SENTINEL_POSTGRESQL_REVISAO_ACESSOS_CONFIGURACOES.md](SENTINEL_POSTGRESQL_REVISAO_ACESSOS_CONFIGURACOES.md).
+Nao altera configuracoes, resolve credenciais, consulta equipamentos ou ativa
+SQL. Retorna somente estrutura e contagens sanitizadas dos arquivos existentes.
+Seu resultado nao encerra manifests, ambiente do Automate ou consumidores PAD.
 
 ```powershell
 Set-Location 'C:\Automacao'
