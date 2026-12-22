@@ -114,6 +114,35 @@ Esse segundo ensaio confirma dados sintéticos apenas na tabela 053 do banco iso
 
 A integração passou duas baterias locais de regressão (111 e 128 testes, com sobreposição) envolvendo as permissões legadas, autenticação com consultas simuladas, filtros de mapas, alertas e segurança da Revisão de Acessos. O conjunto específico final cobre também seleção parcial ou `null`, isolamento do contexto, precedência entre exclusão e vínculo adicional, retenção, autoria obrigatória, conflito concorrente, falha de commit e respostas HTTP 403/409/503. O ensaio nativo dos consumidores ainda depende do retorno do Rigel.
 
+### Retomada conferida da revisão sintética 5
+
+A primeira execução dos consumidores interrompeu com código `indisponivel`, sem etapa interna suficiente para identificar a causa. As conferências posteriores no Rigel confirmaram leitura das 83 tabelas e base sintética na revisão 5. A edição C para D foi reproduzida com a conexão de rollback obrigatório e confirmou `estado_integral_preservado: true`, revisão 5. A falha original não se reproduziu; sua causa não está estabelecida. Isso não é confirmação da ativação nem conclusão do ensaio dos consumidores.
+
+O utilitário agora aceita `--resume-revision 5`. Antes de gravar, confere a revisão e todo o conteúdo esperado do checkpoint: base, vínculo C, exclusões vazias, descoberta pendente, aprovação C e os três eventos add/delete/restore com autores e metadados sintéticos. Apenas timestamps válidos dos campos conhecidos podem variar. Um ator, IP, vínculo, estado, ordem de evento ou campo inesperado interrompe a retomada. O digest público não substitui essa comparação.
+
+Esta retomada não repete inicialização, descoberta, adição, exclusão ou restauração. Executa a edição, falha sintética de auditoria, disputa entre conexões e verificações finais. Uma revisão concorrente diferente de 5 é recusada antes do save ou pelo CAS. As outras tabelas são comparadas entre o início e o fim desta execução; isso não constitui uma comparação retroativa com o início do ensaio interrompido.
+
+No mesmo banco isolado já conferido, pela conta do backend:
+
+```powershell
+& {
+    $ErrorActionPreference = 'Stop'
+    if ($env:COMPUTERNAME -ne 'RIGEL') { throw 'Execute no Rigel.' }
+    Set-Location 'C:\Automacao'
+    git pull --ff-only origin main
+    if ($LASTEXITCODE -ne 0) { throw 'Atualizacao falhou.' }
+    $py = Join-Path (Get-Location).Path '.venv31410\Scripts\python.exe'
+    & $py -B -X utf8 scripts/database/rehearse_regional_access_consumers.py `
+        --database sentinel_regional_access_rehearsal_20261221_164001_215 `
+        --resume-revision 5
+    if ($LASTEXITCODE -ne 0) { throw 'Ensaio nao confirmado. Preserve o banco e envie o retorno.' }
+}
+```
+
+O resultado esperado é revisão final 7 e `retomado_da_revisao: 5`. A seleção da produção permanece intacta. Em caso de falha, o JSON identifica a etapa interna e uma cadeia limitada de tipos de exceção e SQLSTATE, sem mensagens, consultas ou conteúdo privado. Não repita automaticamente se o banco avançar para 6 ou 7.
+
+A retomada e o diagnóstico passaram testes locais com modelo transacional, incluindo rejeição de revisão divergente, alteração de autoria com digest público equivalente, nova revisão entre validação e edição e ausência de mensagens privadas no diagnóstico. A execução nativa da retomada ainda depende do retorno do Rigel.
+
 ## Contratos para as próximas etapas
 
 - Preservar a base estática, os vínculos adicionais e as exclusões separadamente, sem fundir nomes ou códigos por semelhança.
