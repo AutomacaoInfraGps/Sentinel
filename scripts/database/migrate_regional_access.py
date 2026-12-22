@@ -52,12 +52,12 @@ def freeze(path, expected, *, root=ROOT):
 
 
 def assert_private_path(path):
-    """Fail closed on paths or ACLs outside the dedicated rehearsal folder."""
+    """Fail closed outside dedicated rehearsal/cutover folders with private ACLs."""
     path = Path(path)
     backup = Path(r'E:\Sentinel\PostgreSQL\backups')
     if (not path.is_absolute() or path.name != 'permissoes-regionais.json' or
             path.parent.parent != backup or not re.fullmatch(
-                r'regional-access-rehearsal-[0-9]{8}_[0-9]{6}_[0-9]{3}', path.parent.name)):
+                r'regional-access-(?:rehearsal|cutover)-[0-9]{8}_[0-9]{6}_[0-9]{3}', path.parent.name)):
         raise repository.RegionalAccessError('dados_invalidos')
     for parent in (backup.parent.parent, backup.parent, backup, path.parent):
         info = parent.lstat()
