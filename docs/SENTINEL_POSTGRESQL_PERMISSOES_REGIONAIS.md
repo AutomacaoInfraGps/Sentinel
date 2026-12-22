@@ -6,7 +6,7 @@ O cadastro de vínculos de grupos a regionais ainda tem base estática em `regio
 
 O levantamento foi conferido no Rigel em 21/12/2026: base estática com 31 grupos e 44 vínculos; dois vínculos adicionais, uma exclusão, dois grupos aprovados e quatro eventos administrativos. Não foram encontrados campos desconhecidos, BOM ou duplicados exatos. Não houve consulta AD/SQL ou alteração de permissões.
 
-O modelo 053 foi aplicado somente no banco isolado do ensaio, com carga revertida. A integração dos consumidores agora está preparada e depende de seleção explícita, ainda ausente em produção. A fila e o histórico da Revisão de Acessos já migrados em 052 permanecem fora de qualquer recarga.
+O modelo 053 foi aplicado somente no banco isolado. O ensaio dos consumidores foi concluído no Rigel na revisão sintética 7, retomado da revisão 5. A ativação controlada está preparada abaixo, ainda não executada em produção. A fila e o histórico da Revisão de Acessos já migrados em 052 permanecem fora de qualquer recarga.
 
 ## Conferência no Rigel
 
@@ -56,7 +56,7 @@ O digest público inclui vínculos, estados e datas, mas exclui ator, nome exibi
 
 O repositório guarda o conjunto completo em um único documento JSONB versionado, para atualizar vínculos, exclusões, descobertas e auditoria na mesma transação. Usa revisão esperada para recusar concorrência obsoleta, valida todo o estado lido de volta e admite verificação das fontes antes de confirmar a inicialização. Não há grants públicos nem autorização SQL para apagar a autoridade pelo coletor.
 
-Não execute `053_regional_access_repository.sql` diretamente em produção nesta etapa. O ensaio da carga foi confirmado abaixo; os consumidores e a atualização transacional dos eventos estão preparados, mas seu ensaio nativo e a ativação continuam pendentes.
+Não execute `053_regional_access_repository.sql` diretamente em produção. Os ensaios da carga e dos consumidores foram confirmados; a aplicação em produção deve seguir a ativação controlada descrita ao final.
 
 ## Ensaio isolado com rollback
 
@@ -92,7 +92,7 @@ O ensaio nativo foi confirmado no Rigel em 21/12/2026: conteúdo integral retorn
 
 O formulário administrativo envia alteração e autor para `change_group_mapping`. Adição, remoção, restauração ou edição e seu evento são salvos em uma única atualização com revisão esperada. Conflito concorrente e falha de auditoria não gravam uma alteração parcial. Escritores administrativos individuais sem a transação externa são recusados no modo SQL. Descobertas continuam pendentes e não concedem acesso; a retenção atual de mil eventos é preservada.
 
-Sem os dois arquivos de seleção, o comportamento legado continua ativo. Uma seleção parcial, inválida ou fora do Rigel de produção é recusada. Os arquivos serão `instance/regional-access-storage.json` (`{"backend":"postgresql"}`) e `instance/regional-access-sql-only.json` (`{"version":1}`). **Não os crie manualmente nesta etapa**: migração inicial, backup, conferência e ativação controlada ainda serão preparados.
+Sem os dois arquivos de seleção, o comportamento legado continua ativo. Uma seleção parcial, inválida ou fora do Rigel de produção é recusada. Os arquivos são `instance/regional-access-storage.json` (`{"backend":"postgresql"}`) e `instance/regional-access-sql-only.json` (`{"version":1}`). **Não os crie manualmente**: o script de ativação prepara backup, carga e conferência antes de selecioná-los.
 
 Antes da ativação, execute os consumidores reais com dados sintéticos na autoridade vazia do banco isolado já conferido:
 
@@ -112,7 +112,7 @@ Antes da ativação, execute os consumidores reais com dados sintéticos na auto
 
 Esse segundo ensaio confirma dados sintéticos apenas na tabela 053 do banco isolado. Recusa autoridade já inicializada, confere as outras tabelas antes/depois e mantém o resultado para diagnóstico. Usa o DPAPI SQL existente, não pede a senha administrativa, não consulta AD, não cria flags e não muda a fonte da web. Se falhar, não repita automaticamente no mesmo banco: parte dos dados sintéticos pode já estar confirmada. Esse ensaio tem commits sintéticos; ele é diferente do teste anterior de rollback da cópia real.
 
-A integração passou duas baterias locais de regressão (111 e 128 testes, com sobreposição) envolvendo as permissões legadas, autenticação com consultas simuladas, filtros de mapas, alertas e segurança da Revisão de Acessos. O conjunto específico final cobre também seleção parcial ou `null`, isolamento do contexto, precedência entre exclusão e vínculo adicional, retenção, autoria obrigatória, conflito concorrente, falha de commit e respostas HTTP 403/409/503. O ensaio nativo dos consumidores ainda depende do retorno do Rigel.
+A integração passou duas baterias locais de regressão (111 e 128 testes, com sobreposição) envolvendo as permissões legadas, autenticação com consultas simuladas, filtros de mapas, alertas e segurança da Revisão de Acessos. O conjunto específico cobre também seleção parcial ou `null`, isolamento do contexto, precedência entre exclusão e vínculo adicional, retenção, autoria obrigatória, conflito concorrente, falha de commit e respostas HTTP 403/409/503. O resultado nativo dos consumidores está registrado abaixo.
 
 ### Retomada conferida da revisão sintética 5
 
@@ -141,7 +141,45 @@ No mesmo banco isolado já conferido, pela conta do backend:
 
 O resultado esperado é revisão final 7 e `retomado_da_revisao: 5`. A seleção da produção permanece intacta. Em caso de falha, o JSON identifica a etapa interna e uma cadeia limitada de tipos de exceção e SQLSTATE, sem mensagens, consultas ou conteúdo privado. Não repita automaticamente se o banco avançar para 6 ou 7.
 
-A retomada e o diagnóstico passaram testes locais com modelo transacional, incluindo rejeição de revisão divergente, alteração de autoria com digest público equivalente, nova revisão entre validação e edição e ausência de mensagens privadas no diagnóstico. A execução nativa da retomada ainda depende do retorno do Rigel.
+A retomada e o diagnóstico passaram testes locais com modelo transacional, incluindo rejeição de revisão divergente, alteração de autoria com digest público equivalente, nova revisão entre validação e edição e ausência de mensagens privadas no diagnóstico. A execução nativa foi posteriormente confirmada na revisão 7.
+
+## Ativação controlada — preparada após o ensaio nativo
+
+A retomada foi confirmada no Rigel: revisão final 7, checkpoint integral validado, leitores/base SQL, edição e auditoria, descoberta sem concessão de acesso, falha de auditoria, disputa entre conexões e indisponibilidade sem fallback. As outras tabelas foram preservadas entre início e fim da retomada. As regras de produção e o AD permaneceram inalterados; os dados sintéticos estão somente no isolado.
+
+`activate_regional_access.ps1` confere a conta da tarefa web, elevação, fonte revisada integral e ausência do schema 053 em produção. Faz backup atual pelo mecanismo existente (com DPAPI), verifica a integridade do dump/manifesto, pausa a web e congela as fontes em pasta restrita. Só então aplica 053, inicializa uma autoridade vazia, relê o conteúdo completo e seleciona o backend. Após reiniciar, exige HTTP 200 e nova conferência SQL. O backup novo tem integridade conferida; isso não significa que sua restauração tenha sido testada de novo.
+
+No PowerShell **elevado**, na conta do backend, com outros escritores de permissões pausados:
+
+```powershell
+& {
+    $ErrorActionPreference = 'Stop'
+    if ($env:COMPUTERNAME -ne 'RIGEL') { throw 'Execute no Rigel.' }
+    Set-Location 'C:\Automacao'
+    git pull --ff-only origin main
+    if ($LASTEXITCODE -ne 0) { throw 'Atualizacao falhou.' }
+    & '.\scripts\database\activate_regional_access.ps1' `
+        -ReviewedSource 'E:\Sentinel\PostgreSQL\backups\regional-access-rehearsal-20261221_164001_215\permissoes-regionais.json' `
+        -ExpectedDigest '1a7da3ee5fda54fe47c9fce58ba33ae39223bea1a33bad347d9fa6d74e284bdc'
+}
+```
+
+O script apresenta as contagens e pede `ATIVAR SQL`. A senha solicitada pelo psql é a senha SQL de `sentinel_admin`, somente para o schema 053. A carga e o backup usam o DPAPI SQL existente. Não há mudança de usuários, grupos ou permissões no AD; as regras migradas preservam o escopo anterior do Sentinel.
+
+Mudança em qualquer conteúdo privado da cópia revisada, mesmo com digest público igual, interrompe a preparação. A seleção só ocorre após comparação integral da cópia, fontes atuais e autoridade SQL. Os JSONs originais são preservados como legado, mas deixam de ser consultados pelo caminho operacional selecionado; não há fallback. Não se apagam arquivos ou dados de outros módulos.
+
+Se falhar antes de tentar a carga e sem flags, o script pode reiniciar a fonte anterior. Depois de qualquer tentativa de carga, não reinicia o legado automaticamente, não remove flags e não repete a inicialização. Preserve o diretório `regional-access-cutover-...` indicado e envie a etapa/retorno. A opção `-Retomar -BackupDirectory <diretorio>` somente confere uma autoridade já confirmada contra a cópia restrita e conclui a seleção/reinício; nunca executa `--apply` ou DDL. Destino vazio ou estado diferente interrompe a retomada para revisão.
+
+Depois da ativação, a conferência somente de leitura é:
+
+```powershell
+$py = Join-Path 'C:\Automacao' '.venv31410\Scripts\python.exe'
+& $py -B -X utf8 'C:\Automacao\scripts\database\cutover_regional_access.py' --check-database --require-selected
+```
+
+Essa conferência não lê o cadastro JSON. HTTP 200 e autoridade válida não provam o escopo de uma sessão no navegador: a página de permissões, o escopo por regional e uma edição administrativa ainda precisam de conferência visual após o corte. A ativação em produção não foi executada durante o desenvolvimento.
+
+A preparação da ativação passou 98 testes locais, incluindo o fluxo PowerShell real com fronteiras de SQL, tarefas e serviço substituídas por simulações. Cobriu ordenação backup/parada/captura/carga/seleção/reinício, retomada sem INSERT, destino vazio na retomada, falhas antes/depois da tentativa de carga, preservação das flags sob falha HTTP e comparação de autoria/IPs que não entram no digest público. Nenhum desses testes ativou produção.
 
 ## Contratos para as próximas etapas
 
