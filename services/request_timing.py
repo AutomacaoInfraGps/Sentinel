@@ -39,9 +39,19 @@ def configure_request_timing(app):
     @app.before_request
     def start_request_timer():
         g.response_started_at = monotonic()
+        from services import web_request_profile
+        try:
+            web_request_profile.begin()
+        except Exception:
+            web_request_profile.abandon()
 
     @app.after_request
     def finish_request_timer(response):
+        from services import web_request_profile
+        try:
+            web_request_profile.finish(app.logger)
+        except Exception:
+            web_request_profile.abandon()
         started = getattr(g, 'response_started_at', None)
         if started is None or request.endpoint in {'static', 'serve_branding_asset'}:
             return response
@@ -61,3 +71,8 @@ def configure_request_timing(app):
                 ' '.join(f'{name}_ms={elapsed:.1f}' for name, elapsed in sorted(stages.items())) or 'none',
             )
         return response
+
+    @app.teardown_request
+    def stop_request_profile(_error):
+        from services import web_request_profile
+        web_request_profile.abandon()
