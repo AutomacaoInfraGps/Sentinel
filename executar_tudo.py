@@ -2537,15 +2537,18 @@ switches_offline = 0
 switches_warning = 0
 switches_inativo = 0
 switches_html_content = ""
+from services.switch_observation_repository import SwitchObservationError
+from services.switch_metadata_repository import SwitchMetadataError
 try:
     from gerenciar_switches import GerenciadorSwitches
+    from services.checklist_switches import collect_results as collect_switch_results
     
     gerenciador_switches = GerenciadorSwitches()
     
     # Verifica TODOS os switches para relatório completo
     print("[EXEC] Verificando TODOS os switches (relatório completo)...")
     print("⏳ Isso pode demorar alguns minutos, aguarde...")
-    switches_resultados = gerenciador_switches.verificar_todos_switches()
+    switches_resultados = collect_switch_results(gerenciador_switches)
     
     if switches_resultados:
         # O método retorna um dicionário {nome_switch: resultado}
@@ -2968,6 +2971,9 @@ try:
         </div>
         """
 
+except (SwitchObservationError, SwitchMetadataError):
+    # Preserve the previous completed report instead of publishing zero counts.
+    raise
 except Exception as e:
     print(f"[ERRO] Erro no módulo de Switches: {e}")
     switches_html_content = f"""
@@ -3683,6 +3689,10 @@ if rep_primary_report is not None:
     rep_total = rep_primary_report['controllers']
     rep_taxa_ok = (rep_ok / rep_total * 100) if rep_total else 0
     rep_status_display = html.escape(rep_primary_report['status'])
+
+# Match the web alert card: controller failures plus operational errors. This
+# is an alert count, not a new count of distinct failing controllers.
+rep_alerts = rep_fail + (len(replication_errors_list) if rep_primary_report is not None else 0)
 
 print(f"[CHECK] Debug VMs:")
 print(f"   - VMs Online: {vms_online}")
@@ -5612,8 +5622,8 @@ dashboard_html = f"""
                         <div class="kpi-group-title">Regionais</div>
                         <div class="kpi-group-grid">
                             <div class="kpi-combo-item status-neutral nav-detail-trigger" data-detail-target="replicacao" role="button" tabindex="0"><span>Total</span><strong>{rep_total}</strong></div>
-                            <div class="kpi-combo-item status-offline nav-detail-trigger" data-detail-target="replicacao" role="button" tabindex="0"><span>Com falha</span><strong>{rep_fail}</strong></div>
-                            <div class="kpi-combo-item status-online nav-detail-trigger" data-detail-target="replicacao" role="button" tabindex="0"><span>Sem falha</span><strong>{rep_ok}</strong></div>
+                            <div class="kpi-combo-item status-offline nav-detail-trigger" data-detail-target="replicacao" role="button" tabindex="0"><span>Falhas / alertas</span><strong>{rep_alerts}</strong></div>
+                            <div class="kpi-combo-item status-online nav-detail-trigger" data-detail-target="replicacao" role="button" tabindex="0"><span>Sem falhas no resumo</span><strong>{rep_ok}</strong></div>
                         </div>
                     </div>
                 </div>
@@ -5762,8 +5772,8 @@ dashboard_html = f"""
                         <div class="kpi-group-title">Dispositivos</div>
                         <div class="kpi-group-grid">
                             <div class="kpi-combo-item status-neutral nav-detail-trigger" data-detail-target="replicacao" role="button" tabindex="0"><span>Total</span><strong>{rep_total}</strong></div>
-                            <div class="kpi-combo-item status-online nav-detail-trigger" data-detail-target="replicacao" role="button" tabindex="0"><span>Servidores OK</span><strong>{rep_ok}</strong></div>
-                            <div class="kpi-combo-item status-offline nav-detail-trigger" data-detail-target="replicacao" role="button" tabindex="0"><span>Com falha</span><strong>{rep_fail}</strong></div>
+                            <div class="kpi-combo-item status-online nav-detail-trigger" data-detail-target="replicacao" role="button" tabindex="0"><span>Sem falhas no resumo</span><strong>{rep_ok}</strong></div>
+                            <div class="kpi-combo-item status-offline nav-detail-trigger" data-detail-target="replicacao" role="button" tabindex="0"><span>Falhas / alertas</span><strong>{rep_alerts}</strong></div>
                         </div>
                     </div>
                 </div>
