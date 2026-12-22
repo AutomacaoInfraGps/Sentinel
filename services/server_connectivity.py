@@ -238,7 +238,7 @@ def _prefer_newer_observation(local, database):
 def project(server, *, regional=None, audit_surface=None):
     """Overlay observations, preserving identity, maintenance and legacy fallback."""
     item = dict(server)
-    primary = observation_storage.enabled()
+    primary = observation_storage.display_enabled()
     if primary:
         database = observation_storage.lookup(item, regional)
         observation = database

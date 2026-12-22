@@ -18,6 +18,14 @@ O checklist tinha uma falha independente: `replication_errors_list` só era defi
 
 Passaram 169 testes locais: 76 verificações reutilizam uma leitura de permissões na requisição, nova requisição vê revogação mesmo com contexto de aplicação compartilhado, escrita/falha invalida o snapshot, CLI não reutiliza leituras e handlers de log continuam funcionando. A regressão cobriu também mapas, notificações, inventário, relatórios de replicação e autorização HTTP.
 
+Os logs do Rigel após essa correção confirmaram permissões em cerca de 0,2–0,3 s nas amostras recentes, mas notificações em 6–23 s, projeção de servidores chegando a 10 s e uma listagem de regionais chegando a 48 s. Esses tempos de etapas são inclusivos e não devem ser somados como etapas independentes. O login registrado em 5,8 s tinha somente 0,28 s em permissões; a causa do restante ainda exige detalhamento.
+
+A revisão seguinte elimina leituras repetidas do inventário publicado de firewalls por regional na mesma requisição, devolvendo cópias independentes e invalidando após escrita/falha. A conectividade deixa de copiar o lote completo para procurar cada servidor: o snapshot validado permanece privado e somente a observação retornada é copiada. A seleção da fonte é consistente na mesma requisição/lote; o caminho de escrita revalida o modo e a revisão. Não há TTL global ou reutilização entre requisições. Fora de HTTP, a leitura de firewalls continua fresca; a conectividade pode usar seu lote explícito já existente.
+
+As métricas novas `sql_credential`, `sql_connect`, `firewall_snapshot` e `login_ad` separam cofre, abertura de conexão, leitura do inventário publicado e consulta nativa de autenticação. Não registram credenciais, parâmetros, nomes ou conteúdo do SQL. O código de autenticação não muda a verificação de usuário ou grupos. A redução dos tempos reais no Rigel ainda precisa de conferência após atualizar/reiniciar a web.
+
+Passaram 204 testes locais nessa revisão, incluindo uma leitura publicada para 49 chamadas de firewalls, uma validação de configuração e um snapshot SQL para 77 projeções de servidores, cópia independente da evidência retornada, revalidação do modo em escritores, isolamento entre requisições, invalidação após falha e métricas sem senha. Para coletar os logs no PowerShell sem expressões regulares, use `Select-String -SimpleMatch -Pattern '[performance]','[regionais]'`.
+
 ## Conferência no Rigel
 
 Depois de publicar e atualizar o código, execute pela conta do backend:

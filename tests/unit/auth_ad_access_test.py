@@ -86,7 +86,11 @@ class AuthADAccessTest(unittest.TestCase):
         auth.domain_netbios = "GALAXIA"
         auth.dc_server = "SIRIUS"
 
-        result = auth._buscar_dados_usuario_powershell("admin.pimentel", "segredo")
+        from flask import Flask, g
+        with Flask(__name__).test_request_context('/login', method='POST'):
+            result = auth._buscar_dados_usuario_powershell("admin.pimentel", "segredo")
+            self.assertIn('login_ad', g.response_stage_ms)
+            self.assertNotIn('segredo', str(g.response_stage_ms))
 
         self.assertIsNotNone(result)
         command = run.call_args.args[0]

@@ -57,21 +57,43 @@ def _address(value):
         raise ServerObservationError('dados_invalidos') from None
 
 
-def bound(*, fresh=False):
-    if not enabled():
-        raise ServerObservationError('conflito')
-    from flask import g, has_request_context
-    key = '_sentinel_server_observation_bound'
+def display_enabled():
+    """Keep one source selection for the same read-only HTTP request or batch."""
+    from flask import has_request_context
+    from services.http_read_snapshot import read_once
+    if has_request_context():
+        return read_once('_sentinel_server_observation_mode',
+                         (ROOT, CONFIG_PATH, REQUIRED_PATH, os.environ.get('COMPUTERNAME'),
+                          os.environ.get('SENTINEL_RUNTIME_MODE')), enabled)
     batch = _batch.get()
-    cached = None if fresh else (getattr(g, key, None) if has_request_context() else
-                                 batch.get('snapshot') if batch is not None else None)
+    if batch is None:
+        return enabled()
+    if 'enabled' not in batch:
+        batch['enabled'] = enabled()
+    return batch['enabled']
+
+
+def _bound_snapshot(*, fresh=False):
+    from flask import has_request_context
+    from services.http_read_snapshot import read_once
+    def load():
+        if not (enabled() if fresh else display_enabled()):
+            raise ServerObservationError('conflito')
+        return ServerObservationRepository().read_bound()
+    batch = _batch.get()
+    if has_request_context():
+        return read_once('_sentinel_server_observation_bound', (ROOT, CONFIG_PATH, REQUIRED_PATH),
+                         load, fresh=fresh)
+    cached = None if fresh else (batch.get('snapshot') if batch is not None else None)
     if cached is None:
-        cached = ServerObservationRepository().read_bound()
-        if has_request_context():
-            setattr(g, key, cached)
-        elif batch is not None:
+        cached = load()
+        if batch is not None:
             batch['snapshot'] = cached
-    return deepcopy(cached)
+    return cached
+
+
+def bound(*, fresh=False):
+    return deepcopy(_bound_snapshot(fresh=fresh))
 
 
 def lookup(server, regional=None):
@@ -79,7 +101,7 @@ def lookup(server, regional=None):
         address = _address(server.get('ip'))
     except ServerObservationError:
         return None
-    snapshot, _, targets = bound()
+    snapshot, _, targets = _bound_snapshot()
     code = regional if regional is not None else server.get('regional')
     matches = [target for target in targets if target[1:] == (server.get('id'), address)
                and (code is None or target[0] == code)]
@@ -89,7 +111,7 @@ def lookup(server, regional=None):
 
 
 def read_address(address):
-    snapshot, _, targets = bound()
+    snapshot, _, targets = _bound_snapshot()
     address = _address(address)
     if not any(target[2] == address for target in targets):
         return None
@@ -127,6 +149,7 @@ def invalidate():
     from flask import g, has_request_context
     if has_request_context():
         g.pop('_sentinel_server_observation_bound', None)
+        g.pop('_sentinel_server_observation_mode', None)
     if _batch.get() is not None:
         _batch.get().clear()
 
