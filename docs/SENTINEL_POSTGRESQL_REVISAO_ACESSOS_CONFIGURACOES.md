@@ -120,3 +120,51 @@ configuracao, tabela, flag ou credencial e alterada.
 Depois desse retorno, preparar copia congelada e ensaio SQL isolado. A ativacao
 continua bloqueada ate leitores, configuracao por execucao e PAD terem seus
 contratos exercitados. Nao executar o SQL 054 manualmente em producao nesta etapa.
+
+## Ensaio isolado da carga 054
+
+A simulacao no Rigel confirmou as cinco fontes e SharePoint ausente, com digest
+publico `af9a38c35b4530469efa844d0caeebb665a5e0eaba93ad5b23d9ef07aa6bb8ea`.
+Esse digest continua limitado aos parametros nao textuais: a copia e a carga
+sao conferidas integralmente, inclusive enderecos e ADOMs.
+
+`rehearse_access_review_configuration.ps1` confere a conta Windows da tarefa web,
+instancia Sentinel na porta 5433 e ausencia da autoridade 054 em producao. Cria
+uma pasta restrita sob `E:\Sentinel\PostgreSQL\backups`, faz backup e congela
+a origem em `configuracoes-revisao-acessos.json`, sem sobrescrever copias antigas.
+Depois da conferencia do resumo pelo operador, cria um banco novo com prefixo
+`sentinel_access_review_config_rehearsal_`, revoga acesso PUBLIC, permite conexao
+collector, restaura o backup com ACLs e aplica 054 somente nesse banco.
+
+O Python usa a credencial SQL existente do collector. A conexao do ensaio nunca
+entra no contexto psycopg que faria commit ao terminar: sempre executa rollback
+e close, inclusive sob falha. A inicializacao confere o RETURNING e faz um
+SELECT integral ainda dentro da transacao. Depois do rollback, confere vazio
+e compara fingerprints das tabelas restauradas antes/depois. Nao exporta
+payloads ou fingerprints individuais. Uma fonte congelada alterada e rejeitada
+mesmo se mantiver o mesmo digest publico.
+
+```powershell
+& {
+    $ErrorActionPreference = 'Stop'
+    if ($env:COMPUTERNAME -ne 'RIGEL') { throw 'Execute no Rigel.' }
+    Set-Location 'C:\Automacao'
+    git pull --ff-only origin main
+    if ($LASTEXITCODE -ne 0) { throw 'Atualizacao falhou.' }
+    & '.\scripts\database\rehearse_access_review_configuration.ps1' `
+        -ExpectedDigest 'af9a38c35b4530469efa844d0caeebb665a5e0eaba93ad5b23d9ef07aa6bb8ea'
+}
+```
+
+As solicitacoes `Senha:` das ferramentas PostgreSQL pedem a senha SQL de
+`sentinel_admin`. O script nao pede nem cadastra credenciais das ferramentas.
+Nao para web/PAD/escritores, nao altera roles globais, nao remove arquivos ou
+bancos, nao muda selecao de backend e nao executa revisoes/Automate. Schema e
+metadados do banco isolado sao persistidos; os dados da nova autoridade sao
+revertidos. Backup, copia restrita e banco isolado ficam preservados.
+
+Em falha, enviar etapa e retorno sanitizado; nao repetir automaticamente nem
+ativar em producao. Os testes locais usam modelo transacional e conferem
+parsing/plano/guarda do PowerShell. A execucao nativa deste ensaio ainda precisa
+do retorno do Rigel. O ensaio da carga nao encerra leitores por execucao,
+concorrencia de edicoes ou uso das configuracoes pelo PAD.
