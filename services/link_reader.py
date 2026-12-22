@@ -248,11 +248,17 @@ def refresh(logger=None):
         return False
 
 
+def _display_enabled():
+    from services.http_read_snapshot import read_once
+    source = (CONFIG_PATH, os.environ.get('COMPUTERNAME'), os.environ.get('SENTINEL_RUNTIME_MODE'))
+    return read_once('_link_display_mode', source, enabled)
+
+
 def _batch_snapshot():
     with _lock:
         if _loaded_at is None:
             return None
-    if not enabled():
+    if not _display_enabled():
         return None
     with _lock:
         age = monotonic() - _loaded_at if _loaded_at is not None else None

@@ -20,51 +20,27 @@ O relatório contém CPU/memória e contagem/CPU agregada de Python, PostgreSQL 
 As três conexões de teste usam transação somente de leitura e sempre rollback/close, inclusive sob falha de identidade. Os demais leitores continuam sujeitos às próprias validações de autoridade e vínculos. Falha de uma seção gera diagnóstico sanitizado e mantém as outras medições. O tempo da consulta inclui a conferência de identidade e `SELECT 1`; não é um benchmark da aplicação inteira.
 
 O utilitário é um diagnóstico e não confirma correção da lentidão. Os testes locais usam conexões e evidências sintéticas; o perfil real depende do retorno do Rigel. Nenhuma medição retorna identidades, IPs, SSIDs ou credenciais.
-# Perfil temporario da requisicao completa
 
-O retorno nativo de 22/12 mostrou SELECT/identidade em 1--2 ms, conexoes
-em 182--201 ms, cofre em 4--9 ms, projecao de 77 servidores em 324 ms e
-216 APs em 833 ms. Sao medicoes isoladas: nao explicam por si as chamadas
-completas de notificacoes em 13--22 segundos, nem medem o login AD.
+## Perfil de requisicoes retirado
 
-Para medir as requisicoes reais, existe um perfil opcional, desabilitado por
-padrao. Habilite depois do pull, na conta da web, no Rigel:
+O perfil opcional da PR #30 foi retirado da web. O retorno nativo mostrou
+contagens e tempos inconsistentes (inclusive tempo proprio maior que acumulado)
+e sobrecarga importante. Esses perfis nao permitem atribuir os custos de outras
+threads ao login, nem confirmar a causa original. Nao reative o arquivo
+`instance/web-performance-profile.json`. Os tempos leves `[performance]` e
+`login_ad` continuam disponiveis, sem cProfile no processo web.
 
-```powershell
-& {
-    $ErrorActionPreference = 'Stop'
-    if ($env:COMPUTERNAME -ne 'RIGEL') { throw 'Execute no Rigel.' }
-    Set-Location 'C:\Automacao'
-    git pull --ff-only origin main
-    if ($LASTEXITCODE -ne 0) { throw 'Atualizacao falhou.' }
-    @{
-        enabled = $true
-        expires_at = (Get-Date).ToUniversalTime().AddMinutes(15).ToString('o')
-    } | ConvertTo-Json | Set-Content -LiteralPath '.\instance\web-performance-profile.json' -Encoding UTF8
-    & '.\restart_web_service.ps1'
-}
-```
+## Leituras de configuracao durante a exibicao
 
-Isso reinicia somente a web pelo gerenciador existente; nao reinicia o banco.
-Faca um login e abra Regionais. O sino consulta sua API automaticamente.
-Depois envie as linhas:
+Os leitores opcionais de cadastro de servidores, metadados regionais e links
+reabriam suas configuracoes por registro ou lote regional. Agora reutilizam
+somente o resultado da selecao durante a mesma requisicao HTTP. Em testes
+com as projecoes reais, 77 servidores, 52 regionais e 52 lotes de links passam
+a consultar a configuracao uma vez por leitor/requisicao.
 
-```powershell
-Get-Content -LiteralPath 'C:\Automacao\logs\web_task_stderr.log' -Tail 5000 -Encoding UTF8 |
-    Select-String -SimpleMatch -Pattern '[request-profile]', '[performance]' |
-    Select-Object -Last 15 -ExpandProperty Line
-```
-
-O perfil expira em 15 minutos e coleta no maximo duas amostras de cada
-endpoint por processo: POST login, notificacoes e Regionais. Remover o arquivo
-tambem impede novas amostras. Nao registra argumentos, formularios, cookies,
-senhas, SQL nem variaveis locais: somente endpoint fixo, tempos, nomes de
-funcoes e basenames de arquivos. Nao grava dumps de memoria ou arquivos pstats.
-Nao inicia consultas remotas extras: observa a execucao normal da requisicao.
-
-`cpu_thread_ms` mede CPU da thread atual; sua diferenca para o tempo total
-inclui espera por IO, locks e escalonamento. Os perfis incluem o custo da
-instrumentacao; nao sao benchmark sem sobrecarga. Tempos acumulados sao
-inclusivos e nao devem ser somados. O perfil e interrompido no teardown
-inclusive quando uma excecao impede a resposta. Nenhuma regra de acesso,
-fonte de dados ou prazo do navegador foi alterado.
+Nao existe reutilizacao entre requisicoes, usuarios ou threads. Leitores em
+background e CLI continuam lendo a configuracao a cada chamada. Falhas nao
+sao guardadas. As projecoes continuam validando identidades, campos e validade
+do snapshot a cada uso. Nenhum snapshot SQL, credencial ou dado de permissao
+foi adicionado a esse cache de configuracao. Escritores e conexoes SQL nao
+foram alterados. O efeito sobre a latencia real depende da validacao no Rigel.

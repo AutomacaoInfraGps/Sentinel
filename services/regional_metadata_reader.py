@@ -168,12 +168,18 @@ def refresh(logger=None):
     return snapshot is not None
 
 
+def _display_enabled():
+    from services.http_read_snapshot import read_once
+    source = (CONFIG_PATH, os.environ.get('COMPUTERNAME'), os.environ.get('SENTINEL_RUNTIME_MODE'))
+    return read_once('_regional_metadata_display_mode', source, enabled)
+
+
 def project_record(record, *, regional=None, audit_surface):
     if audit_surface not in READ_SURFACES:
         raise ValueError('Superficie de metadados desconhecida.')
     result = dict(record)
     reason, expected = None, None
-    active = enabled()
+    active = _display_enabled()
     with _lock:
         age = monotonic() - _loaded_at if _loaded_at is not None else None
         catalog = _snapshot if active and age is not None and 0 <= age <= SNAPSHOT_TTL_SECONDS else None
