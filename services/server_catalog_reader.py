@@ -142,11 +142,17 @@ def refresh(logger=None):
     return snapshot is not None
 
 
+def _display_enabled():
+    from services.http_read_snapshot import read_once
+    source = (CONFIG_PATH, os.environ.get('COMPUTERNAME'), os.environ.get('SENTINEL_RUNTIME_MODE'))
+    return read_once('_server_catalog_display_mode', source, enabled)
+
+
 def _lookup(record, regional):
     with _lock:
         if _loaded_at is None:
             return None
-    if not enabled():
+    if not _display_enabled():
         return None
     try:
         code = regional if regional is not None else record.get('regional')
@@ -192,7 +198,7 @@ def project_record(record, *, regional=None, audit_surface):
         for field in FIELDS:
             if field in result:
                 result[field] = expected[field]
-    if enabled():
+    if _display_enabled():
         with _lock:
             surface = _surfaces.setdefault(audit_surface, {'fontes': {'postgresql': 0, 'cache_local': 0},
                                                          'ultima_projecao_em_utc': None})
