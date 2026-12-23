@@ -24,14 +24,18 @@ FIELDS['firewalls'] |= {'fortianalyzer_adom','fortimanager_adom'}
 MAX_REVISION = 2**63-1
 MAX_BYTES = 6 * 1024**2
 READ_SQL = 'SELECT version,revisao,estado FROM operacional.access_review_configuration_runtime WHERE id=1'
-EXECUTION_READ_SQL = ('SELECT version,origem_revisao,estado FROM '
+EXECUTION_READ_SQL = ('SELECT version,origem_revisao,estado,origem_tipo FROM '
                       'operacional.access_review_execution_configuration WHERE execution_id=%s')
+EXECUTION_LOCK_SQL = ("SELECT pg_advisory_xact_lock_shared("
+                      "hashtextextended('sentinel/access-review/config/' || %s,0))")
 
 
 class ConfigurationStoreError(RuntimeError):
     def __init__(self, code='indisponivel'):
-        self.code = code if code in {'dados_invalidos','conflito','nao_inicializado'} else 'indisponivel'
-        super().__init__('Configuracao SQL da Revisao de Acessos nao confirmada ('+self.code+').')
+        self.code = code if code in {'dados_invalidos','conflito','nao_inicializado','configuracao_historica_ausente'} else 'indisponivel'
+        super().__init__('Configuracao original desta execucao nao localizada. Historico preservado.'
+                         if self.code=='configuracao_historica_ausente' else
+                         'Configuracao SQL da Revisao de Acessos nao confirmada ('+self.code+').')
 
 
 def _require(condition):
@@ -128,8 +132,9 @@ def public_digest(payload):
 
 @dataclass(frozen=True, repr=False)
 class ConfigurationSnapshot:
-    revision: int
+    revision: int | None
     payload: dict
+    origin: str = 'sql'
 
 
 def _revision(value):
@@ -142,6 +147,20 @@ def _decode(row):
     _require(len(row) == 3 and type(row[0]) is int and row[0] == 1)
     _revision(row[1])
     return ConfigurationSnapshot(row[1], validate(row[2]))
+
+
+def _decode_execution(row):
+    if row is None:
+        raise ConfigurationStoreError('nao_inicializado')
+    _require(len(row)==4 and type(row[0]) is int and row[0]==1)
+    if row[3]=='legacy_missing':
+        _require(row[1] is None and row[2] is None)
+        raise ConfigurationStoreError('configuracao_historica_ausente')
+    if row[3]=='sql':
+        _revision(row[1])
+    else:
+        _require(row[3]=='legacy_copy' and row[1] is None)
+    return ConfigurationSnapshot(row[1],validate(row[2]),row[3])
 
 
 def _connection(*, read_only=False):
@@ -219,27 +238,34 @@ class AccessReviewConfigurationRepository:
         except (ValueError, TypeError, AttributeError):
             raise ConfigurationStoreError('dados_invalidos') from None
         with self.cursor(write=pin) as cursor:
+            if pin:
+                # Shared pin locks coexist with other first-pin contenders,
+                # but block cleanup's exclusive UUID lock until copying commits.
+                # Advisory locks need no UPDATE grant on immutable snapshots.
+                for scope in sorted({identifier,source_identifier}-{None}):
+                    cursor.execute(EXECUTION_LOCK_SQL,(scope,))
             cursor.execute(EXECUTION_READ_SQL, (identifier,))
             row = cursor.fetchone()
             if row is not None:
-                return _decode(row)
+                return _decode_execution(row)
             if not pin:
                 raise ConfigurationStoreError('nao_inicializado')
             if source_identifier is None:
                 cursor.execute(READ_SQL)
+                source = _decode(cursor.fetchone())
             else:
                 cursor.execute(EXECUTION_READ_SQL, (source_identifier,))
-            source = _decode(cursor.fetchone())
+                source = _decode_execution(cursor.fetchone())
             cursor.execute('INSERT INTO operacional.access_review_execution_configuration '
-                           '(execution_id,version,origem_revisao,estado) VALUES (%s,1,%s,%s::jsonb) '
-                           'ON CONFLICT (execution_id) DO NOTHING RETURNING version,origem_revisao,estado',
-                           (identifier, source.revision, json.dumps(source.payload, ensure_ascii=True, allow_nan=False)))
+                           '(execution_id,version,origem_revisao,estado,origem_tipo) VALUES (%s,1,%s,%s::jsonb,%s) '
+                           'ON CONFLICT (execution_id) DO NOTHING RETURNING version,origem_revisao,estado,origem_tipo',
+                           (identifier, source.revision, json.dumps(source.payload, ensure_ascii=True, allow_nan=False),source.origin))
             inserted = cursor.fetchone()
             if inserted is not None:
-                result = _decode(inserted)
+                result = _decode_execution(inserted)
                 if result != source:
                     raise ConfigurationStoreError('conflito')
                 return result
             # A competing first pin wins. Never overwrite an execution's state.
             cursor.execute(EXECUTION_READ_SQL, (identifier,))
-            return _decode(cursor.fetchone())
+            return _decode_execution(cursor.fetchone())

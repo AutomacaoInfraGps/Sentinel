@@ -66,6 +66,10 @@ def cleanup_transaction(root, identifier, expected_job, expected_audit):
 
 Errors leave SQL records available for retry; filesystem deletion has no rollback.
 """
+    from services import access_review_configuration_storage as configurations
+    primary_configuration = configurations.enabled()
+    if primary_configuration and configurations._execution_scope(root) is not None:
+        raise AccessReviewHistoryError('dados_invalidos')
     db = connect(root)
     try:
         with db:
@@ -88,5 +92,10 @@ Errors leave SQL records available for retry; filesystem deletion has no rollbac
             yield db
             db.execute('DELETE FROM audit_execution WHERE execution_id IN (?,?)', aliases)
             db.execute("DELETE FROM jobs WHERE id IN (?,?) AND state IN ('completed','failed')", aliases)
+            if primary_configuration:
+                # Same session/transaction as both history deletes. The SQL
+                # function refuses any still-linked history row; no broad DELETE grant.
+                db.execute('SELECT operacional.purge_access_review_execution_configuration(?)',
+                           (UUID(identifier).hex,))
     finally:
         db.close()

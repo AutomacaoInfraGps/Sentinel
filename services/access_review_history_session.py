@@ -23,6 +23,7 @@ def register(original, translated):
 
 
 for original in (
+    'SELECT operacional.purge_access_review_execution_configuration(?)',
     'SELECT payload FROM jobs WHERE id=?',
     'SELECT payload FROM jobs WHERE id IN (?,?)',
     "SELECT payload FROM jobs WHERE state='queued' ORDER BY created,rowid LIMIT 1",

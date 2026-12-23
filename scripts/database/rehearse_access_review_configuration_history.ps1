@@ -49,9 +49,6 @@ BEGIN
        OR replace(current_setting('data_directory'),chr(92),'/') <> 'E:/Sentinel/PostgreSQL/data'
        OR NOT pg_has_role(current_user,'sentinel_owner','MEMBER')
        OR to_regclass('operacional.access_review_execution_configuration') IS NULL
-       OR EXISTS (SELECT 1 FROM information_schema.columns
-                  WHERE table_schema='operacional' AND table_name='access_review_execution_configuration'
-                  AND column_name='origem_tipo')
     THEN RAISE EXCEPTION 'Contexto isolado inesperado; preservar estado.';
     END IF;
     IF NOT EXISTS (SELECT 1 FROM operacional.access_review_configuration_runtime WHERE id=1 AND revisao=2)
@@ -60,8 +57,11 @@ BEGIN
     END IF;
 END $$;
 COMMIT;
+SELECT EXISTS (SELECT 1 FROM information_schema.columns
+               WHERE table_schema='operacional' AND table_name='access_review_execution_configuration'
+               AND column_name='origem_tipo');
 '@
-    $preflight | & $psql -X -q -h 127.0.0.1 -p 5433 -U sentinel_admin -d $Database -W -v ON_ERROR_STOP=1 -f -
+    $schemaStatus = @($preflight | & $psql -X -q -t -A -h 127.0.0.1 -p 5433 -U sentinel_admin -d $Database -W -v ON_ERROR_STOP=1 -f -)
     if ($LASTEXITCODE -ne 0) { throw 'Preflight nao confirmado.' }
     $stage = 'copia_restrita'
     $stamp = Get-Date -Format 'yyyyMMdd_HHmmss_fff'
@@ -81,9 +81,11 @@ COMMIT;
     if ((Read-Host 'Confira as contagens. Digite ENSAIAR para testar somente no isolado') -cne 'ENSAIAR') {
         throw 'Ensaio nao confirmado.'
     }
-    $stage = 'ddl_056_somente_isolado'
-    & $psql -X -q -h 127.0.0.1 -p 5433 -U sentinel_admin -d $Database -W -v ON_ERROR_STOP=1 -f $ddl
-    if ($LASTEXITCODE -ne 0) { throw 'Schema isolado nao confirmado.' }
+    if (($schemaStatus -join '').Trim() -ceq 'f') {
+        $stage = 'ddl_056_somente_isolado'
+        & $psql -X -q -h 127.0.0.1 -p 5433 -U sentinel_admin -d $Database -W -v ON_ERROR_STOP=1 -f $ddl
+        if ($LASTEXITCODE -ne 0) { throw 'Schema isolado nao confirmado.' }
+    } elseif (($schemaStatus -join '').Trim() -cne 't') { throw 'Estado do schema nao confirmado.' }
     $stage = 'carga_historica_revertida'
     & $python -B -X utf8 $test --rehearse-db $Database --source $frozen
     if ($LASTEXITCODE -ne 0) { throw 'Ensaio nao confirmado.' }
