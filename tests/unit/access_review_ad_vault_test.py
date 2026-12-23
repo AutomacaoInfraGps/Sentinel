@@ -76,11 +76,14 @@ class AdVaultTest(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         vault.path = Path(folder.name) / 'scoped.json'
+        legacy = Mock()
+        legacy.path = Path(folder.name) / 'absent-legacy.json'
         vault.get_many.return_value = {'access-review/zabbix/username': 'SYNTHETIC_USER',
                                       'access-review/zabbix/password': 'SYNTHETIC_PASSWORD'}
         with patch.object(sys, 'argv', ['configure_credentials', 'zabbix']), \
              patch.object(configure_credentials, 'getpass', side_effect=['SYNTHETIC_USER', 'SYNTHETIC_PASSWORD']), \
              patch.object(configure_credentials, 'review_secret_store', return_value=vault), \
+             patch.object(ad_vault, 'JsonSecretStore', return_value=legacy), \
              patch.object(configure_credentials, 'ad_secret_store') as ad:
             configure_credentials.main()
         ad.assert_not_called()
