@@ -94,6 +94,29 @@ class FirewallObservationConsumersTest(unittest.TestCase):
         self.assertEqual(self.source.read_text(), 'invalid old JSON')
         self.enqueue.assert_not_called()
 
+    def test_real_normalization_and_release_assessment_are_persisted(self):
+        from tests.unit.firewall_firmware_normalization_test import normalize
+        from services.firewall_releases import assess, catalog_from_fortimanager
+        self.ns.update(_formatar_firmware_firewall=normalize,
+                       assess_firewall_release=assess,
+                       catalog_from_fortimanager=catalog_from_fortimanager)
+        device = self.client.list_devices.return_value['result'][0]['data'][0]
+        device.update(os_ver='7.0', version=700, mr=4, patch=13, build=2933)
+        self.client.list_firmware_versions.return_value = {'result': [{'data': {
+            'status': 'success', 'version_list': [{'platform': 'FG-TEST', 'versions': [
+                {'type': 'GA', 'version': '7.4.15'}, {'type': 'GA', 'version': '7.6.13'}]}]}}]}
+        for primary in (True, False):
+            with self.subTest(primary=primary):
+                if not primary:
+                    self.config.unlink()
+                    self.required.unlink()
+                result = self.collect()
+                firewall = result['firewalls_por_regional']['REG_TEST'][0]
+                self.assertEqual(firewall['firmware'], '7.4.13, build2933')
+                self.assertEqual(firewall['firmware_update']['available_version'], '7.4.15')
+                persisted = self.repo.read().payload if primary else json.loads(self.source.read_text(encoding='utf-8'))
+                self.assertEqual(persisted, result)
+
     def test_failed_license_query_keeps_previous_expiry_with_explicit_stale_evidence(self):
         self.client.proxy_monitor_license.return_value = {'_erro': 'erro_consulta'}
         result = self.collect()
