@@ -57,18 +57,16 @@ tambem nao comprova completude; chamadas indiretas, integracoes e fluxos exigem
 revisao. Nao tratar a contagem de chamadas como quantidade de bancos ou pendencias.
 
 Permissoes regionais ja tiveram ativacao conferida; nao repetir esse corte.
-O proximo levantamento preparado e o das seis configuracoes operacionais da
-Revisao de Acessos:
+As seis configuracoes operacionais da Revisao de Acessos estao documentadas em:
 [SENTINEL_POSTGRESQL_REVISAO_ACESSOS_CONFIGURACOES.md](SENTINEL_POSTGRESQL_REVISAO_ACESSOS_CONFIGURACOES.md).
-Nao altera configuracoes, resolve credenciais, consulta equipamentos ou ativa
-SQL. Retorna somente estrutura e contagens sanitizadas dos arquivos existentes.
-Seu resultado nao encerra manifests, ambiente do Automate ou consumidores PAD.
 O retorno do Rigel confirmou cinco configuracoes presentes e SharePoint ausente;
-o ensaio isolado 054 confirmou SELECT integral, rollback e preservacao de 84
-tabelas. Leitores e snapshots por execucao (055) estao preparados, ainda sem
-ativacao, com ensaio nativo de consumidores pendente. Escritores, retencao,
-recuperacao das execucoes antigas e ambiente/PAD ainda exigem conferencia.
-Nao interpretar essa preparacao como migracao/ativacao concluida.
+os ensaios nativos de carga, leitores, proveniencia/retencao e corte conjunto
+passaram. Foram conferidos quatro snapshots historicos e 12 marcadores de
+ausencia, carga atomica, selecao temporaria, edicao CAS e preservacao das outras
+83 tabelas no ensaio completo. Ativacao e retomada estao preparadas, ainda nao
+executadas em producao; leitura com a conta PAD e revisao real precisam de
+conferencia apos o corte. Manifests e demais controles continuam pendentes.
+Nao interpretar o ensaio isolado como ativacao ou migracao integral concluida.
 
 ```powershell
 Set-Location 'C:\Automacao'

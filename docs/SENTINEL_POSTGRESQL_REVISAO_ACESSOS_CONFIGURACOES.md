@@ -465,9 +465,81 @@ em uma chamada psql; uma falha preserva o isolado parcial sem retry automatico.
 O backup, o pacote privado e os dados confirmados permanecem somente na nova
 pasta/banco. Nenhum isolado anterior e esvaziado ou reutilizado.
 
-Depois desse ensaio, concluir o procedimento de ativacao com backup e escritores
-parados, conferencia integral e retomada sem repetir carga incerta. As contas
-web/PAD usam seus cofres SQL por SID ja cadastrados; nao copiar blobs DPAPI entre
-contas. Conferir o acesso efetivo apos a selecao e validar o PAD antes de declarar
-o dominio concluido. Nao criar flags reais nem aplicar 054-057 em producao nesta
-etapa. O ensaio nao equivale a uma revisao real das ferramentas.
+O ensaio completo passou em 23/12 no isolado
+`sentinel_access_review_config_rehearsal_20261223_085841_863`: cinco fontes,
+16 UUIDs (quatro copias e 12 ausencias), oito execucoes, revisao 052 igual a 1485,
+carga conjunta e selecao temporaria, edicao CAS/restauracao por nova revisao,
+snapshots preservados e 83 outras tabelas conferidas. Cadastro final do isolado
+na revisao 3, com os mesmos valores da origem; producao nao selecionada.
+Pacote e backup preservados em
+`E:\Sentinel\PostgreSQL\backups\access-review-config-final-rehearsal-20261223_085841_863`.
+Nao repetir o ensaio sobre esse banco nem resetar sua revisao.
+
+### Ativacao preparada para producao
+
+`activate_access_review_configuration.ps1` exige PowerShell elevado no Rigel,
+mesma conta Windows da tarefa web e historico 052 ja selecionado em SQL.
+Antes da parada, o helper confere a copia privada e o banco retido do ensaio
+(cadastro revisao 3, valores, marcadores historicos, metadados e schemas).
+Compara integralmente configuracoes, IDs, estados e collection_home com a fonte
+atual. Somente o contador de revisao de 052 pode ter avancado sem alterar esses
+dados: ele e observado de novo no corte e exigido exatamente sob o fence de
+escrita. Nenhum dado de 052 e importado ou sobrescrito.
+
+A confirmacao `ATIVAR SQL` declara que PAD, cloud e outros escritores foram
+pausados pelo operador. O script nao encerra PAD nem altera seu fluxo. Faz
+backup atual com integridade conferida, desabilita a tarefa web e usa a rotina
+existente para parar a web. O helper exige ausencia de listener/processos web,
+tarefa web desabilitada e ausencia de executores/tarefas locais conhecidos da
+Revisao de Acessos. A consulta local nao prova ausencia de executor remoto/oculto;
+a pausa operacional continua necessaria. Se a origem mudou, interrompe sem carga.
+
+Congela novamente o pacote com ACL restrita, aplica 054-057 no sentinel e carrega
+054/055 atomicamente com releitura integral. Nao seleciona SQL antes dessa
+conferencia. Seleciona a flag bloqueante primeiro e copia somente as ACLs dos
+marcadores 052 correspondentes para os novos marcadores: nao copia cofres ou
+blobs DPAPI. Reabilita/inicia a web, exige HTTP 200 e confere a autoridade SQL.
+Esse HTTP nao prova login, uso pelo PAD ou uma revisao completa.
+
+```powershell
+& {
+    $ErrorActionPreference = 'Stop'
+    if ($env:COMPUTERNAME -ne 'RIGEL') { throw 'Execute no Rigel.' }
+    Set-Location 'C:\Automacao'
+    git pull --ff-only origin main
+    if ($LASTEXITCODE -ne 0) { throw 'Atualizacao falhou.' }
+    & '.\scripts\database\activate_access_review_configuration.ps1' `
+        -ReviewedSource 'E:\Sentinel\PostgreSQL\backups\access-review-config-final-rehearsal-20261223_085841_863\configuracoes-corte.json'
+}
+```
+
+O comando pausa e reinicia a web durante o corte. A senha psql e de
+`sentinel_admin`, nao a senha Windows. Os processos web/PAD continuam usando seus
+cofres SQL por SID ja cadastrados. Ao final, retomar PAD/cloud somente apos
+conferencia. Fontes, backup e isolados sao mantidos.
+
+Se a falha ocorreu antes de tentar a carga e nenhuma flag foi criada, o script
+pode apenas reabilitar a web com a selecao anterior; nao remove flags nem desfaz
+SQL. Depois de tentar a carga, preserva o estado e nao reinicia automaticamente
+para a fonte anterior. Primeiro conferir SQL e enviar o retorno sanitizado.
+
+`-Retomar -BackupDirectory <pasta access-review-config-cutover>` exige recibo e
+integridade do backup, copia congelada valida e a carga ja confirmada em SQL.
+Pausa a web, confere novamente e completa somente selecao/ACLs/reinicio; nunca
+reexecuta DDL ou INSERT. Destino vazio, schema parcial, origem divergente ou
+carga incerta nao sao tratados como carga concluida. Nesses casos, reconciliar
+explicitamente antes de outra gravacao; nao repetir o comando inicial.
+
+Depois do sucesso, conferir leitura SQL na sessao real de
+`GALAXIA\validacao.regional` (somente leitura, sem executar revisao):
+
+```powershell
+& 'C:\Automacao\.venv31410\Scripts\python.exe' -B -X utf8 `
+    'C:\Automacao\scripts\database\activate_access_review_configuration.py' --check-database --require-selected
+```
+
+Conferir tambem o historico pelo navegador e uma revisao real pelo PAD com o
+operador antes de declarar o dominio concluido. Nao copiar DPAPI entre contas
+nem pedir recadastro das credenciais que ja funcionam. A migracao integral do
+Sentinel ainda tem outros dominios pendentes; esta ativacao cobre somente as
+seis configuracoes operacionais e seus snapshots.
