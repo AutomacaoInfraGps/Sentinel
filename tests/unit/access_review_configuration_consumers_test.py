@@ -37,6 +37,8 @@ class Cursor(BaseCursor):
         self.executions=deepcopy(model.executions)
 
     def execute(self,query,params=None):
+        if query==repository.EXECUTION_LOCK_SQL:
+            self.model.statements.append(query);return
         if query==repository.READ_SQL:
             self.model.statements.append(query); self.result=deepcopy(self.row); return
         if query==repository.EXECUTION_READ_SQL:
@@ -48,7 +50,7 @@ class Cursor(BaseCursor):
             if params[0] in self.executions:
                 self.result=None
             else:
-                self.result=(1,params[1],json.loads(params[2]))
+                self.result=(1,params[1],json.loads(params[2]),params[3])
                 self.executions[params[0]]=deepcopy(self.result)
             return
         super().execute(query,params)
@@ -129,7 +131,7 @@ class ConfigurationConsumersTest(unittest.TestCase):
         original=Cursor.execute
         def execute(cursor,query,params=None):
             if query.startswith('INSERT INTO operacional.access_review_execution_configuration '):
-                cursor.executions[identifier.hex]=(1,7,winner)
+                cursor.executions[identifier.hex]=(1,7,winner,'sql')
             return original(cursor,query,params)
         with patch.object(Cursor,'execute',execute):
             result=self.repo.execution(identifier,pin=True)

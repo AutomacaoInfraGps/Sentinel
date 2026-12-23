@@ -19,8 +19,9 @@ $root = 'C:\Automacao'
 $python = Join-Path $root '.venv31410\Scripts\python.exe'
 $psql = 'C:\Program Files\PostgreSQL\18\bin\psql.exe'
 $ddl = Join-Path $root 'scripts\database\sql\055_access_review_execution_configuration.sql'
+$provenance = Join-Path $root 'scripts\database\sql\056_access_review_configuration_provenance.sql'
 $test = Join-Path $root 'scripts\database\rehearse_access_review_configuration_consumers.py'
-foreach ($path in @($python,$psql,$ddl,$test)) {
+foreach ($path in @($python,$psql,$ddl,$provenance,$test)) {
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw 'Dependencia ausente.' }
 }
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -56,6 +57,9 @@ COMMIT;
     $stage = 'ddl_055_somente_isolado'
     & $psql -X -q -h 127.0.0.1 -p 5433 -U sentinel_admin -d $Database -W -v ON_ERROR_STOP=1 -f $ddl
     if ($LASTEXITCODE -ne 0) { throw 'Schema isolado nao confirmado.' }
+    $stage = 'ddl_056_somente_isolado'
+    & $psql -X -q -h 127.0.0.1 -p 5433 -U sentinel_admin -d $Database -W -v ON_ERROR_STOP=1 -f $provenance
+    if ($LASTEXITCODE -ne 0) { throw 'Proveniencia isolada nao confirmada.' }
     $stage = 'consumidores_sql_isolado'
     & $python -B -X utf8 $test --database $Database
     if ($LASTEXITCODE -ne 0) { throw 'Ensaio nao confirmado.' }

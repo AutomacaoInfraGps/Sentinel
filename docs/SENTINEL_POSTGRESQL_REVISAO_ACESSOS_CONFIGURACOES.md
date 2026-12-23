@@ -203,7 +203,7 @@ copia devolvida por `load_settings`.
 ### Ensaio nativo dos consumidores, sem ativacao
 
 O script abaixo aceita somente o banco isolado anterior com 054 vazio e 055
-ausente. Aplica 055 somente nele, grava configuracoes sinteticas, exercita os
+ausente. Na versao atual aplica 055/056 somente nele, grava configuracoes sinteticas, exercita os
 leitores reais sem executar coletores/renderer/PAD, altera o cadastro e confere
 que retry/remontagem mantem a configuracao antiga. Testa sino desabilitado,
 SharePoint ausente/configurado, JSON divergente ignorado e falha SQL sem fallback.
@@ -294,7 +294,8 @@ para arquivos anteriores a 054, nem defaults para configuracoes desconhecidas.
 As permissoes permanecem SELECT/INSERT para o collector, sem DELETE/UPDATE.
 
 `rehearse_access_review_configuration_history.ps1` aceita somente o isolado
-anterior, com cadastro revisao 2, tres snapshots e 056 ainda ausente. Faz uma
+anterior, com cadastro revisao 2 e tres snapshots. Aplica 056 se ausente; a versao
+atual tambem aceita o schema ja aplicado pelo ensaio de consumidores. Faz uma
 copia exclusiva em pasta de backup com ACL restrita a conta web, SYSTEM e
 Administradores. O Python le metadados SQL e as seis configuracoes conhecidas,
 confere novamente o conjunto de IDs/estados/ponteiros e todas as copias. Copias
@@ -303,7 +304,7 @@ nenhuma e escolhida ou fundida arbitrariamente. A fonte atual nao e consultada
 para preencher ausencias. A copia pode conter valores operacionais e IDs:
 **nao publicar seu conteudo**. O console mostra apenas contagens.
 
-O script aplica 056 somente no isolado. A carga historica nao permite sobrescrever
+O script aplica 056 somente no isolado quando necessario. A carga historica nao permite sobrescrever
 IDs existentes, compara RETURNING e SELECT integrais e executa rollback, sem
 entrar no contexto psycopg que confirma transacoes. Confere fingerprints de
 todas as tabelas antes/depois da transacao, ja com 056 aplicado. As tres linhas
@@ -327,17 +328,68 @@ e o banco isolado sao preservados; em falha, enviar somente o retorno sanitizado
 e nao repetir automaticamente. As contagens podem mudar se houver novas execucoes
 desde o levantamento; o script nao fixa artificialmente as quantidades 4/12.
 
-Esta etapa prepara o modelo e ensaia a carga; nao integra ainda os leitores de
-055 com a proveniencia historica. Os leitores anteriores exigem revisao SQL
-positiva, portanto nao aplicar 056/carregar historicos em producao nesta etapa.
-Ainda falta encaminhar leitura/retry/remontagem das origens historicas, rejeitar
-configuracao desconhecida sem alterar seu historico e integrar a retencao na
-mesma transacao da exclusao de jobs/execucoes. Depois, ensaiar o corte completo.
+O ensaio nativo da carga historica passou em 23/12: 16 UUIDs, quatro copias e
+12 ausencias, RETURNING/SELECT integrais, rollback e 85 tabelas preservadas.
+Copia restrita mantida em
+`E:\Sentinel\PostgreSQL\backups\access-review-config-history-20261223_081549_374`.
+O isolado anterior permanece com cadastro revisao 2, tres snapshots SQL e 056.
+Nao repetir os ensaios anteriores nesse banco.
 
-Ainda conferir os escritores de configuracao e bloquear/encaminhar suas escritas
-para SQL; recuperar snapshots das execucoes anteriores ao corte sem inventar
-valores; definir a limpeza dos snapshots em conjunto com a retencao existente;
-conferir bootstrap/ambiente e acesso da conta real do PAD; ensaiar o corte com
-backup e origem congelada. Nao criar flags de selecao nem aplicar 054/055 em
-producao antes dessas conferencias. O teste dos adaptadores nao equivale a uma
-revisao real das ferramentas nem a execucao real do PAD.
+### Leitura das origens e retencao transacional
+
+O repositorio passa a exigir 056 para leituras/pins de execucao. `legacy_copy`
+devolve payload validado, origem preservada e revisao NULL, inclusive no retry
+ou ao copiar para uma remontagem. `legacy_missing` devolve o erro explicito
+`configuracao_historica_ausente`, sem consultar o cadastro atual, sobrescrever o
+marcador ou criar um snapshot de remontagem. No runner isso ocorre antes de
+alterar o historico da execucao original. JSON divergente continua sem uso.
+
+O schema **057** cria uma funcao estreita de limpeza, SECURITY DEFINER com
+search_path fixo. Recebe somente UUID hexadecimal, mantem o fence do historico
+e recusa exclusao se existir job ou execucao com o UUID hexadecimal/canonico.
+O collector recebe EXECUTE nessa funcao, **nao DELETE/UPDATE direto** em 055.
+Pins usam locks consultivos compartilhados da origem/destino; a limpeza usa
+o lock exclusivo correspondente, evitando remover a origem durante sua copia.
+Colisoes do hash do lock apenas serializam UUIDs adicionais.
+
+`cleanup_transaction` chama essa funcao, quando a configuracao SQL esta
+selecionada, depois das exclusoes de job/execucao **na mesma sessao e transacao**.
+Falha da funcao reverte as exclusoes SQL; falha anterior dos arquivos preserva
+os registros. A exclusao de arquivos continua sem rollback. As regras existentes
+de retencao manual apos 45 dias e preservacao de mensais/recentes/origem
+desconhecida nao foram alteradas. Selecao parcial/invalida interrompe antes dos
+arquivos, sem fallback.
+
+O novo ensaio cria uma **nova copia do banco isolado anterior**. Aplica 057
+somente nessa copia e usa dados sinteticos para conferir leitores, concorrencia,
+remontagem, falhas, recusa de limpeza vinculada e exclusao atomica. Confere que
+as linhas anteriores permanecem integrais e que as demais tabelas nao mudaram;
+o contador do historico avanca com os fluxos sinteticos. O cadastro principal
+permanece inalterado. A origem isolada, a copia restrita real e producao nao sao
+alteradas. Dados sinteticos confirmados ficam somente na nova copia.
+
+```powershell
+& {
+    $ErrorActionPreference = 'Stop'
+    if ($env:COMPUTERNAME -ne 'RIGEL') { throw 'Execute no Rigel.' }
+    Set-Location 'C:\Automacao'
+    git pull --ff-only origin main
+    if ($LASTEXITCODE -ne 0) { throw 'Atualizacao falhou.' }
+    & '.\scripts\database\rehearse_access_review_configuration_provenance.ps1' `
+        -SourceDatabase 'sentinel_access_review_config_rehearsal_20261222_162523_031'
+}
+```
+
+Senhas psql/createdb: `sentinel_admin`; Python: credencial collector existente.
+Nenhum job real, PAD, navegador ou ferramenta e executado. Em falha, preservar
+ambos os isolados e enviar retorno sanitizado; nao repetir nem excluir bancos.
+Este teste ainda nao e o corte de producao. A ativacao precisa conferir backup,
+congelar/revalidar origem, inicializar 054 e importar os marcadores historicos
+antes de selecionar SQL, conferir contas web/PAD e validar apos o reinicio.
+
+Antes da ativacao ainda concluir o ensaio nativo de proveniencia/retencao acima,
+fechar a operacao de edicao por CAS e o procedimento de corte, conferir ambiente
+e acesso da conta real do PAD e ensaiar backup/origem congelada com os novos
+marcadores historicos. Nao criar flags de selecao nem aplicar 054-057 em producao
+antes dessas conferencias. O teste dos adaptadores nao equivale a uma revisao
+real das ferramentas nem a execucao real do PAD.
