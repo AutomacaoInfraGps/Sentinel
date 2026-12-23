@@ -24,7 +24,9 @@ SPECS = {
                 'lockouts', 'lock_events', 'email_cycles', 'notices')),
     'commands': (0x41444332, (1,), ('worker', 'commands')),
 }
-STATES = ('pending', 'running', 'sent', 'failed', 'cancelled', 'completed', 'expired')
+STATES = ('pending', 'running', 'sent', 'failed', 'cancelled', 'completed', 'expired',
+          'done', 'partial')
+LIGHT_LIMIT = 1000
 
 
 class AuditError(ValueError):
@@ -68,14 +70,17 @@ def authorize(tables):
                 return sqlite3.SQLITE_OK
             if first == 'runtime_metadata' and second in ('key', 'value'):
                 return sqlite3.SQLITE_OK
+            if first == 'queue_counters' and second in ('lane', 'pending'):
+                return sqlite3.SQLITE_OK
         if action == sqlite3.SQLITE_FUNCTION and second == 'count':
             return sqlite3.SQLITE_OK
         return sqlite3.SQLITE_DENY
     return check
 
 
-def inspect(path, kind, *, seconds=2):
+def inspect(path, kind, *, seconds=2, light=False):
     result = {'presente': False, 'leitura_confirmada': False}
+    stage = 'abrir_fonte'
     try:
         if not local_file(path):
             return result
@@ -90,6 +95,7 @@ def inspect(path, kind, *, seconds=2):
             deadline = monotonic() + seconds
             db.set_progress_handler(lambda: monotonic() >= deadline, 1000)
             db.execute('BEGIN')
+            stage = 'identidade_schema'
             app = db.execute('PRAGMA application_id').fetchone()[0]
             version = db.execute('PRAGMA user_version').fetchone()[0]
             expected_app, versions, required = SPECS[kind]
@@ -109,31 +115,71 @@ def inspect(path, kind, *, seconds=2):
             if not tables <= actual:
                 raise AuditError('tabelas_esperadas_ausentes')
             result['tabelas_adicionais_nao_inspecionadas'] = len(actual - tables - {'sqlite_sequence'})
-            result['registros_por_tabela'] = {
-                table: db.execute('SELECT count(*) FROM "' + table + '"').fetchone()[0]
-                for table in sorted(tables)}
+            stage = 'contagens'
+            result['contagem_limitada'] = light
+            result['limite_por_tabela'] = LIGHT_LIMIT if light else None
+            totals, limited = {}, []
+            for table in sorted(tables):
+                sql = ('SELECT count(*) FROM (SELECT 1 FROM "' + table +
+                       f'" LIMIT {LIGHT_LIMIT + 1})') if light else 'SELECT count(*) FROM "' + table + '"'
+                count = db.execute(sql).fetchone()[0]
+                totals[table] = min(count, LIGHT_LIMIT) if light else count
+                if light and count > LIGHT_LIMIT:
+                    limited.append(table)
+            result['registros_por_tabela'] = totals
+            result['tabelas_acima_limite_contagem'] = limited
+            stage = 'estados'
             status_table = {'v1': 'deliveries', 'effects': 'outbox',
                             'directory': 'jobs', 'commands': 'commands'}.get(kind)
             if status_table:
                 counts = {}
                 for state in STATES:
-                    counts[state] = db.execute('SELECT count(*) FROM "' + status_table +
-                                               '" WHERE status=?', (state,)).fetchone()[0]
-                counts['outros_ou_ausentes'] = result['registros_por_tabela'][status_table] - sum(counts.values())
+                    sql = ('SELECT count(*) FROM (SELECT 1 FROM "' + status_table +
+                           f'" WHERE status=? LIMIT {LIGHT_LIMIT + 1})') if light else (
+                           'SELECT count(*) FROM "' + status_table + '" WHERE status=?')
+                    counts[state] = db.execute(sql, (state,)).fetchone()[0]
+                placeholders = ','.join('?' for _ in STATES)
+                unknown_sql = ('SELECT count(*) FROM (SELECT 1 FROM "' + status_table +
+                               '" WHERE status IS NULL OR status NOT IN (' + placeholders + ')'
+                               + (f' LIMIT {LIGHT_LIMIT + 1}' if light else '') + ')')
+                counts['outros_ou_ausentes'] = db.execute(unknown_sql, STATES).fetchone()[0]
+                result['estados_acima_limite_contagem'] = [key for key, count in counts.items()
+                                                          if light and count > LIGHT_LIMIT]
+                counts = {key: min(count, LIGHT_LIMIT) if light else count for key, count in counts.items()}
                 result['estados_declarados'] = counts
             if kind == 'capture':
-                result['trabalhos_nao_concluidos'] = db.execute(
-                    'SELECT count(*) FROM work_items WHERE done=0').fetchone()[0]
+                stage = 'contadores_de_fila'
+                # Read the producer's two counters; do not scan millions of work_items.
+                counters = {}
+                for lane in ('recent', 'recovery'):
+                    row = db.execute('SELECT pending FROM queue_counters WHERE lane=? LIMIT 1',
+                                     (lane,)).fetchone()
+                    if not row or type(row[0]) is not int or row[0] < 0:
+                        raise AuditError('contador_de_fila_invalido')
+                    counters[lane] = row[0]
+                result['pendencias_declaradas_nos_contadores'] = counters
+                result['contadores_nao_recontados_na_fila'] = True
             if kind == 'v1':
                 mode = db.execute("SELECT CASE WHEN value IN ('production','dry_run') THEN value "
                                   "ELSE 'nao_reconhecido' END FROM runtime_metadata "
                                   "WHERE key='database_mode' LIMIT 1").fetchone()
                 result['modo_declarado'] = mode[0] if mode and mode[0] in ('production', 'dry_run') else 'nao_reconhecido'
             result['leitura_confirmada'] = True
+            stage = 'encerrar_leitura'
             db.rollback()
     except AuditError as exc:
         result['codigo'] = str(exc)
-    except (OSError, sqlite3.Error, ValueError):
+    except sqlite3.Error as exc:
+        result['leitura_confirmada'] = False
+        result['etapa'] = stage
+        primary = getattr(exc, 'sqlite_errorcode', 0) & 255
+        result['codigo'] = {sqlite3.SQLITE_INTERRUPT: 'orcamento_de_leitura_excedido',
+                            sqlite3.SQLITE_AUTH: 'consulta_nao_autorizada',
+                            sqlite3.SQLITE_BUSY: 'banco_ocupado',
+                            sqlite3.SQLITE_LOCKED: 'banco_bloqueado'}.get(primary, 'leitura_nao_confirmada')
+    except (OSError, ValueError):
+        result['leitura_confirmada'] = False
+        result['etapa'] = stage
         result['codigo'] = 'leitura_nao_confirmada'
     return result
 
@@ -151,7 +197,7 @@ def load_config(path):
     return value, True
 
 
-def audit(config_path, *, environ=None, v1_paths=(), v2_roots=(), defaults=True):
+def audit(config_path, *, environ=None, v1_paths=(), v2_roots=(), defaults=True, light=False):
     env = os.environ if environ is None else environ
     config, present = load_config(config_path)
     sections = [config.get(key, {}) for key in ('alertad', 'alertad_v2')]
@@ -183,8 +229,8 @@ def audit(config_path, *, environ=None, v1_paths=(), v2_roots=(), defaults=True)
     sources = []
     for kind, paths in (('v1', paths1), ('v2', roots2)):
         for index, path in enumerate(paths, 1):
-            databases = {'v1': inspect(Path(path), 'v1')} if kind == 'v1' else {
-                name: inspect(Path(path) / filename, name)
+            databases = {'v1': inspect(Path(path), 'v1', light=light)} if kind == 'v1' else {
+                name: inspect(Path(path) / filename, name, light=light)
                 for name, filename in (('capture', 'capture.db'), ('effects', 'effects.db'),
                                        ('directory', 'directory.db'), ('commands', 'web_commands/commands.db'))}
             sources.append({'versao': kind, 'candidato': index,
@@ -193,6 +239,7 @@ def audit(config_path, *, environ=None, v1_paths=(), v2_roots=(), defaults=True)
     return {'modo': 'levantamento_alertad_v1_v2_somente_leitura',
             'auditado_em_utc': datetime.now(timezone.utc).isoformat(),
             'configuracao_local_presente': present,
+            'modo_leve_contagens_limitadas': light,
             'v1_habilitado_no_console': enabled1, 'v2_habilitado_no_console': enabled2,
             'fontes': sources,
             'bancos_presentes': sum(db['presente'] for source in sources for db in source['bancos'].values()),
@@ -214,9 +261,11 @@ def main():
     parser.add_argument('--environment', type=Path, default=ROOT / 'environment.json')
     parser.add_argument('--v1-database', action='append', default=[])
     parser.add_argument('--v2-state-dir', action='append', default=[])
+    parser.add_argument('--light', action='store_true', help='Limita contagens sem aumentar o tempo de lock.')
     args = parser.parse_args()
     try:
-        result = audit(args.environment, v1_paths=args.v1_database, v2_roots=args.v2_state_dir)
+        result = audit(args.environment, v1_paths=args.v1_database, v2_roots=args.v2_state_dir,
+                       light=args.light)
     except (AuditError, OSError, ValueError):
         result = {'modo': 'levantamento_alertad_nao_confirmado',
                   'etapa': 'configuracao_local', 'backend_alterado': False,

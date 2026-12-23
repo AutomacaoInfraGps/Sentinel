@@ -5,6 +5,7 @@ from pathlib import Path
 import sqlite3
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from scripts.database import audit_alertad_source as audit
 
@@ -125,6 +126,76 @@ class SourceAuditTest(unittest.TestCase):
         path.write_text(json.dumps({'alertad_v2': {'enabled': True, 'state_dir': ['PRIVATE']}}))
         with self.assertRaisesRegex(audit.AuditError, '^caminho_configurado_invalido$'):
             audit.audit(path, environ={}, defaults=False)
+
+    def test_light_counts_are_capped_and_done_is_recognized(self):
+        path = self.root / 'bounded.db'
+        with closing(sqlite3.connect(path)) as db:
+            db.execute('PRAGMA user_version=7')
+            for table in audit.V1_TABLES:
+                db.execute('CREATE TABLE "' + table + '" (key TEXT,value TEXT,status TEXT)')
+            db.executemany('INSERT INTO deliveries VALUES (NULL,NULL,?)',
+                           [('done',)] * (audit.LIGHT_LIMIT + 5) + [('partial',)])
+            db.commit()
+        result = audit.inspect(path, 'v1', light=True)
+        self.assertTrue(result['leitura_confirmada'], result)
+        self.assertEqual(result['registros_por_tabela']['deliveries'], audit.LIGHT_LIMIT)
+        self.assertEqual(result['tabelas_acima_limite_contagem'], ['deliveries'])
+        self.assertEqual(result['estados_acima_limite_contagem'], ['done'])
+        self.assertEqual(result['estados_declarados']['done'], audit.LIGHT_LIMIT)
+        self.assertEqual(result['estados_declarados']['partial'], 1)
+        self.assertEqual(result['estados_declarados']['outros_ou_ausentes'], 0)
+
+    def test_capture_reads_counters_without_scanning_work_status(self):
+        from services.alertad_v2.src.alertad_v2.journal import SqliteCaptureJournal
+        path = self.root / 'capture.db'
+        with SqliteCaptureJournal(path) as store:
+            store._connection.execute("UPDATE queue_counters SET pending=123456 WHERE lane='recovery'")
+        original = audit.authorize
+
+        def no_done(tables):
+            authorized = original(tables)
+            def check(action, first, second, database, trigger):
+                if action == sqlite3.SQLITE_READ and first == 'work_items' and second == 'done':
+                    return sqlite3.SQLITE_DENY
+                return authorized(action, first, second, database, trigger)
+            return check
+
+        with patch.object(audit, 'authorize', no_done):
+            result = audit.inspect(path, 'capture', light=True)
+        self.assertTrue(result['leitura_confirmada'], result)
+        self.assertEqual(result['pendencias_declaradas_nos_contadores'], {'recent': 0, 'recovery': 123456})
+        self.assertTrue(result['contadores_nao_recontados_na_fila'])
+
+    def test_sql_authorization_failure_reports_only_stage_and_fixed_code(self):
+        path = self.root / 'v1.db'
+        from services.alertad_v1.src.alertad.persistence import EventStore
+        EventStore(path)
+        original = audit.authorize
+
+        def deny_status(tables):
+            authorized = original(tables)
+            def check(action, first, second, database, trigger):
+                if action == sqlite3.SQLITE_READ and second == 'status':
+                    return sqlite3.SQLITE_DENY
+                return authorized(action, first, second, database, trigger)
+            return check
+
+        with patch.object(audit, 'authorize', deny_status):
+            result = audit.inspect(path, 'v1')
+        self.assertFalse(result['leitura_confirmada'])
+        self.assertEqual(result['codigo'], 'consulta_nao_autorizada')
+        self.assertEqual(result['etapa'], 'estados')
+
+    def test_busy_database_has_distinct_sanitized_code(self):
+        path = self.root / 'busy.db'
+        with closing(sqlite3.connect(path)) as db:
+            db.execute('CREATE TABLE secret(value TEXT)')
+            db.commit()
+            db.execute('BEGIN EXCLUSIVE')
+            result = audit.inspect(path, 'v1')
+            self.assertFalse(result['leitura_confirmada'])
+            self.assertEqual(result['codigo'], 'banco_ocupado', result)
+            db.rollback()
 
 
 if __name__ == '__main__':
