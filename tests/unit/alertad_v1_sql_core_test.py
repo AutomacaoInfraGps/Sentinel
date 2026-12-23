@@ -42,6 +42,7 @@ class SqlCursor:
             self.db.raw.execute('BEGIN' if self.db.read_only else 'BEGIN IMMEDIATE')
         statement = statement.replace('operacional.', '').replace(' FOR UPDATE', '')
         statement = re.sub(r'%\((\w+)\)s', r':\1', statement).replace('%s', '?')
+        statement = statement.replace('%%', '%')
         self.cursor = self.db.raw.execute(statement, parameters)
 
     @property
@@ -67,6 +68,7 @@ class SqlConnection:
     def __init__(self, path, *, read_only, identity=None, fail_commit=False, fail_rollback=False):
         self.raw = sqlite3.connect(path, timeout=5, isolation_level=None)
         self.raw.create_collation('C', lambda a, b: (a > b) - (a < b))
+        self.raw.create_function('translate', 3, lambda value, src, dst: value.translate(str.maketrans(src, dst)))
         self.raw.execute('PRAGMA foreign_keys=ON')
         self.raw.execute('PRAGMA query_only=' + ('ON' if read_only else 'OFF'))
         self.read_only = read_only
@@ -94,6 +96,7 @@ class CoreTest(unittest.TestCase):
         ddl = (ROOT / 'scripts/database/sql/058_alertad_v1_isolated_model.sql').read_text(encoding='utf-8')
         with closing(sqlite3.connect(self.path)) as db:
             db.create_collation('C', lambda a, b: (a > b) - (a < b))
+            db.execute('PRAGMA journal_mode=WAL')
             for match in re.finditer(r'CREATE TABLE operacional\.(\w+)\s*\((.*?)\);', ddl, re.S):
                 sql = 'CREATE TABLE ' + match.group(1) + '(' + match.group(2).replace('operacional.', '') + ')'
                 db.execute(sql)
@@ -133,7 +136,10 @@ class CoreTest(unittest.TestCase):
                     for condition in ('', 'WHERE resolved_at_utc IS NULL'):
                         query = ''.join(part.value if isinstance(part, ast.Constant) else condition for part in expression.values)
                         found.add(' '.join(query.split()))
-        self.assertEqual(set(SQL_RULES), found)
+        self.assertTrue(found <= set(SQL_RULES))
+        from tools.manual.build_alertad_v1_core_sql import collect, render
+        self.assertEqual(set(SQL_RULES), collect())
+        self.assertEqual((ROOT / 'services/alertad_v1_core_sql.py').read_text(encoding='utf-8'), render())
 
     def test_unknown_sql_and_writes_in_read_scope_refused(self):
         connection = core.Connection(None, writable=False)

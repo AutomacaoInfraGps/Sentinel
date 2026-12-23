@@ -211,3 +211,68 @@ bloqueio, demais diagnosticos/leitores, integracao do worker e da web, prova do
 lock exclusivo do processo e ativacao. Nao ha factory padrao, seletor SQL,
 fallback ou caminho de producao: o construtor exige nome de isolado core e uma
 factory de conexao explicita. O modelo 059 e o nucleo recusam o banco sentinel.
+
+## Nucleo 059 confirmado e ensaio de contas/leitores
+
+O retorno nativo confirmou disputa entre conexoes, checkpoint/evento atomicos,
+claim/token, seis tentativas, ocorrencia terminal, prazo incerto e contador sem
+reutilizacao. Dados sinteticos mantidos em
+sentinel_alertad_v1_core_20261223_162609_723. Nao repetir nem limpar esse ensaio.
+
+O proximo comando copia esse core para **outro** banco, aplica 060 somente na
+copia e verifica autenticacoes, bloqueios, validade e projecoes:
+
+```powershell
+& {
+    $ErrorActionPreference = 'Stop'
+    Set-Location 'C:\Automacao'
+    git pull --ff-only origin main
+    if ($LASTEXITCODE -ne 0) { throw 'Atualizacao falhou.' }
+    & '.\scripts\database\rehearse_alertad_v1_accounts.ps1' `
+        -SourceDatabase 'sentinel_alertad_v1_core_20261223_162609_723'
+}
+```
+
+O script exige a conta Windows da web e usa senha SQL sentinel_admin para criar
+a copia sentinel_alertad_v1_accounts_<data_hora>. A origem e conferida somente
+por leitura, deve conter o controle 059 e ainda nao conter autenticacoes ou
+escopo de contas. A origem e producao nao sao modificadas. O collector usa sua
+credencial existente para os cenarios SQL; falha preserva todos os isolados.
+
+O registro fechado passa a incluir as consultas dos metodos de autenticacao,
+bloqueios, diagnosticos, leitores Sentinel, e helpers de validade/manual_refresh.
+INSERT OR IGNORE e representado por ON CONFLICT DO NOTHING: incompatibilidades
+de tipo/NOT NULL/CHECK falham, sem descartar dados ou confirmar checkpoint.
+INSERTs posicionais nomeiam explicitamente as colunas, incluindo source_order.
+O builder manual reproduz o registro e os testes verificam correspondencia com
+as fontes; ele nao e executado em runtime nem importa o aplicativo.
+
+O adaptador conserva os DTOs e regras atuais. Tipos nulos em filtros recebem
+cast explicito; somas de bigint voltam como inteiros; a ordenacao NOCASE usa
+translate ASCII e collation C para manter a regra SQLite, sem alterar nomes.
+source_order permanece interno, inclusive em SELECT *. Literais percentuais
+de LIKE sao escapados para o binding psycopg, sem alterar valores fornecidos.
+Aliases de projecao nao sao reescritos como nomes de tabelas.
+
+O leitor abre transacao REPEATABLE READ/READ ONLY e nao faz fallback SQLite.
+O ensaio confere pagina de autenticacoes/historico, contas e excecoes, alertas,
+validade, resumo mensal e status. Tambem confere snapshot estavel enquanto outra
+conexao muda o escopo; uma nova leitura enxerga a mudanca apos o fechamento.
+
+Dados sao sinteticos, incluindo SID, nomes, eventos e respostas de diretorio.
+Os mesmos cenarios de regras rodam localmente no V1 original e no transporte
+SQL de teste. O nativo deve provar que protocolos nao somam falhas indevidamente,
+replay/evento atrasado nao repetem alerta, bloqueio atrasado reconcilia historico,
+Fortinet continua isento somente dos alertas de acesso, CAS protege revisao de
+bloqueio e tres respostas inconclusivas nao viram desbloqueio. Uma confirmacao
+simulada posterior pode desbloquear; nao ha consulta ao AD real.
+
+Validade usa PasswordExpiryMonitor com leitor falso, consulta diaria/deduplicacao
+e reset simulado. O pedido manual e inserido como fixture sintetica: isso testa
+claim/conclusao do worker, nao o endpoint web de criacao do pedido. Nenhum cliente
+Teams/email e criado. Linhas anteriores da copia sao comparadas integralmente;
+os novos dados sinteticos ficam mantidos so nela.
+
+Continuam pendentes os adaptadores do processo/worker e seus locks, endpoints
+web (inclusive criacao de refresh), selecao de backend, carga final, backup e
+aceite real. V1/V2 de producao continuam nas fontes atuais nesta etapa.
