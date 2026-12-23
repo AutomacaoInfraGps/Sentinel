@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param()
+param([switch]$Leve)
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 if ($env:COMPUTERNAME -ne 'RIGEL') { throw 'Execute no Rigel.' }
@@ -34,5 +34,7 @@ try {
 } catch {
     [ordered]@{ modo = 'levantamento_tarefas_alertad_somente_leitura'; consulta_confirmada = $false; tarefas_alteradas = $false } | ConvertTo-Json
 }
-& $python -B -X utf8 (Join-Path $root 'scripts\database\audit_alertad_source.py')
+$arguments = @('-B', '-X', 'utf8', (Join-Path $root 'scripts\database\audit_alertad_source.py'))
+if ($Leve) { $arguments += '--light' }
+& $python @arguments
 if ($LASTEXITCODE -ne 0) { throw 'Leitura nao confirmada; envie somente os retornos sanitizados acima.' }
