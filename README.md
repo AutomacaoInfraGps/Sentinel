@@ -154,6 +154,11 @@ agrupamento regional antigo na interface.
 
 ### Firewalls e licencas
 
+O firmware do FortiManager e normalizado por componentes: `os_ver=7.0`,
+`mr=4`, `patch=13` resulta em `7.4.13`. Versoes completas prevalecem sobre
+componentes redundantes; versoes de quatro componentes nao sao avaliadas.
+Procedimento de renovacao dos dados: [correcao de firmware](docs/FIREWALL_FIRMWARE_NORMALIZACAO.md).
+
 Usa FortiManager e FortiGate para disponibilidade, modelo, serial, firmware e
 licencas FortiCare. Disponibilidade e licenca possuem filtros independentes.
 Quando uma consulta de licenca fica indisponivel, a ultima data valida pode ser

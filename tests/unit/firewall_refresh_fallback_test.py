@@ -111,16 +111,14 @@ class FirewallRefreshFallbackTest(unittest.TestCase):
 
     @patch.object(web_config, "_salvar_cache_dashboard")
     @patch.object(web_config.gerenciador_switches, "obter_hosts_em_manutencao_direta", return_value=[])
-    @patch.object(web_config.gerenciador_regionais, "obter_regional", return_value={"nome": "Bahia"})
-    @patch.object(web_config.gerenciador_regionais, "listar_regionais", return_value=["REG_BAHIA"])
+    @patch.object(web_config, "_display_regional_catalog", return_value={"REG_BAHIA": {"nome": "Bahia"}})
     @patch.object(web_config, "_carregar_cache_dashboard", return_value={})
     @patch.object(web_config, "FortiManagerClient")
     def test_valid_inventory_is_collected_with_central_regional_resolver(
         self,
         client_class,
         _load_cache,
-        _list_regionals,
-        _get_regional,
+        _regional_catalog,
         _maintenance_hosts,
         save_cache,
     ):

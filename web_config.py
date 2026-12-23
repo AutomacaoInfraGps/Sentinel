@@ -7138,10 +7138,12 @@ def _formatar_firmware_firewall(device_data):
                 explicit_version = text
                 break
 
-    major = device_data.get("mr") or device_data.get("major")
-    minor = device_data.get("minor")
-    patch = device_data.get("patch") or device_data.get("patch_level")
-    build = device_data.get("build") or device_data.get("buildno")
+    def first(*keys):
+        return next((device_data[key] for key in keys
+                     if device_data.get(key) not in (None, "")), None)
+
+    patch = first("patch", "patch_level")
+    build = first("build", "buildno")
     maturity = (
         device_data.get("maturity")
         or device_data.get("branch")
@@ -7149,22 +7151,31 @@ def _formatar_firmware_firewall(device_data):
         or device_data.get("release")
     )
 
-    parts = [part.strip() for part in explicit_version.split(".") if part.strip()] if explicit_version else []
-    for part in (major, minor, patch):
-        if part in (None, ""):
-            continue
-        part_text = str(part).strip()
-        if part_text and part_text not in parts:
-            parts.append(part_text)
+    # Uma versão completa prevalece sobre componentes redundantes do inventário.
+    if re.fullmatch(r"v?\d+\.\d+\.\d+(?:\s*[,(-].*)?", explicit_version, re.IGNORECASE):
+        version = explicit_version
+    else:
+        if explicit_version and not re.fullmatch(r"v?\d+(?:\.\d+)?", explicit_version, re.IGNORECASE):
+            return ""
+        base = first("os_ver", "os_version", "major")
+        if base is None:
+            base = explicit_version if "." in explicit_version else None
+        base_match = re.fullmatch(r"v?(\d+)(?:\.(\d+))?", str(base or ""), re.IGNORECASE)
+        minor = first("mr", "minor")
+        if minor is None and base_match:
+            minor = base_match.group(2)
+        parts = (base_match.group(1) if base_match else None, minor, patch)
+        if not all(part is not None and re.fullmatch(r"\d+", str(part)) for part in parts):
+            return ""
+        version = ".".join(str(int(part)) for part in parts)
 
-    if parts:
-        version = ".".join(parts)
-        if build not in (None, ""):
+    if version:
+        if build not in (None, "") and not re.search(r"\bbuild\s*\d+|-b\d+", version, re.IGNORECASE):
             build_text = str(build).strip()
             if build_text and not build_text.lower().startswith("build"):
                 build_text = f"build{build_text}"
             version = f"{version}, {build_text}"
-        if maturity not in (None, ""):
+        if maturity not in (None, "") and not re.search(r"\([^)]*\)", version):
             version = f"{version} ({str(maturity).strip()})"
         return version
 

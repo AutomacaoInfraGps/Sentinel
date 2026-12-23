@@ -61,7 +61,8 @@ class ReleaseTests(unittest.TestCase):
                 self.assertIsNone(module.catalog_from_fortimanager(payload))
 
     def test_formats_build_for_display(self):
-        self.assertEqual(module.format_firmware("v7.4.13, build2933"), "v7.4.13, Build 2933")
+        self.assertEqual(module.format_firmware("v7.4.13, build2933"), "v7.4.13")
+        self.assertEqual(module.format_firmware("7.4.13, Build 2933 (GA)"), "7.4.13 (GA)")
 
     def test_model_without_usable_ga_releases_is_unknown(self):
         for versions in [[], [{"type": "SPECIAL", "version": "7.4.14"}],
