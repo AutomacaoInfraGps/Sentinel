@@ -19,7 +19,7 @@ autorizadas de persistencias fora dos dominios conferidos que ainda precisam mig
 | Grupo | Evidencia atual | Proxima conferencia | Contratos a preservar |
 | --- | --- | --- | --- |
 | Agendamentos e historico de firmware | 051 ativado em PostgreSQL exclusivo; 10 jobs/10 tentativas e listagem conferidos; arquivos anteriores preservados | Detalhes/tentativas e abertura dos logs ainda sem conferencia visual; nao repetir carga | Nao repetir flash; exclusao mutua; CORE/retry; revisao manual; retencao e DPAPI |
-| Revisao de Acessos | 052 ativado em PostgreSQL exclusivo em 18/12; fila/historico e comparacao integral conferidos; originais SQLite preservados | Em 21/12, acesso SQL/DPAPI confirmado na conta real do PAD; credenciais web cadastradas nessa conta. Nova revisao completa e downloads ainda aguardam teste do operador; manifests/controles/configuracoes permanecem pendentes | Admissao multiprocesso, prioridade mensal, cancelamento, autoria, evidencias, autorizacao de downloads e limpeza consistente |
+| Revisao de Acessos | 052 ativado em PostgreSQL exclusivo em 18/12; fila/historico e comparacao integral conferidos; originais SQLite preservados | Em 21/12, acesso SQL/DPAPI confirmado na conta real do PAD; credenciais web cadastradas nessa conta. Configuracoes 054-057 ativadas em 23/12; revisao real e downloads aguardam teste do Jr. Manifests/controles permanecem pendentes | Admissao multiprocesso, prioridade mensal, cancelamento, autoria, evidencias, autorizacao de downloads e limpeza consistente |
 | AlertAD V1 | persistence.py e leitores usam SQLite | Identificar instancia ativa e estado de eventos/entregas | Bookmarks, deduplicacao, concorrencia, limites de retentativas e continuidade sem reenviar alertas |
 | AlertAD V2 | database.py e leitores usam SQLite | Identificar journal ativo e fronteira com V1; nao confundir snapshots/HML com producao | Captura, correlacao, cursor, journal, recuperacao de falhas e leituras consistentes |
 | SofIA dentro do Sentinel | chat_requests.py e service_auth.py usam SQLite; audit.py grava arquivo | Configuracao efetiva de requisicoes, nonces, cursores e auditoria | Titularidade de requisicao, cancelamento, TTL, idempotencia e protecao antirreplay HMAC |
@@ -29,8 +29,11 @@ autorizadas de persistencias fora dos dominios conferidos que ainda precisam mig
 | Demais configuracoes, fluxos e relatorios | Escritores de arquivos no codigo e armazenamento do navegador | Classificar dados mestres, historicos, cache, logs, exportacoes e bootstrap | Preservar integracoes, autoria, rotas, semantica de datas e recuperacao; nao promover cache antigo a fonte |
 
 Essa matriz e um registro vivo. Os grupos foram identificados no codigo, mas
-seu uso ativo e o volume no Rigel ainda precisam de conferencia. AlertAD V1/V2
-nao sao presumidos simultaneamente ativos. Bancos PostgreSQL proprios da SofIA
+seu uso ativo e o volume no Rigel ainda precisam de conferencia. Em 23/12/2026,
+o responsavel confirmou que AlertAD V1 e V2 devem continuar funcionando.
+O levantamento separado dos dois esta em
+[SENTINEL_POSTGRESQL_ALERTAD.md](SENTINEL_POSTGRESQL_ALERTAD.md).
+Isso ainda exige conferir instancias e configuracoes efetivas. Bancos PostgreSQL proprios da SofIA
 e integracoes externas precisam ser identificados, nao duplicados ou movidos
 sem conferir seus contratos. Isso nao cria uma nova excecao de persistencia.
 
@@ -63,9 +66,11 @@ O retorno do Rigel confirmou cinco configuracoes presentes e SharePoint ausente;
 os ensaios nativos de carga, leitores, proveniencia/retencao e corte conjunto
 passaram. Foram conferidos quatro snapshots historicos e 12 marcadores de
 ausencia, carga atomica, selecao temporaria, edicao CAS e preservacao das outras
-83 tabelas no ensaio completo. Ativacao e retomada estao preparadas, ainda nao
-executadas em producao; leitura com a conta PAD e revisao real precisam de
-conferencia apos o corte. Manifests e demais controles continuam pendentes.
+83 tabelas no ensaio completo. Em 23/12, a retomada de producao confirmou carga
+integral, revisao 1, PostgreSQL exclusivo e HTTP 200. A conferencia posterior
+com --require-selected confirmou leitura SQL sem JSON operacional. O teste
+real pelo PAD e downloads ficaram com o Jr, por decisao do responsavel;
+nao repetir a carga. Manifests e demais controles continuam pendentes.
 Nao interpretar o ensaio isolado como ativacao ou migracao integral concluida.
 
 ```powershell
