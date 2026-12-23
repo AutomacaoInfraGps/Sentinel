@@ -278,6 +278,62 @@ continuam derivados do snapshot SQL. Edicoes manuais de JSON nao alteram o SQL;
 o adaptador `save` existente usa revisao esperada (CAS). A interface operacional
 de edicao e a limpeza transacional dos snapshots ainda precisam ser fechadas.
 
+### Preservacao das configuracoes historicas, sem ativacao
+
+O levantamento nativo de 23/12 encontrou 16 jobs (2 completed, 14 failed), oito
+execucoes, nenhum UUID invalido/duplicado e nenhum job ativo naquele momento.
+Quatro UUIDs possuem as cinco configuracoes da coleta (SharePoint ausente);
+12 nao possuem copia identificada. Nao foram encontradas copias de recuperacao.
+Essas contagens sao um levantamento, nao uma prova de ausencia de escritores.
+
+O schema **056** acrescenta `origem_tipo` a 055. Linhas SQL existentes ficam
+com origem `sql` e revisao positiva. `legacy_copy` conserva o payload validado
+e revisao SQL NULL; `legacy_missing` conserva revisao e payload NULL. As
+constraints rejeitam combinacoes inconsistentes. Nao ha revisao SQL inventada
+para arquivos anteriores a 054, nem defaults para configuracoes desconhecidas.
+As permissoes permanecem SELECT/INSERT para o collector, sem DELETE/UPDATE.
+
+`rehearse_access_review_configuration_history.ps1` aceita somente o isolado
+anterior, com cadastro revisao 2, tres snapshots e 056 ainda ausente. Faz uma
+copia exclusiva em pasta de backup com ACL restrita a conta web, SYSTEM e
+Administradores. O Python le metadados SQL e as seis configuracoes conhecidas,
+confere novamente o conjunto de IDs/estados/ponteiros e todas as copias. Copias
+de coleta/recuperacao divergentes, invalidas ou alteradas interrompem o ensaio;
+nenhuma e escolhida ou fundida arbitrariamente. A fonte atual nao e consultada
+para preencher ausencias. A copia pode conter valores operacionais e IDs:
+**nao publicar seu conteudo**. O console mostra apenas contagens.
+
+O script aplica 056 somente no isolado. A carga historica nao permite sobrescrever
+IDs existentes, compara RETURNING e SELECT integrais e executa rollback, sem
+entrar no contexto psycopg que confirma transacoes. Confere fingerprints de
+todas as tabelas antes/depois da transacao, ja com 056 aplicado. As tres linhas
+sinteticas anteriores e o cadastro permanecem; somente o DDL fica no isolado.
+
+```powershell
+& {
+    $ErrorActionPreference = 'Stop'
+    if ($env:COMPUTERNAME -ne 'RIGEL') { throw 'Execute no Rigel.' }
+    Set-Location 'C:\Automacao'
+    git pull --ff-only origin main
+    if ($LASTEXITCODE -ne 0) { throw 'Atualizacao falhou.' }
+    & '.\scripts\database\rehearse_access_review_configuration_history.ps1' `
+        -Database 'sentinel_access_review_config_rehearsal_20261222_162523_031'
+}
+```
+
+As senhas solicitadas por psql sao de `sentinel_admin`. O Python usa a credencial
+SQL collector existente. Nao reinicia web/PAD nem consulta ferramentas. A copia
+e o banco isolado sao preservados; em falha, enviar somente o retorno sanitizado
+e nao repetir automaticamente. As contagens podem mudar se houver novas execucoes
+desde o levantamento; o script nao fixa artificialmente as quantidades 4/12.
+
+Esta etapa prepara o modelo e ensaia a carga; nao integra ainda os leitores de
+055 com a proveniencia historica. Os leitores anteriores exigem revisao SQL
+positiva, portanto nao aplicar 056/carregar historicos em producao nesta etapa.
+Ainda falta encaminhar leitura/retry/remontagem das origens historicas, rejeitar
+configuracao desconhecida sem alterar seu historico e integrar a retencao na
+mesma transacao da exclusao de jobs/execucoes. Depois, ensaiar o corte completo.
+
 Ainda conferir os escritores de configuracao e bloquear/encaminhar suas escritas
 para SQL; recuperar snapshots das execucoes anteriores ao corte sem inventar
 valores; definir a limpeza dos snapshots em conjunto com a retencao existente;
