@@ -7,6 +7,7 @@ from access_review_progress import publish_detail, publish_progress, publish_met
 from windows_evidence import capture_monitor, settle_page
 from document_metadata import collection_metadata
 from collection_completion import commit_collection, save_result, supervise, safe_logout, close_browser
+from access_review_configuration import load_configuration
 
 CODE_ROOT = Path(__file__).resolve().parents[1]
 ROOT = Path(__import__("os").environ["SENTINEL_ACCESS_REVIEW_HOME"])
@@ -246,7 +247,7 @@ def open_device_administrators(page):
 def main():
     ap=argparse.ArgumentParser(); ap.add_argument("--config",type=Path,required=True); ap.add_argument("--credentials",type=Path,required=True); ap.add_argument("--output",type=Path,required=True); ap.add_argument("--headless",action="store_true"); ap.add_argument("--cdp-url"); ap.add_argument('--collection-worker',action='store_true',help=argparse.SUPPRESS); a=ap.parse_args()
     if a.headless: raise ValueError("O modo headless não pode gerar evidências porque não exibe a barra de tarefas do Windows.")
-    cfg=json.loads(a.config.read_text(encoding="utf-8-sig")); sec=env(a.credentials); out=a.output.resolve(); out.mkdir(parents=True,exist_ok=True)
+    cfg=load_configuration(a.config); sec=env(a.credentials); out=a.output.resolve(); out.mkdir(parents=True,exist_ok=True)
     archive=None; existing=list(out.glob("*.png"))
     if existing:
         arc=ROOT/"dados"/"execucoes"/"Firewalls"/"prints_substituidos"/datetime.now().strftime("%Y%m%d-%H%M%S"); arc.mkdir(parents=True)

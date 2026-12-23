@@ -9,7 +9,7 @@ import threading
 import logging
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
-from uuid import uuid4
+from uuid import UUID, uuid4
 from filelock import FileLock, Timeout
 from .settings import AREAS, CODE_ROOT, DATA_ROOT, configuration_diagnostics, configuration_issues, load_settings
 from .notifications import store_audit_execution, MAX_FAILURE_MESSAGE_LENGTH
@@ -364,14 +364,25 @@ def _run_access_review(mode, *, audit_ids=None, windows_output='ambos', windows_
         if abort_batch.is_set() or (cancel_file and cancel_file.exists()):
             raise AccessReviewRunnerError('Execução interrompida pelo operador. As evidências existentes foram preservadas.')
     check_cancelled()
-    issues = configuration_issues(root, selected, mode) if not source_execution_id else []
+    from services import access_review_configuration_storage as configurations
+    primary_configuration = configurations.enabled()
+    configuration_root = root
+    if primary_configuration:
+        configurations.prepare(root,execution_id,source_identifier=source_execution_id)
+        configuration_root = root/'runtime/c'/UUID(str(execution_id)).hex
+    if source_execution_id:
+        issues = []
+    elif primary_configuration:
+        issues = configuration_issues(root,selected,mode,configuration_root=configuration_root)
+    else:
+        issues = configuration_issues(root,selected,mode)
     if source_execution_id and (mode != 'somente_montagem' or any(
         not recovery_available(root, source_execution_id, area, verify_hash=True) for area in selected
     )):
         raise AccessReviewRunnerError('As evidências da execução original não estão disponíveis para gerar os documentos.')
     if issues:
         raise AccessReviewRunnerError(' '.join(issues))
-    config = load_settings(root)
+    config = load_settings(configuration_root)
     lock = FileLock(str(root / 'execution.lock'))
     try:
         lock.acquire(timeout=0)

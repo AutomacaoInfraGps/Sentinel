@@ -17,6 +17,7 @@ from windows_evidence import capture_monitor, settle_page
 from document_metadata import collection_metadata
 from collection_completion import commit_collection, save_result, supervise, safe_logout, close_browser
 from paginated_users import collect_users
+from access_review_configuration import load_configuration
 
 
 CODE_ROOT = Path(__file__).resolve().parents[1]
@@ -332,7 +333,7 @@ def main() -> None:
     if args.headless:
         raise ValueError("O modo headless não pode gerar evidências porque não exibe a barra de tarefas do Windows.")
 
-    config = json.loads(args.config.read_text(encoding="utf-8-sig"))
+    config = load_configuration(args.config)
     secrets = read_env(args.credentials)
     for key in ("zabbix_url", "grafana_url", "browser_channel", "timeout_seconds", "viewport"):
         if key not in config:

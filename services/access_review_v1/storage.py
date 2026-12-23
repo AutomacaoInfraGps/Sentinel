@@ -193,14 +193,21 @@ def migrate_documents(root, directory, record):
 
 
 def collection_home(root, identifier, attribution, created_at):
-    if attribution is None:
+    from services import access_review_configuration_storage as configurations
+    primary_config = configurations.enabled()
+    if attribution is None and not primary_config:
         return Path(root)
     home = inside(root, Path(root)/'runtime/c'/UUID(str(identifier)).hex)
+    if primary_config:
+        configurations.export_execution(root,home,identifier)
     for name in ('config', 'modelos'):
         source = Path(root) / name
         for original in source.rglob('*') if source.is_dir() else []:
             inside(root, original)
             if original.is_file():
+                if (primary_config and name=='config' and original.parent==source
+                        and original.stem in configurations.SOURCES and original.suffix=='.json'):
+                    continue
                 target = inside(root, home / name / original.relative_to(source))
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(original, target)

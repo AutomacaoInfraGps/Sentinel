@@ -4,6 +4,7 @@ import json
 import re
 from pathlib import Path
 from urllib.parse import urlsplit
+from services.access_review_configuration_repository import ConfigurationStoreError
 
 PACKAGE_ROOT = Path(__file__).resolve().parent
 PROJECT_ROOT = PACKAGE_ROOT.parents[1]
@@ -124,7 +125,10 @@ def _remount_diagnostics(root, area):
 
 def load_settings(root=DATA_ROOT):
     try:
-        config = json.loads((Path(root) / 'config' / 'auditorias.json').read_text(encoding='utf-8-sig'))
+        from services.access_review_configuration_storage import read_file
+        config = read_file(Path(root)/'config/auditorias.json')
+    except ConfigurationStoreError:
+        raise ConfigurationError('Configuracao SQL da Revisao de Acessos indisponivel. Sem fallback local.') from None
     except (OSError, ValueError) as exc:
         raise ConfigurationError('Configure config/auditorias.json na Revisao de Acessos.') from exc
     if not isinstance(config, dict):
@@ -149,11 +153,12 @@ def load_settings(root=DATA_ROOT):
     return config
 
 
-def configuration_diagnostics(root=DATA_ROOT, selected=None, mode='completa'):
+def configuration_diagnostics(root=DATA_ROOT, selected=None, mode='completa', *, configuration_root=None):
     root = Path(root)
+    config_root = root if configuration_root is None else Path(configuration_root)
     diagnostics = []
     try:
-        config = load_settings(root)
+        config = load_settings(config_root)
     except ConfigurationError as exc:
         return [_diagnostic(
             'audit_settings_invalid',
@@ -182,9 +187,10 @@ def configuration_diagnostics(root=DATA_ROOT, selected=None, mode='completa'):
                 'Disponibilize o modelo DOCX esperado antes de executar esta revisão.', area,
             ))
         if mode == 'completa' and area != 'windows':
-            path = root / 'config' / f'{area}.json'
+            path = config_root / 'config' / f'{area}.json'
             try:
-                values = _read_object(path)
+                from services.access_review_configuration_storage import read_file
+                values = read_file(path)
                 keys = {'linux': ('zabbix_url', 'grafana_url'), 'admanager': ('admanager_url',),
                         'firewalls': ('fortianalyzer_url', 'fortimanager_url', 'fortianalyzer_adom', 'fortimanager_adom')}[area]
                 if any(not isinstance(values.get(k), str) or not values[k].strip() for k in keys):
@@ -217,7 +223,7 @@ def configuration_diagnostics(root=DATA_ROOT, selected=None, mode='completa'):
                                 action, area,
                             ))
                             break
-            except (OSError, ValueError):
+            except (OSError, ValueError, ConfigurationStoreError):
                 diagnostics.append(_diagnostic(
                     'area_config_invalid', f'{label}: a configuração não pôde ser validada.',
                     f'Revise o arquivo config/{area}.json e confirme se o JSON está completo.', area,
@@ -234,5 +240,6 @@ def configuration_diagnostics(root=DATA_ROOT, selected=None, mode='completa'):
     return diagnostics
 
 
-def configuration_issues(root=DATA_ROOT, selected=None, mode='completa'):
-    return [f"{item['message']} {item['action']}" for item in configuration_diagnostics(root, selected, mode)]
+def configuration_issues(root=DATA_ROOT, selected=None, mode='completa', *, configuration_root=None):
+    return [f"{item['message']} {item['action']}" for item in configuration_diagnostics(
+        root, selected, mode, configuration_root=configuration_root)]

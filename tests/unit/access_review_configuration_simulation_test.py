@@ -62,6 +62,10 @@ class ConfigurationSimulationTest(unittest.TestCase):
         self.assertEqual(report['codigo'],'dados_invalidos')
         self.assertNotIn('PRIVATE',output.getvalue())
 
+    def test_present_null_file_is_not_reinterpreted_as_absence(self):
+        (self.root/'config/sharepoint.json').write_text('null')
+        with self.assertRaises(repository.ConfigurationStoreError):simulation.read_sources(self.root)
+
     def test_main_confirms_second_read_only_after_successful_capture(self):
         with patch.object(simulation,'read_sources',return_value=self.payload), redirect_stdout(io.StringIO()) as output:
             self.assertEqual(simulation.main(),0)
