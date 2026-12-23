@@ -387,9 +387,87 @@ Este teste ainda nao e o corte de producao. A ativacao precisa conferir backup,
 congelar/revalidar origem, inicializar 054 e importar os marcadores historicos
 antes de selecionar SQL, conferir contas web/PAD e validar apos o reinicio.
 
-Antes da ativacao ainda concluir o ensaio nativo de proveniencia/retencao acima,
-fechar a operacao de edicao por CAS e o procedimento de corte, conferir ambiente
-e acesso da conta real do PAD e ensaiar backup/origem congelada com os novos
-marcadores historicos. Nao criar flags de selecao nem aplicar 054-057 em producao
-antes dessas conferencias. O teste dos adaptadores nao equivale a uma revisao
-real das ferramentas nem a execucao real do PAD.
+O ensaio nativo de proveniencia/retencao passou em 23/12 no novo isolado
+`sentinel_access_review_config_rehearsal_20261223_083515_395`: leitores,
+remontagem, disputa, falhas, exclusao transacional, mensal preservada e ausencia
+de DELETE direto para o collector. Linhas anteriores e 80 outras tabelas
+preservadas. A origem isolada e a copia restrita anterior permanecem intactas.
+
+### Carga conjunta e edicao por revisao esperada
+
+`access_review_configuration_cutover` prepara um pacote com a configuracao atual,
+as copias/marcadores historicos e os metadados de vinculo (IDs, estados,
+collection_home, IDs de execucao e revisao da autoridade 052). Esses dados ficam
+somente na copia privada; o console mostra contagens. Rele as fontes e os
+metadados, rejeita jobs queued/running e exige que todos os UUIDs tenham marcador.
+O conjunto nao e um snapshot atomico entre arquivos e SQL; a ativacao real ainda
+precisa parar escritores numa fronteira segura.
+
+A carga toma o fence de 052 e confirma que seus metadados coincidem com o pacote.
+Exige 054/055 vazios, inicializa o cadastro e insere todos os marcadores na mesma
+transacao. Compara RETURNING, SELECT integral e fonte novamente antes do commit.
+Uma falha de marcador ou mudanca da fonte reverte tambem a inicializacao de 054.
+Depois do commit rele o conjunto integral; em resultado incerto, conferir SQL
+antes de repetir, sem apagar linhas nem voltar para JSON. A selecao pareada
+somente e permitida depois dessa conferencia; escreve a flag bloqueante primeiro.
+
+`edit_access_review_configuration.py` oferece exportacao privada, revisao da
+edicao e aplicacao por CAS. Exige Rigel/production e backend SQL selecionado.
+O arquivo contem version/revision/payload, com os seis nomes conhecidos e sem
+defaults materializados. Exporta com abertura exclusiva, valida e rele antes
+da escrita, exige revisao esperada e usa UPDATE CAS. Revisao antiga e recusada;
+edicao sem mudanca nao avanca a revisao. O console mostra apenas fontes alteradas
+e revisoes; snapshots de execucao continuam imutaveis.
+
+Para uso **apos a ativacao**, a pasta de edicao deve ficar sob
+`E:\Sentinel\PostgreSQL\backups\access-review-config-edit-YYYYMMDD_HHMMSS_mmm`,
+com ACL protegida restrita a conta operadora, SYSTEM e Administradores. O arquivo
+deve chamar `configuracoes-edicao.json`; a CLI confere pasta, owner/ACL, links,
+tamanho, campos duplicados e valores. Nao usar pasta compartilhada nem publicar
+o conteudo. Nao editar as copias derivadas por execucao nem o JSON antigo como
+forma de alterar a autoridade SQL.
+
+```powershell
+# Depois de criar a pasta restrita e definir $arquivo para configuracoes-edicao.json:
+& $py -B -X utf8 scripts/database/edit_access_review_configuration.py --export-to $arquivo
+# Editar apenas payload. Usar a revisao exibida na exportacao, por exemplo 1:
+& $py -B -X utf8 scripts/database/edit_access_review_configuration.py --review $arquivo --expected-revision 1
+& $py -B -X utf8 scripts/database/edit_access_review_configuration.py --apply $arquivo --expected-revision 1
+```
+
+### Ensaio do corte completo, ainda sem ativar producao
+
+O novo script cria copia privada conjunta e backup atual, restaura **outro banco
+isolado novo** e aplica 054-057 somente nele. Confere metadados restaurados antes
+da carga, confirma configuracao atual e marcadores historicos em uma transacao,
+seleciona SQL usando apenas flags temporarias e le os settings sem JSON local.
+Exercita edicao CAS, recusa revisao obsoleta e restaura os valores originais por
+nova revisao (revisao final 3), sem resetar contadores nem alterar snapshots.
+Confere integralmente as tabelas fora de 054/055. Nao executa jobs, PAD, navegador,
+renderizacao, ferramentas ou leitura de cofre das ferramentas. A conexao SQL usa
+o cofre collector existente.
+
+```powershell
+& {
+    $ErrorActionPreference = 'Stop'
+    if ($env:COMPUTERNAME -ne 'RIGEL') { throw 'Execute no Rigel.' }
+    Set-Location 'C:\Automacao'
+    git pull --ff-only origin main
+    if ($LASTEXITCODE -ne 0) { throw 'Atualizacao falhou.' }
+    & '.\scripts\database\rehearse_access_review_configuration_cutover.ps1'
+}
+```
+
+Nao iniciar revisoes nem editar configuracoes entre a copia e o fim do ensaio;
+se a fonte mudar, o script interrompe sem ativar producao. As senhas pg_dump,
+createdb, pg_restore e psql sao de `sentinel_admin`. Os quatro DDLs sao enviados
+em uma chamada psql; uma falha preserva o isolado parcial sem retry automatico.
+O backup, o pacote privado e os dados confirmados permanecem somente na nova
+pasta/banco. Nenhum isolado anterior e esvaziado ou reutilizado.
+
+Depois desse ensaio, concluir o procedimento de ativacao com backup e escritores
+parados, conferencia integral e retomada sem repetir carga incerta. As contas
+web/PAD usam seus cofres SQL por SID ja cadastrados; nao copiar blobs DPAPI entre
+contas. Conferir o acesso efetivo apos a selecao e validar o PAD antes de declarar
+o dominio concluido. Nao criar flags reais nem aplicar 054-057 em producao nesta
+etapa. O ensaio nao equivale a uma revisao real das ferramentas.
