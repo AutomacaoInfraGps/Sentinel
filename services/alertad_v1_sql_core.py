@@ -1,7 +1,7 @@
 """Inactive PostgreSQL core. Reuse V1 business rules, with closed SQL templates only.
 
-This is not yet an EventStore replacement: authentication, AD lockout policy,
-readers, worker integration and production selection remain deliberately absent.
+This is not yet an EventStore replacement: worker/web integration, process
+locking and production selection remain deliberately absent.
 """
 from contextlib import contextmanager
 import re
@@ -9,7 +9,7 @@ import re
 from services.alertad_v1.src.alertad.persistence import EventStore
 from services.alertad_v1_core_sql import SQL_RULES
 
-DATABASE = re.compile(r'sentinel_alertad_v1_core_[0-9]{8}_[0-9]{6}_[0-9]{3}')
+DATABASE = re.compile(r'sentinel_alertad_v1_(?:core|accounts)_[0-9]{8}_[0-9]{6}_[0-9]{3}')
 MAX_ID = 2**63 - 1
 
 
@@ -21,8 +21,9 @@ class CoreError(RuntimeError):
 
 class Row(dict):
     def __init__(self, columns, values):
-        super().__init__(zip(columns, values))
-        self.values_tuple = tuple(values)
+        pairs = [(name, value) for name, value in zip(columns, values) if name != 'source_order']
+        super().__init__(pairs)
+        self.values_tuple = tuple(value for _, value in pairs)
 
     def __getitem__(self, key):
         return self.values_tuple[key] if type(key) is int else super().__getitem__(key)
@@ -170,3 +171,20 @@ class IsolatedV1Core:
     occurrence_count = EventStore.occurrence_count
     list_occurrences = EventStore.list_occurrences
     resolve_occurrence = EventStore.resolve_occurrence
+    sync_monitored_accounts = EventStore.sync_monitored_accounts
+    _add_account_alert = EventStore._add_account_alert
+    add_authentication_event = EventStore.add_authentication_event
+    add_lockout_event = EventStore.add_lockout_event
+    _reconcile_lockout_attempts = staticmethod(EventStore._reconcile_lockout_attempts)
+    due_lockout_checks = EventStore.due_lockout_checks
+    get_lockout_state = EventStore.get_lockout_state
+    finish_lockout_check = EventStore.finish_lockout_check
+    status_counts = EventStore.status_counts
+    operational_status = EventStore.operational_status
+    record_delivery_attempt = EventStore.record_delivery_attempt
+    attention_report_rows = EventStore.attention_report_rows
+
+    def schema_version(self):
+        # Every connection validates the control row; do not execute SQLite PRAGMA.
+        with self._connection():
+            return 7
