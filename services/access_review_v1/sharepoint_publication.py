@@ -39,10 +39,14 @@ def _folder(root, execution_id):
 
 
 def configuration(root):
-    path = inside(root, Path(root) / 'config/sharepoint.json')
-    if not path.exists():
+    from services.access_review_configuration_storage import read_optional
+    inside(root,Path(root)/'config/sharepoint.json')
+    try:
+        config = read_optional(root,'sharepoint')
+    except ValueError:
+        raise PublicationError('SHAREPOINT_CONFIG') from None
+    if config is None:
         return None
-    config = json.loads(path.read_text(encoding='utf-8-sig'))
     if not isinstance(config, dict) or type(config.get('enabled')) is not bool:
         raise PublicationError('SHAREPOINT_CONFIG')
     if not config['enabled']:

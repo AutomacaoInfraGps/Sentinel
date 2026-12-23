@@ -168,3 +168,77 @@ ativar em producao. Os testes locais usam modelo transacional e conferem
 parsing/plano/guarda do PowerShell. A execucao nativa deste ensaio ainda precisa
 do retorno do Rigel. O ensaio da carga nao encerra leitores por execucao,
 concorrencia de edicoes ou uso das configuracoes pelo PAD.
+
+## Consumidores e configuracao imutavel por execucao
+
+O ensaio da carga no Rigel foi confirmado em
+`sentinel_access_review_config_rehearsal_20261222_162523_031`: cinco fontes,
+SELECT integral, rollback, autoridade vazia e 84 tabelas conferidas. Backup e
+copia foram preservados em
+`E:\Sentinel\PostgreSQL\backups\access-review-config-rehearsal-20261222_162523_031`.
+Nao repetir a carga inicial.
+
+O schema **055**, ainda nao aplicado em producao, acrescenta a configuracao
+por execucao. A chave e o UUID da execucao normalizado somente como identificador
+SQL; valores e listas das configuracoes nao sao normalizados. O primeiro pin
+vence, retries releem a mesma linha e remontagens podem copiar a configuracao
+da execucao original. A tabela permite somente SELECT/INSERT ao collector;
+nao oferece UPDATE/DELETE. A configuracao principal continua usando CAS em 054.
+
+`access_review_configuration_storage` exige selecao pareada valida, Rigel e
+modo production. As flags novas nao sao criadas nesta etapa. Sem flags, os
+leitores continuam usando o comportamento legado. Se houver selecao parcial,
+invalida ou falha SQL, nao ha retorno automatico a JSON. O leitor HTTP reutiliza
+o snapshot somente na requisicao atual; uma gravacao invalida essa leitura.
+
+Foram preparados settings/diagnosticos, sino, destino SharePoint, adaptador dos
+tres coletores web e preparacao da pasta de coleta. O runner fixa a configuracao
+antes de conferir parametros e preserva a raiz original para conferir modelos,
+credenciais e evidencias. Exports JSON por execucao sao derivados do estado SQL,
+nao uma fonte alternativa. Os leitores dos coletores consultam SQL mesmo quando
+existe um export antigo divergente. Export divergente nao e sobrescrito durante
+retry. SharePoint ausente continua sem arquivo, e defaults so sao aplicados a
+copia devolvida por `load_settings`.
+
+### Ensaio nativo dos consumidores, sem ativacao
+
+O script abaixo aceita somente o banco isolado anterior com 054 vazio e 055
+ausente. Aplica 055 somente nele, grava configuracoes sinteticas, exercita os
+leitores reais sem executar coletores/renderer/PAD, altera o cadastro e confere
+que retry/remontagem mantem a configuracao antiga. Testa sino desabilitado,
+SharePoint ausente/configurado, JSON divergente ignorado e falha SQL sem fallback.
+Na disputa nativa, duas conexoes esperam antes do INSERT, depois de terem lido
+ausencia e origem: ambas precisam convergir para uma unica linha imutavel.
+
+```powershell
+& {
+    $ErrorActionPreference = 'Stop'
+    if ($env:COMPUTERNAME -ne 'RIGEL') { throw 'Execute no Rigel.' }
+    Set-Location 'C:\Automacao'
+    git pull --ff-only origin main
+    if ($LASTEXITCODE -ne 0) { throw 'Atualizacao falhou.' }
+    & '.\scripts\database\rehearse_access_review_configuration_consumers.ps1' `
+        -Database 'sentinel_access_review_config_rehearsal_20261222_162523_031'
+}
+```
+
+As solicitacoes `Senha:` sao da conta SQL `sentinel_admin`. O Python usa a
+credencial collector existente. O ensaio compara as outras tabelas no inicio
+e fim e mantem os dados sinteticos somente no isolado; os arquivos sinteticos
+temporarios sao removidos ao terminar. Nao consulta nem altera os arquivos de
+configuracao reais, DPAPI das ferramentas, tarefas ou ambiente do PAD.
+
+Este ensaio **confirma dados sinteticos no banco isolado**, diferentemente do
+ensaio anterior que reverteu a carga real. Em falha, preservar o estado e enviar
+o retorno; nao repetir automaticamente. A execucao deste comando nao seleciona
+SQL na aplicacao e nao exige reinicio da web.
+
+### Pendencias antes da ativacao
+
+Ainda conferir os escritores de configuracao e bloquear/encaminhar suas escritas
+para SQL; recuperar snapshots das execucoes anteriores ao corte sem inventar
+valores; definir a limpeza dos snapshots em conjunto com a retencao existente;
+conferir bootstrap/ambiente e acesso da conta real do PAD; ensaiar o corte com
+backup e origem congelada. Nao criar flags de selecao nem aplicar 054/055 em
+producao antes dessas conferencias. O teste dos adaptadores nao equivale a uma
+revisao real das ferramentas nem a execucao real do PAD.

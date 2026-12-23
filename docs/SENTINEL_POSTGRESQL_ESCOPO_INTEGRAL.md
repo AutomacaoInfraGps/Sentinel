@@ -64,8 +64,11 @@ Nao altera configuracoes, resolve credenciais, consulta equipamentos ou ativa
 SQL. Retorna somente estrutura e contagens sanitizadas dos arquivos existentes.
 Seu resultado nao encerra manifests, ambiente do Automate ou consumidores PAD.
 O retorno do Rigel confirmou cinco configuracoes presentes e SharePoint ausente;
-repositorio 054 e simulacao de carga estao preparados, ainda inativos. Nao
-interpretar essa preparacao como migracao/ativacao das configuracoes concluida.
+o ensaio isolado 054 confirmou SELECT integral, rollback e preservacao de 84
+tabelas. Leitores e snapshots por execucao (055) estao preparados, ainda sem
+ativacao, com ensaio nativo de consumidores pendente. Escritores, retencao,
+recuperacao das execucoes antigas e ambiente/PAD ainda exigem conferencia.
+Nao interpretar essa preparacao como migracao/ativacao concluida.
 
 ```powershell
 Set-Location 'C:\Automacao'

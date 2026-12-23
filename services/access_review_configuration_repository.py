@@ -6,6 +6,7 @@ from dataclasses import dataclass
 import hashlib
 import json
 import os
+from uuid import UUID
 from urllib.parse import urlsplit
 
 SOURCES = ('auditorias', 'linux', 'admanager', 'firewalls', 'notifications', 'sharepoint')
@@ -23,6 +24,8 @@ FIELDS['firewalls'] |= {'fortianalyzer_adom','fortimanager_adom'}
 MAX_REVISION = 2**63-1
 MAX_BYTES = 6 * 1024**2
 READ_SQL = 'SELECT version,revisao,estado FROM operacional.access_review_configuration_runtime WHERE id=1'
+EXECUTION_READ_SQL = ('SELECT version,origem_revisao,estado FROM '
+                      'operacional.access_review_execution_configuration WHERE execution_id=%s')
 
 
 class ConfigurationStoreError(RuntimeError):
@@ -207,3 +210,36 @@ class AccessReviewConfigurationRepository:
             if snapshot.revision != expected_revision+1 or snapshot.payload != payload:
                 raise ConfigurationStoreError('conflito')
         return snapshot
+
+    def execution(self, identifier, *, pin=False, source_identifier=None):
+        _require(type(pin) is bool and (pin or source_identifier is None))
+        try:
+            identifier = UUID(str(identifier)).hex
+            source_identifier = UUID(str(source_identifier)).hex if source_identifier is not None else None
+        except (ValueError, TypeError, AttributeError):
+            raise ConfigurationStoreError('dados_invalidos') from None
+        with self.cursor(write=pin) as cursor:
+            cursor.execute(EXECUTION_READ_SQL, (identifier,))
+            row = cursor.fetchone()
+            if row is not None:
+                return _decode(row)
+            if not pin:
+                raise ConfigurationStoreError('nao_inicializado')
+            if source_identifier is None:
+                cursor.execute(READ_SQL)
+            else:
+                cursor.execute(EXECUTION_READ_SQL, (source_identifier,))
+            source = _decode(cursor.fetchone())
+            cursor.execute('INSERT INTO operacional.access_review_execution_configuration '
+                           '(execution_id,version,origem_revisao,estado) VALUES (%s,1,%s,%s::jsonb) '
+                           'ON CONFLICT (execution_id) DO NOTHING RETURNING version,origem_revisao,estado',
+                           (identifier, source.revision, json.dumps(source.payload, ensure_ascii=True, allow_nan=False)))
+            inserted = cursor.fetchone()
+            if inserted is not None:
+                result = _decode(inserted)
+                if result != source:
+                    raise ConfigurationStoreError('conflito')
+                return result
+            # A competing first pin wins. Never overwrite an execution's state.
+            cursor.execute(EXECUTION_READ_SQL, (identifier,))
+            return _decode(cursor.fetchone())

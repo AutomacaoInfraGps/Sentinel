@@ -28,6 +28,8 @@ def read_sources(root=source.DATA_ROOT):
     payload = {name: None if raw is None else json.loads(raw.decode('utf-8-sig'),
                object_pairs_hook=source.unique, parse_constant=source.reject_constant)
                for name,raw in before.items()}
+    if any(raw is not None and payload[name] is None for name,raw in before.items()):
+        raise repository.ConfigurationStoreError('dados_invalidos')
     prepared = repository.validate(payload)
     if before != capture(root):
         raise repository.ConfigurationStoreError('conflito')

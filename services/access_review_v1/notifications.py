@@ -273,9 +273,9 @@ def load_access_review_notifications(*, authorized, logger=None, path=None, limi
         return []
     try:
         if path is None:
-            config_path = DATA_ROOT / 'config' / 'notifications.json'
-            if config_path.exists():
-                options = json.loads(config_path.read_text(encoding='utf-8-sig'))
+            from services.access_review_configuration_storage import read_optional
+            options = read_optional(DATA_ROOT,'notifications')
+            if options is not None:
                 if options.get('sino_habilitado') is not True:
                     return []
         connection = _connect(_database_path(path))
