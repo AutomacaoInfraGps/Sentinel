@@ -197,16 +197,19 @@ class LifecycleTest(unittest.TestCase):
         self.assertEqual(published_document(self.root,second['id'],'windows',document.name).read_bytes(),b'new monthly revision')
 
     def test_manual_cleanup_removes_flat_zip_and_short_workspaces(self):
+        from services.access_review_v1.collector_diagnostics import save_diagnostic
         old=self.job(ended=self.now-46*86400)
         self.store.save(old)
         self.publish(old)
         home=collection_home(self.root,old['id'],old['meta']['attribution'],old['created_at'])
         archive=next((self.root/'dados/documentos/RevisoesManuais').glob('*.zip'))
+        diagnostic=self.root/'runtime'/save_diagnostic(self.root,old['id'],'linux',1,{'code':'COLLECTION_FAILED'})
         report=run(self.root,now=self.now,force=True)
         self.assertEqual(report['errors'],[])
         self.assertIn(old['id'],report['removed'])
         self.assertFalse(archive.exists())
         self.assertFalse(home.exists())
+        self.assertFalse(diagnostic.exists())
 
     def test_cleanup_can_remove_exact_id_zip_without_manifest(self):
         old=self.job(ended=self.now-46*86400)

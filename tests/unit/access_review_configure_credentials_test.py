@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from core.secret_store import SecretStoreError
+from services.access_review_v1 import ad_vault
 from services.access_review_v1 import configure_credentials as cli
 
 
@@ -15,6 +16,9 @@ class ConfigureCredentialsTest(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         store.path = Path(folder.name) / 'scoped.json'
+        legacy = Mock()
+        legacy.path = Path(folder.name) / 'absent-legacy.json'
+        self.enterContext(patch.object(ad_vault, 'JsonSecretStore', return_value=legacy))
 
     def run_gui(self, system, credentials, store):
         self.configure_mock_path(store)
