@@ -235,6 +235,49 @@ SQL na aplicacao e nao exige reinicio da web.
 
 ### Pendencias antes da ativacao
 
+O ensaio nativo dos consumidores foi concluido no banco isolado acima: cadastro
+na revisao 2, tres snapshots por execucao, disputa de primeiro pin confirmada e
+83 outras tabelas preservadas. Este banco agora contem dados sinteticos;
+**nao repetir nele os scripts que exigem destino inicialmente vazio**.
+
+### Levantamento das configuracoes anteriores ao corte
+
+`audit_access_review_legacy_configuration.py` consulta somente IDs, estados e
+ponteiros `collection_home` do historico SQL, em transacao somente leitura. Para
+cada UUID, examina apenas os seis nomes conhecidos de configuracao nas pastas
+de coleta/recuperacao. Nao le documentos, manifests, modelos, evidencias ou
+cofre das ferramentas. Ponteiros fora da raiz, com travessia ou sem o UUID
+correspondente nao sao seguidos; links e reparse points sao rejeitados.
+Os arquivos encontrados sao validados e lidos duas vezes integralmente.
+
+```powershell
+& {
+    $ErrorActionPreference = 'Stop'
+    if ($env:COMPUTERNAME -ne 'RIGEL') { throw 'Execute no Rigel.' }
+    Set-Location 'C:\Automacao'
+    git pull --ff-only origin main
+    if ($LASTEXITCODE -ne 0) { throw 'Atualizacao falhou.' }
+    $py = Join-Path (Get-Location).Path '.venv31410\Scripts\python.exe'
+    & $py -B -X utf8 scripts/database/audit_access_review_legacy_configuration.py
+    if ($LASTEXITCODE -ne 0) { throw 'Levantamento nao confirmado. Envie o retorno.' }
+}
+```
+
+O resultado contem contagens, nunca IDs, caminhos ou valores das configuracoes.
+`levantamento_concluido` confirma a realizacao do levantamento, nao a aprovacao
+de todas as copias: observar tambem origens nao confirmadas/alteradas, IDs
+invalidos e execucoes sem configuracao identificada. Nao compara integralmente
+origens concorrentes nem atribui revisao SQL a arquivos anteriores ao SQL.
+Ausencia de copia nao autoriza preencher com a configuracao atual. O levantamento
+nao e um snapshot atomico entre arquivos e SQL, nem pausa escritores.
+
+Os assistentes `setup.initialize` e `rigel_test.prepare` passam a validar o SQL
+quando selecionado e deixam de criar exemplos JSON das seis configuracoes.
+Sem selecao SQL, seu comportamento legado permanece. Os exports por execucao
+continuam derivados do snapshot SQL. Edicoes manuais de JSON nao alteram o SQL;
+o adaptador `save` existente usa revisao esperada (CAS). A interface operacional
+de edicao e a limpeza transacional dos snapshots ainda precisam ser fechadas.
+
 Ainda conferir os escritores de configuracao e bloquear/encaminhar suas escritas
 para SQL; recuperar snapshots das execucoes anteriores ao corte sem inventar
 valores; definir a limpeza dos snapshots em conjunto com a retencao existente;

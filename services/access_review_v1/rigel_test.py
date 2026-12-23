@@ -67,6 +67,10 @@ class TestMouseActivity:
 def prepare(root):
     """Não lê nem copia configurações, cofre ou resultados de C:\\Automacao."""
     from .settings import DATA_ROOT
+    from services import access_review_configuration_storage as configurations
+    if configurations.enabled():
+        configurations.snapshot(DATA_ROOT)
+        return DATA_ROOT
     DATA_ROOT.mkdir(parents=True, exist_ok=True)
     config_dir = DATA_ROOT / 'config'
     config_dir.mkdir(exist_ok=True)
