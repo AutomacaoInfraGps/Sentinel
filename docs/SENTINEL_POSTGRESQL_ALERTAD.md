@@ -95,3 +95,62 @@ directory e commands foram lidos; seus estados anteriormente agrupados como
 outros precisam da classificacao corrigida. Outro candidato V2 schema 1 tambem
 foi encontrado, sem provar que esteja ativo. Nao somar, fundir ou eliminar essas
 fontes. As contagens sao de snapshots separados; sua diferenca nao mede backlog.
+
+## Leitura leve confirmada e primeiro ensaio V1
+
+O retorno de 23/12 as 18:47 UTC confirmou a leitura dos oito bancos presentes.
+No V2 configurado, os contadores declararam recent=0 e recovery=26.825;
+nao foram recontados nem equivalem a entregas externas pendentes. O outbox de
+effects e interno. Nao disparar seus registros como mensagens Teams/email.
+O V1 continuou com 42 eventos/aliases, 210 entregas sent e um checkpoint.
+
+A primeira carga isolada e exclusivamente do V1. Nao voltar a repetir o
+levantamento completo dos bancos maiores para iniciar esta etapa:
+
+```powershell
+& {
+    $ErrorActionPreference = 'Stop'
+    Set-Location 'C:\Automacao'
+    git pull --ff-only origin main
+    if ($LASTEXITCODE -ne 0) { throw 'Atualizacao falhou.' }
+    & '.\scripts\database\rehearse_alertad_v1.ps1'
+}
+```
+
+Execute como a conta Windows da web. O script primeiro cria uma pasta restrita
+em E:\Sentinel\PostgreSQL\backups, le somente a fonte V1 declarada no console e
+grava alertad-v1.json. As 12 tabelas, seus 102 campos, ordem original e contador
+de operational_occurrences pertencem a uma unica transacao SQLite somente
+leitura. A copia integral e relida/comparada antes de pedir ENSAIAR. Nao exponha
+o JSON integral: ele contem contas, textos, bookmarks e tokens operacionais.
+
+A leitura exige schema 7 exatamente compativel, recusa tabelas/colunas extras,
+tipos nao representaveis, NUL, chaves nulas/duplicadas e referencias orfas; nao
+normaliza valores para fazer a carga passar. Limites: 100 mil linhas no total,
+4 MiB por campo textual, 64 MiB serializados, dois segundos de leitura e 250 ms
+de lock. Falha preserva a fonte; nao iniciar worker para gerar um snapshot.
+
+Depois de ENSAIAR, use a senha SQL de sentinel_admin nos prompts PostgreSQL.
+O contexto e validado em 127.0.0.1:5433 e E:\Sentinel\PostgreSQL\data. O script
+cria um banco novo a partir de template0, restringe CONNECT e aplica 058 somente
+nele. O SQL recusa sentinel, Aegis e nomes fora do padrao de ensaio. Nao altera
+roles globais nem restaura dump de producao sobre um banco existente.
+
+O modelo possui 12 tabelas normalizadas e uma linha de controle. Os campos
+temporais permanecem textos originais, sem conversao/inferencia de fuso; textos
+usam collation C e o banco e UTF8. source_order preserva a ordem/rowid original;
+o maior identificador de ocorrencias continua preservado mesmo se a linha que
+o utilizou tiver sido removida no SQLite. Mensagens/JSON textuais nao viram jsonb.
+
+sentinel_collector utiliza sua credencial SQL DPAPI existente para inserir e
+reler os valores integrais, inclusive via RETURNING, na mesma transacao. A carga
+e revertida explicitamente, as 13 tabelas sao conferidas vazias apos rollback e
+o isolado/copia restrita sao mantidos. Nao ha commit de dados, selecao de backend,
+pausa/reinicio de tarefas, consulta AD ou envio de alertas. Falha exige conferir
+a etapa, sem repetir automaticamente ou eliminar os artefatos.
+
+Este teste prova transporte e comparacao do modelo. Nao prova o runtime SQL:
+coletores, claims/retentativas, concorrencia, cursores, notificacoes e telas V1
+ainda precisam de adaptacao e ensaios. Permissoes atuais do modelo isolado sao
+SELECT/INSERT, sem UPDATE/DELETE para collector. Ativacao em producao nao esta
+disponivel nesta etapa. V2 e seu estado de recuperacao ficam preservados.
