@@ -154,3 +154,60 @@ coletores, claims/retentativas, concorrencia, cursores, notificacoes e telas V1
 ainda precisam de adaptacao e ensaios. Permissoes atuais do modelo isolado sao
 SELECT/INSERT, sem UPDATE/DELETE para collector. Ativacao em producao nao esta
 disponivel nesta etapa. V2 e seu estado de recuperacao ficam preservados.
+
+## Modelo 058 confirmado no Rigel e nucleo SQL isolado
+
+O retorno nativo confirmou transporte integral das 12 tabelas/102 campos,
+42 eventos, 42 aliases, 210 entregas sent e um checkpoint. RETURNING e SELECT
+conferiram, os dados foram revertidos e as 13 tabelas do isolado ficaram vazias.
+Origem mantida: sentinel_alertad_v1_rehearsal_20261223_160729_897; copia restrita
+em alertad-v1-rehearsal-20261223_160729_897. Nao repetir a captura/carga 058.
+
+O proximo teste usa uma copia **nova** desse isolado vazio, nao os dados reais:
+
+```powershell
+& {
+    $ErrorActionPreference = 'Stop'
+    Set-Location 'C:\Automacao'
+    git pull --ff-only origin main
+    if ($LASTEXITCODE -ne 0) { throw 'Atualizacao falhou.' }
+    & '.\scripts\database\rehearse_alertad_v1_core.ps1' `
+        -SourceDatabase 'sentinel_alertad_v1_rehearsal_20261223_160729_897'
+}
+```
+
+Use a conta Windows da web e a senha SQL sentinel_admin nos prompts. O wrapper
+confere a instancia/isolado original em transacao somente leitura e exige todas
+as tabelas 058 vazias. Cria sentinel_alertad_v1_core_<data_hora>, restringe seu
+acesso e aplica 059 somente nessa copia. Nao altera o isolado 058 nem producao,
+nao acessa o SQLite original e nao habilita/para tarefas. Falha preserva ambos
+os isolados, sem retry automatico ou exclusao de artefatos.
+
+IsolatedV1Core reutiliza as regras/DTOs atuais de EventStore para um conjunto
+explicito de operacoes: admissao/idempotencia, aliases, snapshot, checkpoint CAS,
+fila pendente/bloqueada, claim, conclusao por token, abandono/recuperacao incerta,
+seis tentativas, ocorrencias e resolucao. Nenhum EventStore SQLite e instanciado.
+As consultas sao mapeadas para 24 templates PostgreSQL fechados e parametrizados;
+qualquer SQL novo ou fora do contrato e recusado. Os testes verificam que o
+registro continua correspondendo ao codigo de regras reutilizado.
+
+Cada chamada usa transacao propria. Escritas travam a linha de controle com
+FOR UPDATE, preservando o escritor serial do V1; leituras usam snapshot
+REPEATABLE READ/READ ONLY. O lock nao envolve rede: claim confirma antes de
+qualquer entrega, e este ensaio nao possui notificador. Counters transacionais
+atribuem source_order e occurrence_id sem reinicializar identificadores. Falha
+de confirmacao de commit e reportada como incerta e nao e repetida.
+
+O ensaio nativo usa eventos XML sinteticos versionados e duas conexoes para
+disputar admissao, checkpoint e claim. Confere rollback de evento+checkpoint,
+token incorreto, sent nao reenfileirado, seis falhas/ocorrencia atomica, prazo
+incerto preservado apos recuperacao sem executor ativo e contador sintetico
+alto com lacuna de conflito. Nao consulta AD/Event Log, chama Teams/email nem
+mata um processo real. Os dados sinteticos ficam confirmados somente na nova
+copia para conferencia. A credencial SQL collector existente e utilizada.
+
+Esse nucleo **nao e o runtime V1 completo**. Faltam autenticacoes, rotinas de
+bloqueio, demais diagnosticos/leitores, integracao do worker e da web, prova do
+lock exclusivo do processo e ativacao. Nao ha factory padrao, seletor SQL,
+fallback ou caminho de producao: o construtor exige nome de isolado core e uma
+factory de conexao explicita. O modelo 059 e o nucleo recusam o banco sentinel.
