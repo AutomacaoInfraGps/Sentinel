@@ -59,8 +59,9 @@ def validate(bundle):
     return deepcopy(bundle)
 
 
-def live_bundle(repo,*,root=storage.DATA_ROOT):
-    require(not storage.enabled())
+def live_bundle(repo,*,root=storage.DATA_ROOT,require_legacy=True):
+    require(type(require_legacy) is bool)
+    if require_legacy:require(not storage.enabled())
     with repo.cursor() as cursor:before=metadata(cursor)
     master=simulation.read_sources(root)
     old=historical.collect(root,before['jobs'],before['executions'])
