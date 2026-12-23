@@ -247,7 +247,71 @@ def open_grafana_users(page) -> None:
             ["[role='tab']:has-text('Organization users')", "a:has-text('Organization users')"],
             "Organization users",
         ).click()
-    first_visible(page, ["table", "[role='table']", "[data-testid*='user']"], "lista de usuários do Grafana")
+
+
+GRAFANA_LOGIN_HEADER = re.compile(r'^(login|username|usuário|usuário\/login)$', re.I)
+
+
+def extract_grafana_table(table) -> list[dict[str, str]]:
+    return table.evaluate(
+        """(table, loginPattern) => {
+            const tableSelector = 'table,[role=table],[role=grid]';
+            const own = (node, selector) => [...node.querySelectorAll(selector)]
+                .filter(e => e.closest(tableSelector) === table);
+            const text = cell => {
+                const select = cell.querySelector('select');
+                const value = select ? [...select.selectedOptions].map(option => option.label).join(' ') : cell.innerText;
+                return (value || '').replace(/\\s+/g, ' ').trim();
+            };
+            const rows = own(table, 'tr,[role=row]');
+            const headerRow = rows.find(row => own(row, 'th,[role=columnheader]').length);
+            if (!headerRow) return [];
+            const headers = own(headerRow, 'th,[role=columnheader]').map(text);
+            const login = new RegExp(loginPattern, 'i');
+            const loginColumn = headers.findIndex(name => login.test(name));
+            if (loginColumn < 0) return [];
+            return rows.flatMap(row => {
+                if (row === headerRow || !row.getClientRects().length ||
+                    row.closest('[hidden],[aria-hidden=true],[aria-busy=true]')) return [];
+                const cells = own(row, 'td,[role=cell],[role=gridcell]').map(text);
+                if (cells.length !== headers.length || !cells[loginColumn]) return [];
+                return [Object.fromEntries(headers.flatMap((name, i) => name ? [[name, cells[i]]] : []))];
+            });
+        }""",
+        GRAFANA_LOGIN_HEADER.pattern,
+    )
+
+
+def collect_grafana_users(page, output, *, timeout_seconds, capture=screenshot):
+    header = page.locator('th,[role=columnheader]').filter(has_text=GRAFANA_LOGIN_HEADER)
+    candidates = page.locator("table:visible, [role='table']:visible, [role='grid']:visible").filter(
+        has=header)
+
+    def get_table():
+        scoped = page.get_by_role('tabpanel').locator(candidates)
+        tables = scoped if scoped.count() else candidates
+        count = tables.count()
+        if count > 1:
+            raise RuntimeError('Mais de uma lista de usuários visível no Grafana.')
+        return tables.first if count else None
+
+    deadline = time.monotonic() + timeout_seconds
+    while time.monotonic() < deadline:
+        table = get_table()
+        if table is not None and extract_grafana_table(table):
+            break
+        time.sleep(.2)
+    else:
+        raise RuntimeError('A lista de usuários do Grafana não apresentou linhas legíveis no tempo previsto.')
+
+    def current_table():
+        table = get_table()
+        if table is None:
+            raise RuntimeError('A lista de usuários do Grafana deixou de estar visível.')
+        return table
+
+    return collect_users(page, current_table, extract_grafana_table, capture,
+                         output, 'p023', align_header=True)
 
 
 def scroll_grafana_bottom(page) -> None:
@@ -419,9 +483,9 @@ def main() -> None:
             publish_progress('linux_grafana_users', 52)
             open_grafana_users(page)
             publish_progress('linux_grafana_pages', 62)
-            result["usuarios_grafana"], grafana_evidence = collect_users(
-                page, lambda: first_visible(page, ["table", "[role='table']"], "usuários do Grafana"),
-                extract_table, screenshot, output, "p023", align_header=True)
+            step = "leitura da lista de usuários do Grafana"
+            result["usuarios_grafana"], grafana_evidence = collect_grafana_users(
+                page, output, timeout_seconds=timeout / 1000)
             result["capturas"].extend(str(output / name) for name in grafana_evidence)
             publish_metric(current_system, 'finish')
             result['metadados_documento']['fim'] = datetime.now().astimezone().isoformat(timespec='seconds')
