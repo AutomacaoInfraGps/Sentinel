@@ -19,15 +19,13 @@ def manual_refresh_data(config, *, authorized, request_id=None, environ=None, no
     settings = AlertADNotificationSettings.from_external_config(config, environ=environ)
     if not settings.enabled:
         return {'status': 'disabled'}
-    if refresh_backend is not None:
-        return refresh_backend(settings.database_path,request_id=request_id,now=now)
-    if request_id is not None:
-        return refresh_status(settings.database_path, request_id, now=now)
-    return request_refresh(settings.database_path, now=now)
+    if refresh_backend is None:
+        from services.alertad_v1_storage import refresh as refresh_backend
+    return refresh_backend(settings.database_path,request_id=request_id,now=now)
 
 
 def monitor_data(config, *, authorized, sid=None, offset=0, limit=20,
-                 reader_factory=SentinelAlertReader, environ=None, now=None):
+                 reader_factory=None, environ=None, now=None):
     if not authorized:
         raise PermissionError('Acesso não autorizado')
     from services import alertad_v2_bridge as v2
@@ -41,6 +39,8 @@ def monitor_data(config, *, authorized, sid=None, offset=0, limit=20,
     settings = AlertADNotificationSettings.from_external_config(config, environ=environ)
     if not settings.enabled:
         return {'enabled': False, 'accounts': [], 'alerts': [], 'has_more': False}
+    if reader_factory is None:
+        from services.alertad_v1_storage import reader as reader_factory
     reader = reader_factory(settings.database_path)
     if sid is not None:
         # Somente contas habilitadas no escopo podem ser consultadas pela tela.
