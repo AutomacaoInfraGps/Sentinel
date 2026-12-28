@@ -135,6 +135,13 @@ num comando. Nao reconta milhoes de linhas na origem ativa nem importa seu histo
 para testar tipos. Contratos e comando estao em
 [SENTINEL_POSTGRESQL_ALERTAD_V2.md](SENTINEL_POSTGRESQL_ALERTAD_V2.md).
 
+O modelo V2 foi confirmado no Rigel: 29 tabelas/135 colunas, transporte streaming
+revertido e isolado vazio `sentinel_alertad_v2_model_20261228_104901_436`. Nao
+repetir esse ensaio. O proximo pacote ensaia o nucleo de captura/checkpoint/filas
+somente numa nova copia sintetica; nao e runtime completo nem ativacao. A conta
+Windows do worker V2 difere da web e seu acesso SQL deve ser validado antes do
+corte, preservando os acessos AD atuais.
+
 A fonte de firmware no Rigel foi conferida: dez agendamentos encerrados e dez
 tentativas, sem rascunhos, jobs ativos ou blobs de senha retidos naquele snapshot.
 A preparacao de 051 e a simulacao correspondente estao em
