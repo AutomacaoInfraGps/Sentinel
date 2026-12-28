@@ -101,3 +101,70 @@ diretorio/mailbox, estado de health/publicacao e escopo; conferir concorrencia,
 recovery e reinicio. Depois, copia fresca/backup, carga e releitura integral,
 selecao vinculada ao root efetivo, corte e aceite de UI/jobs. V1 continua SQL e
 V2 continua funcional durante esses passos. Este modelo nao e ativacao de V2.
+
+## Modelo confirmado no Rigel em 28/12
+
+O retorno confirmou os quatro schemas (29 tabelas/135 colunas), root/perfil
+integrated e codigo de entrada concordantes com a web. O teste de streaming
+sintetico passou com rollback, mantendo vazio o isolado
+`sentinel_alertad_v2_model_20261228_104901_436`. Nao repetir esse modelo.
+Os arquivos reais somavam 16.578.342.912 bytes. Highwater 8.369.965 nao e uma
+contagem de eventos; recent=0/recovery=186 eram contadores declarados pelo
+produtor, sem reconto do historico. A transferencia real ainda nao ocorreu.
+
+A conta Windows da tarefa V2 difere da web. Nao trocar essa conta para facilitar
+o corte: conferir seu ambiente e acesso ao cofre SQL proprio antes da ativacao,
+preservando os acessos AD existentes. Dois processos candidatos nao demonstram
+dois workers duplicados; podem pertencer ao mesmo conjunto de processos. O
+ambiente/modulos efetivamente carregados ainda nao foram comprovados.
+
+## Nucleo SQL de captura e filas: somente copia sintetica
+
+`services/alertad_v2_capture_sql.py` implementa os contratos de checkpoint,
+append, pendencias e ack com os DTOs do V2, sem abrir SQLite. Aceita apenas
+`sentinel_alertad_v2_core_<data_hora>` e exige sentinel_collector/5433 em cada
+transacao. Nao ha selecao de producao, importacao pelo worker nem fallback.
+
+Escritas usam READ COMMITTED e advisory lock transacional por captura; leituras
+usam snapshot REPEATABLE READ, READ ONLY. Eventos, checkpoint, fila, prioridade
+recent/recovery e contadores sao confirmados juntos. Replay do mesmo lote
+recupera recibo sem duplicar; identidade com evidencia diferente ou cursor
+antigo recusa todo o lote. Um erro depois da tentativa de commit e classificado
+como incerto e nao dispara repeticao automatica. O replay explicito e ensaiado
+para resolver uma perda sintetica do recibo apos commit.
+
+O allocator respeita o highwater importado mesmo acima do maior ingress_id e
+consome posicoes de duplicatas ignoradas como AUTOINCREMENT da origem. IDs
+ficam limitados a int64 e esgotamento reverte o lote. Leituras/ack sao limitados
+a 500 eventos; ack repetido nao decrementa novamente nem reenfileira evento.
+
+```powershell
+& {
+    $ErrorActionPreference = 'Stop'
+    Set-Location 'C:\Automacao'
+    git pull --ff-only origin main
+    if ($LASTEXITCODE -ne 0) { throw 'Atualizacao falhou.' }
+    & '.\scripts\database\rehearse_alertad_v2_capture_core.ps1' `
+        -TemplateDatabase 'sentinel_alertad_v2_model_20261228_104901_436'
+}
+```
+
+Usar a senha SQL sentinel_admin nos prompts. O wrapper confere template vazio
+com EXISTS/LIMIT 1, sem COUNT de payloads. Cria uma nova copia do modelo vazio,
+restringe CONNECT e aplica 064 somente nessa copia. O modelo aprovado permanece
+intacto. Fixtures sao confirmadas apenas no novo isolado, que e mantido.
+
+O ensaio cobre replay, conflito de checkpoint/evidencia, promocao de fila,
+rollback integral apos falha intermediaria, ack atomico/idempotente, recibo
+incerto, reabertura, recusa de recarga e disputa real entre conexoes PostgreSQL.
+Tambem admite o lote maximo de 500 eventos sinteticos e informa sua duracao,
+sem extrapolar esse resultado para o desempenho do historico real.
+As outras 23 tabelas de dados permanecem vazias. Fontes, tarefas e V1/V2 reais
+nao sao acessados ou reiniciados; nao ha consulta AD nem envio de alerta.
+
+Os testes locais comparam recibos, filas e highwater ao journal SQLite original
+e usam um double SQLite explicito para o transporte. Nao comprovam sintaxe,
+permissoes ou concorrencia PostgreSQL; essas provas dependem do retorno nativo.
+Recovery/streams, retencao, efeitos, diretorio, mailbox, web/health, escopo,
+integracao do worker e ativacao continuam pendentes. Nao declarar o runtime V2
+completo com base no nucleo de captura.
