@@ -20,8 +20,8 @@ autorizadas de persistencias fora dos dominios conferidos que ainda precisam mig
 | --- | --- | --- | --- |
 | Agendamentos e historico de firmware | 051 ativado em PostgreSQL exclusivo; 10 jobs/10 tentativas e listagem conferidos; arquivos anteriores preservados | Detalhes/tentativas e abertura dos logs ainda sem conferencia visual; nao repetir carga | Nao repetir flash; exclusao mutua; CORE/retry; revisao manual; retencao e DPAPI |
 | Revisao de Acessos | 052 ativado em PostgreSQL exclusivo em 18/12; fila/historico e comparacao integral conferidos; originais SQLite preservados | Em 21/12, acesso SQL/DPAPI confirmado na conta real do PAD; credenciais web cadastradas nessa conta. Configuracoes 054-057 ativadas em 23/12; revisao real e downloads aguardam teste do Jr. Manifests/controles permanecem pendentes | Admissao multiprocesso, prioridade mensal, cancelamento, autoria, evidencias, autorizacao de downloads e limpeza consistente |
-| AlertAD V1 | Rigel confirmou 058-062, selecao/carga final, deployment embutido e dependencias; producao permanece SQLite ate ativar | Ativacao com backup/copia fresca/carga unica e retomada sem repetir INSERT preparada; execucao e aceite de producao pendentes | Bookmarks, deduplicacao, claims incertos, concorrencia, limites de retentativas e continuidade |
-| AlertAD V2 | Leitura leve confirmou bancos configurados capture/effects/directory/commands; recovery declarado 26.825 e recent zero; tarefa indicada V2 executando | Preservar filas e distinguir outro candidato schema 1; confirmar configuracao efetiva dos workers antes do corte | Captura, correlacao, cursor, journal, recuperacao de falhas e leituras consistentes |
+| AlertAD V1 | Ativado no Rigel em 28/12: PostgreSQL exclusivo, 43 eventos/215 entregas sent, checkpoint e copia integral preservados; worker SQL, leitura Event Log, leitor web e HTTP confirmados | Nao repetir carga; acompanhar painel/sino e entregas habituais. Pasta alertad-v1-cutover-20261228_100441_995 | Bookmarks, deduplicacao, claims incertos, concorrencia, limites de retentativas e continuidade |
+| AlertAD V2 | Bancos capture/effects/directory/commands ainda SQLite; contrato atual 29 tabelas/135 colunas preparado e conferido localmente | Conferir schema/deployment configurados sem scan de historico e COPY/releitura/rollback sinteticos no novo isolado 063; runtime/corte ainda pendentes | Captura, correlacao, cursor, journal, recuperacao de falhas e leituras consistentes |
 | SofIA dentro do Sentinel | chat_requests.py e service_auth.py usam SQLite; audit.py grava arquivo | Configuracao efetiva de requisicoes, nonces, cursores e auditoria | Titularidade de requisicao, cancelamento, TTL, idempotencia e protecao antirreplay HMAC |
 | Permissoes regionais | Ativacao Rigel confirmada na revisao 1, comparacao integral, PostgreSQL exclusivo e HTTP 200. Pagina administrativa acessada | Conferir escopo/CRUD e desempenho apos correcao das leituras repetidas por requisicao. Nao repetir carga | AD, aprovacoes, autoria, auditoria e escopo por regional; indisponibilidade nunca pode ampliar acesso |
 | Manutencao AD V1 | PR 17 integrado; diario actions/outbox JSONL e entregas SQLite; modulo sem ativacao automatica | Identificar estado/configuracao e tarefas efetivamente ativados; nao iniciar rotinas para levantar dados | Intencao duravel, resultado incerto, protecao DC/RODC, destinatarios Infra e ausencia de reenvio |
@@ -112,6 +112,28 @@ worker; running=0 nao e suficiente para autorizar corte posterior.
    simplesmente voltar uma flag para SQLite antigo.
 
 ## Criterio de encerramento
+
+### Meta solicitada em 28/12: quarta-feira, 30/12/2026
+
+A ativacao V1 foi confirmada em producao e nao deve voltar para a fila de ensaios.
+O trabalho passa ao V2. A ordem de fechamento e: V2 (quatro bancos, escopo,
+health/publicacao e consumidores); SofIA (requisicoes/resultados/cursores, nonces
+e auditoria); manutencao AD (diario/outbox/entregas); controles/manifests restantes
+da Revisao de Acessos e diagnosticos privados de replicacao; configuracoes e
+demais persistencias operacionais classificadas. Fechar com auditoria ampliada,
+aceite dos fluxos e backup/restauracao do conjunto final. O teste real da Revisao
+de Acessos continua atribuido ao Jr; nao repetir sua carga para aguardar esse teste.
+
+Essa data e uma meta de execucao, nao evidencia de conclusao. A lista so diminui
+quando o retorno do Rigel confirma o corte e os leitores/escritores. Configuracoes,
+manifests e artefatos nao desaparecem do escopo por nao serem um SQLite. Excel SLA
+e segredos DPAPI continuam sendo as duas excecoes autorizadas. O auditor de 16
+fronteiras ainda precisa ser ampliado aos cortes adicionais antes do encerramento.
+
+O primeiro pacote V2 agrupa schema, deployment e ensaio de transporte por streaming
+num comando. Nao reconta milhoes de linhas na origem ativa nem importa seu historico
+para testar tipos. Contratos e comando estao em
+[SENTINEL_POSTGRESQL_ALERTAD_V2.md](SENTINEL_POSTGRESQL_ALERTAD_V2.md).
 
 A fonte de firmware no Rigel foi conferida: dez agendamentos encerrados e dez
 tentativas, sem rascunhos, jobs ativos ou blobs de senha retidos naquele snapshot.
