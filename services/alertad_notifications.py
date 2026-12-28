@@ -176,7 +176,7 @@ def load_alertad_notifications(
     *,
     authorized: bool,
     logger=None,
-    reader_factory=SentinelAlertReader,
+    reader_factory=None,
     environ: Mapping[str, str] | None = None,
     now=None,
 ) -> list[dict[str, object]]:
@@ -185,6 +185,8 @@ def load_alertad_notifications(
         return []
 
     try:
+        if reader_factory is None:
+            from services.alertad_v1_storage import reader as reader_factory
         from services import alertad_v2_bridge as v2
         root=v2.settings(environment_config,environ=environ)
         if root is not None:

@@ -21,5 +21,13 @@ from alertad.cli import main  # noqa: E402
 
 
 if __name__ == "__main__":
+    # The embedded launcher must never reopen the legacy database once either
+    # SQL marker exists, including a partial/corrupt selection. Standalone copies
+    # without Sentinel markers retain their original CLI.
+    import os
+    if any(os.path.lexists(SENTINEL_ROOT / 'instance' / name) for name in
+           ('alertad-v1-storage.json', 'alertad-v1-sql-only.json')):
+        from scripts.run_alertad_v1_sql import main as sql_main
+        raise SystemExit(sql_main())
     raise SystemExit(main())
 

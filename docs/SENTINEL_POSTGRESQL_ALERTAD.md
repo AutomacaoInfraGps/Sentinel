@@ -404,3 +404,67 @@ a validacao funcional completa das configuracoes.
 Esta conferencia fornece os dados de deployment para preparar selecao/carga final,
 backup, mudanca controlada do worker e aceitacao de producao. Nao ha reinicio,
 alteracao de tarefas, mudanca de backend ou fallback automatico nesta etapa.
+
+## Deployment confirmado e selecao final preparada
+
+O retorno do Rigel identificou uma tarefa V1 habilitada/executando, conta igual
+a web e launcher/wrapper embutidos no repositorio. Seus seis modulos conferem;
+database e settings literais estao presentes, e o database confere com a web.
+Dois processos Python apresentaram os mesmos parametros; isso isoladamente nao
+comprova dois workers (o redirector de virtualenv pode ter processo filho).
+Os candidatos desabilitados/divergentes nao sao a tarefa a ser migrada.
+Sob a conta do console, SQL foi confirmado. No alvo .venv31410, pywin32 312 e
+python-dotenv 1.1.1 foram instalados; win32evtlog, dotenv e psycopg importaram.
+
+A selecao explicita agora esta implementada, **sem marcadores em producao**:
+instance/alertad-v1-storage.json contem backend e origin; o marcador complementar
+instance/alertad-v1-sql-only.json contem version=1. Somente ambos ausentes mantem
+o caminho legado. Qualquer selecao parcial, invalida, com duplicatas, outra origem,
+maquina/modo divergente ou SQL indisponivel falha sem fallback local.
+Cada conexao SQL valida o recibo de origem em operacional.alertad_v1_cutover.
+As conexoes sao fixas para sentinel_collector, localhost/5433, banco sentinel e
+credencial DPAPI da identidade atual; nenhum endereco vem dos marcadores.
+
+Worker/CLI usam scripts/run_alertad_v1_sql.py com as regras originais do pacote
+via factories explicitas. O wrapper ganha -SentinelSql: conserva os argumentos
+operacionais e usa .venv31410 somente quando essa opcao for explicitamente passada
+na tarefa. O launcher embutido tambem recusa abrir SQLite quando qualquer marcador
+SQL existe. O CLI SQL permite worker, consultas, relatorio e ocorrencias; recusa
+init-db, parse, dry-run e initialize-at-end. Resolver ocorrencia exige exclusao
+contra o worker. Exportacao protege origem/aliases, marcadores e environment.json.
+Painel/sino/refresh escolhem o mesmo backend, com autorizacao e precedencia V2
+preservadas. A selecao nao habilita uma area ou rotina antes desabilitada.
+
+062 compoe, em uma transacao, os mesmos objetos/regras de 058-061 e acrescenta o
+recibo de origem. E gerado por tools/manual/build_alertad_v1_cutover_sql.py.
+Permite somente sentinel ou um isolado selection novo no data_directory Sentinel.
+Nao aplicar manualmente em producao. O transporte final preserva as doze tabelas,
+ordem original, highwater, textos, datas, checkpoints e estado de entregas. Confere
+RETURNING/SELECT completos e contador next_source_order acima da maior ordem em
+qualquer tabela. Exige destino vazio e exclusao transacional contra o worker;
+nao tenta novamente um commit sem confirmacao. O chamador controla a transacao.
+
+Conferir o caminho final **somente no novo isolado**, com dados sinteticos:
+
+```powershell
+& {
+    $ErrorActionPreference = 'Stop'
+    Set-Location 'C:\Automacao'
+    git pull --ff-only origin main
+    if ($LASTEXITCODE -ne 0) { throw 'Atualizacao falhou.' }
+    & '.\scripts\database\rehearse_alertad_v1_selection.ps1'
+}
+```
+
+Senha SQL sentinel_admin nos prompts. O wrapper verifica a instancia e cria
+template0 novo; aplica 062 somente nele. A selecao usa arquivos temporarios no
+processo do ensaio, sem alterar instance/ de producao. O teste confirma carga,
+proveniencia, contador, checkpoint anterior, CLI --once duas vezes sem repetir
+envio, leitores web padrao com selecao automatica e indisponibilidade sem SQLite.
+Event Log, diretorio e notificadores sao simulados; V2 usa fixture sem banco real.
+Nenhum job, entrega, pausa, tarefa ou marcador de producao e modificado.
+
+Continuam pendentes a confirmacao nativa deste caminho final e a ativacao real:
+backup, pausa da tarefa V1/web, copia fresca e comparacao integral, carga unica,
+selecao persistida, ajuste controlado da tarefa, retomada e aceite. O ensaio nao
+declara a migracao de producao concluida.

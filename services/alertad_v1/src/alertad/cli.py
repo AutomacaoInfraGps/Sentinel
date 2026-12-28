@@ -140,7 +140,9 @@ def _database_mode(args) -> str:
     return "dry_run" if getattr(args, "dry_run", False) else "production"
 
 
-def _existing_store(path: Path, *, mode: str, max_attempts: int = 6) -> EventStore:
+def _existing_store(path: Path, *, mode: str, max_attempts: int = 6, factory=None) -> EventStore:
+    if factory is not None:
+        return factory(path, database_mode=mode, max_delivery_attempts=max_attempts)
     if not path.exists():
         raise ValueError(f"Banco não encontrado: {path}")
     return EventStore(path, database_mode=mode, max_delivery_attempts=max_attempts)
@@ -249,12 +251,14 @@ def _run_worker(args, *, store_factory=None) -> int:
     return 0
 
 
-def main() -> int:
+def main(argv=None, *, store_factory=None, reader_factory=None) -> int:
     _configure_output_encoding()
-    args = _build_parser().parse_args()
+    args = _build_parser().parse_args(argv)
+    def existing_store(path, *, mode, max_attempts=6):
+        return _existing_store(path, mode=mode, max_attempts=max_attempts, factory=store_factory)
     try:
         if args.command in {'accounts', 'authentications', 'lockouts'}:
-            reader = SentinelAlertReader(args.database)
+            reader = (reader_factory or SentinelAlertReader)(args.database)
             if args.command == 'accounts':
                 rows = reader.list_accounts(limit=args.limit, offset=args.offset)
             else:
@@ -264,22 +268,22 @@ def main() -> int:
             print(json.dumps(rows, ensure_ascii=False))
             return 0
         if args.command == "init-db":
-            EventStore(args.database, database_mode=_database_mode(args))
+            (store_factory or EventStore)(args.database, database_mode=_database_mode(args))
             print(f"Banco inicializado: {args.database}")
             return 0
         if args.command == "report":
-            store = _existing_store(args.database, mode=_database_mode(args))
+            store = existing_store(args.database, mode=_database_mode(args))
             total = export_attention_report(store, args.output)
             print(f"Relatório exportado: {args.output} ({total} registro(s))")
             return 0
         if args.command == "status":
-            store = _existing_store(args.database, mode=_database_mode(args))
+            store = existing_store(args.database, mode=_database_mode(args))
             print(json.dumps(store.operational_status(), ensure_ascii=False, sort_keys=True))
             return 0
         if args.command == "diagnose":
             settings = Settings.load(args.settings)
             settings.validate_for_worker()
-            store = _existing_store(
+            store = existing_store(
                 args.database,
                 mode=_database_mode(args),
                 max_attempts=settings.max_delivery_attempts,
@@ -316,7 +320,7 @@ def main() -> int:
             print(format_alert(simulated, resolution))
             return 0
         if args.command == "occurrences":
-            store = _existing_store(args.database, mode=_database_mode(args))
+            store = existing_store(args.database, mode=_database_mode(args))
             if args.occurrence_command == "resolve":
                 changed = store.resolve_occurrence(args.occurrence_id)
                 print("Ocorrência resolvida." if changed else "Ocorrência não encontrada ou já resolvida.")
@@ -342,11 +346,11 @@ def main() -> int:
             )
             return 0
         if args.command == "worker":
-            return _run_worker(args)
+            return _run_worker(args, store_factory=store_factory)
 
         settings = Settings.load(args.settings) if args.settings else Settings()
         store = (
-            EventStore(
+            (store_factory or EventStore)(
                 args.database,
                 max_delivery_attempts=settings.max_delivery_attempts,
             )

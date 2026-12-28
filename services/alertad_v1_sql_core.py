@@ -1,7 +1,7 @@
-"""Inactive PostgreSQL core. Reuse V1 business rules, with closed SQL templates only.
+"""Shared PostgreSQL core with closed SQL templates and isolated defaults.
 
-This is not yet an EventStore replacement: worker/web integration, process
-locking and production selection remain deliberately absent.
+Production use requires the explicit selection/provenance wrapper in
+alertad_v1_storage; this base class still refuses the production database.
 """
 from contextlib import contextmanager
 import re
@@ -16,7 +16,7 @@ MAX_ID = 2**63 - 1
 class CoreError(RuntimeError):
     def __init__(self, code='indisponivel'):
         self.code = code
-        super().__init__('Nucleo SQL isolado nao confirmado (' + code + ').')
+        super().__init__('Estado SQL do AlertAD V1 nao confirmado (' + code + ').')
 
 
 class Row(dict):
@@ -98,8 +98,12 @@ class Connection:
 
 
 class IsolatedV1Core:
+    @classmethod
+    def _allowed_database(cls, database):
+        return isinstance(database, str) and DATABASE.fullmatch(database) is not None
+
     def __init__(self, database, *, connection_factory, database_mode='production', max_delivery_attempts=6):
-        if not isinstance(database, str) or not DATABASE.fullmatch(database):
+        if not self._allowed_database(database):
             raise CoreError('banco_nao_isolado')
         if type(max_delivery_attempts) is not int or max_delivery_attempts != 6:
             raise ValueError('O contrato V1 exige seis tentativas.')

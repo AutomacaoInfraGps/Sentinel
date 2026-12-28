@@ -14,13 +14,22 @@ param(
     [string]$LogFile = "logs\alertad.jsonl",
     [switch]$DryRun,
     [switch]$Once,
-    [switch]$InitializeAtEnd
+    [switch]$InitializeAtEnd,
+    [switch]$SentinelSql
 )
 
 $ErrorActionPreference = "Stop"
 $projectRoot = Split-Path -Parent $PSScriptRoot
 $python = Join-Path $projectRoot ".venv\Scripts\python.exe"
 $launcher = Join-Path $projectRoot "alertad.py"
+if ($SentinelSql) {
+    $sentinelRoot = Split-Path -Parent (Split-Path -Parent $projectRoot)
+    if ($sentinelRoot -ine 'C:\Automacao' -or $DryRun -or $InitializeAtEnd) {
+        throw 'Contexto SQL do Sentinel divergente.'
+    }
+    $python = Join-Path $sentinelRoot '.venv31410\Scripts\python.exe'
+    $launcher = Join-Path $sentinelRoot 'scripts\run_alertad_v1_sql.py'
+}
 
 if (-not (Test-Path -LiteralPath $python -PathType Leaf)) {
     throw "Python do ambiente virtual não encontrado: $python"
