@@ -468,3 +468,76 @@ Continuam pendentes a confirmacao nativa deste caminho final e a ativacao real:
 backup, pausa da tarefa V1/web, copia fresca e comparacao integral, carga unica,
 selecao persistida, ajuste controlado da tarefa, retomada e aceite. O ensaio nao
 declara a migracao de producao concluida.
+
+## Selecao final confirmada no Rigel; ativacao do V1
+
+O Rigel confirmou 062/carga/selecao em
+sentinel_alertad_v1_selection_20261228_092943_661: checkpoint preservado, contador
+apos a maior ordem original, CLI reiniciado sem reenviar sent, painel/sino com
+selecao automatica e indisponibilidade sem SQLite. Preservar o isolado aprovado.
+
+O wrapper agora detecta qualquer marcador SQL na instalacao C:\Automacao e escolhe
+automaticamente .venv31410 e scripts/run_alertad_v1_sql.py. A tarefa existente
+conserva acao/argumentos, working directory, identidade, logon, elevacao e gatilhos;
+nao e registrada novamente nem recebe usuario/senha Windows. Uma selecao parcial
+continua falhando fechada. Sem marcadores, o comportamento anterior e preservado.
+
+Executar no PowerShell **elevado**, na conta Windows da web/V1:
+
+```powershell
+& {
+    $ErrorActionPreference = 'Stop'
+    Set-Location 'C:\Automacao'
+    git pull --ff-only origin main
+    if ($LASTEXITCODE -ne 0) { throw 'Atualizacao falhou.' }
+    & '.\scripts\database\activate_alertad_v1.ps1' `
+        -ReviewedDatabase 'sentinel_alertad_v1_selection_20261228_092943_661'
+}
+```
+
+O preflight identifica uma unica tarefa habilitada com o wrapper embutido e conta
+igual a web/console. Recusa wrappers/parametros dinamicos, comandos embutidos,
+dry-run, once, reset e argumentos desconhecidos/duplicados. Compara database ao
+configurado na web e valida settings/dependencias. Confere o isolado aprovado por
+leitura e exige ausencia de todos os quinze objetos de destino em producao.
+Exporta XMLs e plano da tarefa para pasta nova com ACL privada, sem exibir contas,
+argumentos, caminhos operacionais ou credenciais. Mostra contagens atuais antes
+do prompt ATIVAR SQL; outros escritores da origem precisam estar pausados.
+
+Apos confirmar: cria/valida backup SQL atual; desabilita/para somente V1 e web;
+espera parada; verifica ausencia do listener 5000 e acao/identidade originais.
+Adquire o lock de arquivo legado, sem criar EventStore/migrar SQLite, e congela
+as doze tabelas/contador em frozen.json privado. Um processo orfao que conserve
+o lock impede a carga; nenhum processo e encerrado por um filtro generico.
+O arquivo SQLite, seus estados/claims/prazos incertos e todos os isolados sao
+preservados. Nao se prometem entregas exatamente uma vez quando um envio externo
+ja iniciado tem resultado incerto; conserva-se o protocolo de reconciliacao V1.
+
+062 e aplicado em uma transacao. A carga exige destino vazio e tenta commit
+uma unica vez, com pausa/origem conferidas antes e depois dos INSERTs. Falha
+antes do commit reverte todas as tabelas. Perda de confirmacao de commit (inclusive
+falha posterior de limpeza) nunca provoca nova carga automatica. A selecao so
+ocorre apos comparar integralmente SQL/copia/origem ainda pausada. Instala os
+marcadores complementares sem sobrescrever valores divergentes e valida a origem
+do recibo SQL. Os backups e XMLs permanecem na pasta alertad-v1-cutover emitida.
+
+Na retomada, o worker SQL publica em runtime_metadata somente instante, geracao
+do lock e resultado da leitura local do Event Log. O SDK SQLite nao recebe esse
+comportamento: o callback existe apenas no store selecionado. O teste de saude
+exige lock real em pg_locks, geracao correspondente, leitura bem-sucedida ha no
+maximo 120 segundos, leitor web SQL e HTTP 200. Uma tarefa Running, um heartbeat
+de geracao anterior ou uma leitura falhada nao confirmam saude. A checagem nao
+envia notificacao de teste nem consulta bancos V2; o worker retomado continua as
+coletas/entregas habituais sob as mesmas configuracoes.
+
+Falha preserva a etapa e pasta e nao restaura SQLite automaticamente. -Retomar
+-BackupDirectory <pasta emitida> e reservado para conferencia orientada: nunca
+aplica DDL nem chama apply. Antes da primeira partida compara integralmente a
+carga ja existente e pode completar marcadores identicos; depois da partida
+valida recibo/selecao atuais e retoma SQL sem substituir dados que avancaram.
+Se o commit nao ocorreu, a retomada falha em vez de importar silenciosamente.
+Nao remover marcadores nem repetir o comando inicial apos erro.
+
+Ainda conferir no navegador o painel/sino e acompanhar as entregas reais normais
+antes de declarar aceite do V1. V2 continua na persistencia anterior; sua migracao
+nao e concluida por esta ativacao. Excel/DPAPI continuam nas excecoes autorizadas.

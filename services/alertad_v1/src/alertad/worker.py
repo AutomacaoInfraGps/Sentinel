@@ -520,15 +520,22 @@ class AlertWorker:
             activity += self.ingest_available()
         except EventLogReadError as exc:
             self.metrics.source_failures += 1
+            self._report_collection(False)
             LOGGER.error(
                 "event_source_read_failed reason_code=%s windows_error=%s",
                 exc.reason_code,
                 exc.windows_error,
             )
             raise
+        self._report_collection(True)
         activity += self.dispatch_due()
         activity += self.run_maintenance()
         return activity
+
+    def _report_collection(self, succeeded: bool) -> None:
+        report = getattr(self.store, 'record_collection_status', None)
+        if callable(report):
+            report(succeeded)
 
     def run_maintenance(self) -> int:
         checks = 0
@@ -613,8 +620,10 @@ class AlertWorker:
             try:
                 while not stop_event.is_set():
                     database_busy = False
+                    collection_ok = False
                     try:
                         self.ingest_available(stop_event)
+                        collection_ok = True
                     except EventLogReadError as exc:
                         self.metrics.source_failures += 1
                         LOGGER.error(
@@ -630,6 +639,8 @@ class AlertWorker:
                         # retrying the event without advancing an uncommitted one.
                         self._record_database_busy(exc, phase="ingestion")
                         database_busy = True
+                    if not database_busy:
+                        self._report_collection(collection_ok)
                     if not stop_event.is_set() and not database_busy:
                         try:
                             self.run_maintenance()

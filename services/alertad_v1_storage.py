@@ -124,7 +124,16 @@ class SelectedCore(SelectionScope, IsolatedV1Core):
 
 
 class SelectedWorker(SelectionScope, IsolatedWorkerStore):
-    pass
+    def record_collection_status(self, succeeded):
+        from datetime import datetime, timezone
+        from services.alertad_v1.src.alertad.manual_refresh import write
+        if type(succeeded) is not bool or self._lease is None or self._lease.token is None:
+            raise CoreError('worker_lock_ausente')
+        with self._connection(immediate=True) as connection:
+            write(connection, 'alertad:worker:collection:v1', {
+                'at':datetime.now(timezone.utc).isoformat(), 'ok':succeeded,
+                'epoch':self._lease.token[0],
+            })
 
 
 def store(path, *, worker=False, **kwargs):
