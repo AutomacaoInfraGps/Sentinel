@@ -356,3 +356,51 @@ persistida, bootstrap efetivo, tarefas, credenciais da identidade do worker,
 carga final/backup e aceite de producao continuam pendentes. Git pull nao atualiza
 automaticamente uma instalacao standalone externa do AlertAD. Nenhum script
 desta etapa altera tarefas, cofre de ferramentas ou o backend de producao.
+
+## Worker/web 061 confirmados; conferir deployment antes da troca
+
+O Rigel confirmou o ensaio completo em
+sentinel_alertad_v1_runtime_20261228_082201_937: CLI, worker continuo/shutdown,
+disputa com outro processo, perda de sessao e geracao antiga, monitor, sino,
+feed com V2 falso e refresh concorrente sem novo envio. Nao repetir este ensaio.
+Esse resultado nao selecionou PostgreSQL em producao.
+
+Antes de montar a acao final da tarefa, executar somente a conferencia abaixo:
+
+```powershell
+& {
+    $ErrorActionPreference = 'Stop'
+    Set-Location 'C:\Automacao'
+    git pull --ff-only origin main
+    if ($LASTEXITCODE -ne 0) { throw 'Atualizacao falhou.' }
+    & '.\scripts\database\audit_alertad_v1_deployment.ps1'
+}
+```
+
+Usar a conta Windows da web. Nao pede senha, nao cria banco nem carrega novamente
+os dados. A credencial SQL existente e usada somente para confirmar por SELECT
+a identidade sentinel_collector no banco sentinel/5433, sob a conta do console.
+Isso nao comprova acesso SQL sob outra identidade do worker.
+
+O script le tarefas candidatas V1 e comandos de processos Python locais; exclui
+candidatos V2 e nao executa os comandos encontrados. O inventario bruto passa
+apenas por memoria/stdin e nao e salvo ou exportado. O retorno possui apenas
+indicadores: conta da tarefa comparada com console, estado, launcher/wrapper
+reconhecido, database literal comparado ao configurado na web, seis modulos
+comparados com a copia do repositorio (ignorando apenas CRLF), presenca de
+arquivos declarados, JSON de settings estruturalmente objeto e dependencias do
+Python alvo. Conteudo de arquivos Graph/ambiente do worker nao e lido; somente
+metadados de existencia. Configuracao web e settings nao sao exportados.
+
+Nomes/caminhos/argumentos, hashes, contas, segredos, eventos e bookmarks nao sao
+exportados. Arquivos de codigo/settings tem limite de 1 MiB; leituras de conteudo
+recusam UNC, expansoes de variaveis e componentes reparse. Wrappers personalizados,
+caminhos relativos e comandos dinamicos ficam nao identificados; nao se infere
+que usariam os defaults. Nao se associa tarefa a processo somente pelo nome.
+O ambiente efetivo de um processo ja iniciado, contexto Graph e sua identidade
+ainda precisam ser preservados na preparacao da troca. JSON objeto nao equivale
+a validacao funcional completa das configuracoes.
+
+Esta conferencia fornece os dados de deployment para preparar selecao/carga final,
+backup, mudanca controlada do worker e aceitacao de producao. Nao ha reinicio,
+alteracao de tarefas, mudanca de backend ou fallback automatico nesta etapa.
