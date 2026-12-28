@@ -5318,6 +5318,7 @@ def _mapa_projetar_firewalls_leitura(payload, *, audit_surface):
     from services.firewall_reader import project_records
     from services.firewall_observation_repository import FirewallObservationError
     from services import firewall_observation_storage
+    changed = False
     if firewall_observation_storage.enabled():
         from services.firewall_reader import project_primary_groups
         eligible = {item['codigo']: item.get('firewalls') or []
@@ -5328,8 +5329,9 @@ def _mapa_projetar_firewalls_leitura(payload, *, audit_surface):
         projected = project_primary_groups(eligible, operational=True)
         for item in payload.get('regionais') or []:
             if item.get('codigo') in projected:
+                changed = changed or item.get('firewalls') != projected[item['codigo']]
                 item['firewalls'] = projected[item['codigo']]
-        return
+        return changed
 
     for regional in payload.get('regionais') or []:
         code = regional.get('codigo')
@@ -5342,13 +5344,16 @@ def _mapa_projetar_firewalls_leitura(payload, *, audit_surface):
             continue
         try:
             # Concordance-only validation preserves map-derived status and license evidence.
-            regional['firewalls'] = project_records(
+            projected = project_records(
                 items, regional=code, operational=True, audit_surface=audit_surface,
             )
+            changed = changed or projected != items
+            regional['firewalls'] = projected
         except FirewallObservationError:
             raise
         except Exception:
             continue
+    return changed
 
 
 def _mapa_projetar_antenas_leitura(payload, *, audit_surface):
@@ -5500,14 +5505,14 @@ def _mapa_filtrar_payload_leitura(payload, *, audit_surface='mapa'):
             changed = True
     switches_changed = _mapa_projetar_switches_leitura(filtered, audit_surface=audit_surface)
     links_changed = _mapa_projetar_links_leitura(filtered, audit_surface=audit_surface)
-    _mapa_projetar_firewalls_leitura(filtered, audit_surface=audit_surface)
+    firewalls_changed = _mapa_projetar_firewalls_leitura(filtered, audit_surface=audit_surface)
     antennas_changed = _mapa_projetar_antenas_leitura(filtered, audit_surface=audit_surface)
-    if changed or switches_changed or links_changed or admins_changed:
+    if changed or switches_changed or links_changed or admins_changed or firewalls_changed:
         _mapa_recalcular_regionais({item['codigo']: item for item in filtered.get('regionais') or []})
     elif antennas_changed:
         _mapa_recalcular_regionais({item['codigo']: item for item in filtered.get('regionais') or []
                                    if item['codigo'] in antennas_changed})
-    if changed or switches_changed or links_changed or antennas_changed or admins_changed:
+    if changed or switches_changed or links_changed or antennas_changed or admins_changed or firewalls_changed:
         filtered = filter_map_payload(filtered, groups, available_regionals)
     try:
         from services import wlan_reader
@@ -9336,7 +9341,18 @@ def _carregar_cache_dashboard(nome, ttl_seconds=None):
     if nome == 'firewalls':
         from services import firewall_observation_storage
         if firewall_observation_storage.enabled():
-            return firewall_observation_storage.read(PROJECT_ROOT / 'output/dashboard_firewalls_cache.json').payload
+            dados = firewall_observation_storage.read(PROJECT_ROOT / 'output/dashboard_firewalls_cache.json').payload
+            if ttl_seconds is not None:
+                try:
+                    atualizado_dt = datetime.fromisoformat(str(dados.get('atualizado_em') or ''))
+                    if atualizado_dt.tzinfo is not None:
+                        atualizado_dt = atualizado_dt.astimezone().replace(tzinfo=None)
+                    idade = (datetime.now() - atualizado_dt).total_seconds()
+                    if not 0 <= idade <= ttl_seconds:
+                        return None
+                except (ValueError, TypeError):
+                    return None
+            return dados
     if nome == 'admins':
         from services import admin_observation_storage
         if admin_observation_storage.enabled():

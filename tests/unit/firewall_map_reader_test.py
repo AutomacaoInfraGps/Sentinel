@@ -172,6 +172,41 @@ class FirewallMapReaderTest(unittest.TestCase):
         self.assertTrue(result['regionais'][0]['alertas'])
         self.assertEqual(reader.read_audit_snapshot()['por_superficie']['mapa']['fontes']['postgresql'], 1)
 
+    def test_primary_status_change_recalculates_alerts_and_totals_without_other_changes(self):
+        from services import firewall_observation_storage as storage
+        for old, new in (('offline', 'online'), ('online', 'offline')):
+            with self.subTest(old=old, new=new):
+                cached = self.map_payload([dict(self.record, status=old, status_disponibilidade=old)])
+                before = deepcopy(cached)
+                latest = dict(self.record, status=new, status_disponibilidade=new, licencas=[])
+                snapshot = types.SimpleNamespace(payload={'firewalls_por_regional': {'REG_PRIVATE': [latest]}})
+                with patch.object(storage, 'enabled', return_value=True), \
+                        patch.object(storage, 'read', return_value=snapshot) as read:
+                    result = self.project(cached)
+                regional = result['regionais'][0]
+                self.assertEqual(regional['firewalls'][0]['status_disponibilidade'], new)
+                self.assertEqual(regional['totais']['firewalls_alerta'], int(new == 'offline'))
+                self.assertEqual(regional['totais']['firewalls_ok'], int(new == 'online'))
+                self.assertEqual(bool(regional['alertas']), new == 'offline')
+                self.assertEqual(regional['status'] == 'ok', new == 'online')
+                self.assertEqual(result['resumo']['firewalls_alerta'], int(new == 'offline'))
+                self.assertEqual(cached, before)
+                self.assertEqual(result['cache_atualizado_em'], 'original-cache-time')
+                read.assert_called_once_with(storage.SOURCE_PATH)
+
+    def test_primary_projection_preserves_current_device_maintenance(self):
+        from services import firewall_observation_storage as storage
+        cached = self.map_payload([dict(self.record, status='maintenance',
+                                       status_disponibilidade='maintenance', em_manutencao=True)])
+        latest = dict(self.record, status='offline', status_disponibilidade='offline', licencas=[])
+        snapshot = types.SimpleNamespace(payload={'firewalls_por_regional': {'REG_PRIVATE': [latest]}})
+        with patch.object(storage, 'enabled', return_value=True), patch.object(storage, 'read', return_value=snapshot):
+            result = self.project(cached)
+        regional = result['regionais'][0]
+        self.assertEqual(regional['firewalls'][0]['status'], 'maintenance')
+        self.assertEqual(regional['totais']['firewalls_maintenance'], 1)
+        self.assertEqual(regional['totais']['firewalls_alerta'], 0)
+
     def test_disabled_expired_and_failed_validation_preserve_response(self):
         for mode in ('disabled', 'expired', 'failed'):
             self.load()
