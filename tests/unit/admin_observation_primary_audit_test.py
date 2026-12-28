@@ -152,13 +152,14 @@ class AdminObservationPrimaryAuditTest(unittest.TestCase):
         state.assert_not_called()
 
     def test_map_endpoint_does_not_return_stale_cache_after_primary_error(self):
+        from tests.unit.vpn_manager_only_test import load_function
         cache = Mock(return_value=({'regionais': []}, 1))
         from flask import request, jsonify
         namespace = {'request': request, 'jsonify': jsonify, '_mapa_carregar_cache': cache,
                      '_mapa_sincronizar_manutencoes_payload': Mock(),
                      '_mapa_cache_esta_fresco': lambda age: True,
                      '_mapa_filtrar_payload_leitura': Mock(side_effect=AdminObservationError())}
-        route = self.load('api_mapa_dados', namespace)
+        route = load_function('api_mapa_dados', namespace)
         with self.app.test_request_context('/api/mapa/dados'):
             with self.assertRaises(AdminObservationError):
                 route()

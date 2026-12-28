@@ -223,15 +223,31 @@ um novo teste de reboot ainda nao foi realizado por esta etapa.
 Corrigida a leitura primaria que retornava o documento SQL sem verificar o
 `ttl_seconds` solicitado pelo ciclo automatico. Isso fazia o ciclo reutilizar
 uma coleta antiga indefinidamente, ate uma atualizacao manual. Agora o ciclo
-consulta novamente o FortiManager quando o documento ultrapassa uma hora.
+consulta novamente o FortiManager quando o documento ultrapassa quatro minutos.
 Datas ausentes, invalidas ou futuras tambem exigem uma nova coleta. A leitura
 sem TTL continua exibindo a ultima observacao conhecida; falhas SQL nao usam JSON.
 
 O navegador consulta o mapa a cada minuto. O cache geral vence em cinco minutos
 por padrao (`MAPA_MONITORAMENTO_TTL_SECONDS`); uma requisicao com cache vencido
-inicia a atualizacao das fontes em segundo plano. A coleta FortiManager conserva
-seu prazo de uma hora e acontece nesse ciclo, depois de links, switches e UniFi.
-Esses intervalos nao constituem um agendamento independente do acesso ao mapa.
+inicia a atualizacao das fontes em segundo plano. Alem desse prazo geral, a
+idade da ultima coleta confirmada dos firewalls no PostgreSQL e conferida em
+cada leitura com cache recente. Passados quatro minutos, a proxima leitura
+inicia o mesmo ciclo sequencial, mesmo que o cache geral tenha sido renovado por
+outra fonte. Nao e necessario reduzir o cache geral para acionar essa coleta.
+
+A ordem permanece links, switches, UniFi e firewalls, com a trava existente
+entre ciclos. Uma leitura durante o ciclo reutiliza o estado confirmado e nao
+cria outro ciclo simultaneo. A consulta aos firewalls so e repetida se o seu
+documento ainda estiver vencido quando chegar a vez dessa fonte. A leitura HTTP
+com cache existente nao aguarda essas consultas aos equipamentos. O documento
+SQL lido para decidir o vencimento e compartilhado com a projecao da mesma
+requisicao, sem acrescentar outra consulta SQL de firewalls por esse motivo.
+
+Quatro minutos e a validade alvo, nao um limite garantido de deteccao: somam-se
+ate a proxima leitura da tela (um minuto), o tempo das fontes anteriores e a
+consulta ao FortiManager. Esses intervalos nao constituem um agendamento
+independente do acesso ao mapa. Com o mapa aberto, as leituras continuam
+acionando a atualizacao automaticamente.
 O relogio LIVE da tela nao e o horario de consulta dos equipamentos.
 
 A projecao de firewalls SQL tambem passa a sinalizar mudancas ao mapa, que
@@ -239,8 +255,10 @@ recalcula alertas e totais da resposta restrita ao usuario mesmo quando nenhum
 outro dominio mudou. Manutencao/inatividade continuam sobrepostas. O cache de
 origem e seu horario permanecem intactos; projetar dados nao inicia uma coleta.
 
-Regressoes locais cobrem vencimento na fronteira de uma hora, coleta automatica
-com documento SQL vencido, reutilizacao do documento recente, transicoes de
-disponibilidade e manutencao, sem equipamento ou PostgreSQL real. A verificacao
+Regressoes locais cobrem validade do documento, acionamento com coleta de mais
+de quatro minutos e cache geral recente, resposta sem coleta sincrona,
+reutilizacao de ciclo em andamento, ordem sequencial, reutilizacao do documento
+recente, transicoes de disponibilidade e manutencao, sem equipamento ou
+PostgreSQL real. A verificacao
 da coleta automatica no Rigel permanece necessaria apos atualizar e reiniciar
 somente a web. Nao repetir migracao, carga ou DDL para aplicar esta correcao.
