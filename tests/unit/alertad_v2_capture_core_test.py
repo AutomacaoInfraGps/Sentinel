@@ -18,7 +18,7 @@ class Busy(RuntimeError):
 
 class Cursor(model_tests.Cursor):
     def execute(self, sql, params=()):
-        if sql == core.LOCK_SQL:
+        if sql in (core.LOCK_SQL, core.EFFECTS_LOCK_SQL):
             if self.db.busy:
                 raise Busy('private driver detail')
             self.fake = [(None,)]
@@ -31,6 +31,10 @@ class Cursor(model_tests.Cursor):
     @property
     def rowcount(self):
         return self.cursor.rowcount
+
+    @property
+    def description(self):
+        return self.cursor.description
 
     def __iter__(self):
         return iter(self.fake if self.fake is not None else self.cursor)

@@ -148,6 +148,13 @@ O proximo pacote ensaia recuperacao e retencao com progresso SQL em outra copia
 sintetica; ainda nao seleciona backend, efeitos/diretorio/mailbox ou runtime de
 producao. Manter a medida sintetica separada do aceite de desempenho real.
 
+Recuperacao e retencao foram confirmadas em
+`sentinel_alertad_v2_recovery_20261228_155242_512`, com retomada de cursor,
+recibo incerto, lacunas/geracoes e preservacao de pendencias. Nao repetir.
+O pacote seguinte ensaia os efeitos integrados com as mesmas regras do SDK e
+comparacao das 12 tabelas contra referencia sintetica, em nova copia do modelo
+vazio. Ainda nao seleciona SQL para V2 nem migra seus leitores/worker.
+
 A fonte de firmware no Rigel foi conferida: dez agendamentos encerrados e dez
 tentativas, sem rascunhos, jobs ativos ou blobs de senha retidos naquele snapshot.
 A preparacao de 051 e a simulacao correspondente estao em
