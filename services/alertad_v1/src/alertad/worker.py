@@ -64,6 +64,11 @@ class RetryPolicy:
         return max(base, retry_after_seconds or 0.0)
 
 
+def worker_instance_lock(store):
+    factory = getattr(store, 'worker_lock', None)
+    return factory() if callable(factory) else WorkerInstanceLock(store.database_path)
+
+
 class WorkerInstanceLock:
     """Lock de SO vinculado ao banco, complementado por proteção entre threads."""
 
@@ -192,6 +197,7 @@ class AlertWorker:
         retention: RetentionPolicy | None = None,
         lockouts: LockoutMonitor | None = None,
         password_expiry=None,
+        on_start_locked=None,
     ) -> None:
         if not 1 <= batch_size <= 500:
             raise ValueError("batch_size deve estar entre 1 e 500")
@@ -219,6 +225,7 @@ class AlertWorker:
         self._next_progress_log_at = time.monotonic() + PROGRESS_LOG_INTERVAL_SECONDS
         self.lockouts = lockouts
         self.password_expiry = password_expiry
+        self.on_start_locked = on_start_locked
         if lockouts is not None:
             lockouts.channels = self.channels
         if password_expiry is not None and lockouts is None:
@@ -439,6 +446,9 @@ class AlertWorker:
                     completed += 1
                     continue
 
+                check = getattr(self.store, 'assert_worker_lock', None)
+                if callable(check):
+                    check()
                 result = notifier.send(snapshot.to_event(), snapshot.message or "")
                 completed_at = self.clock()
                 if result.success:
@@ -586,7 +596,9 @@ class AlertWorker:
         )
 
     def run(self, stop_event: threading.Event) -> None:
-        with WorkerInstanceLock(self.store.database_path):
+        with worker_instance_lock(self.store):
+            if self.on_start_locked is not None:
+                self.on_start_locked()
             recovered_claims = self.store.recover_abandoned_claims()
             LOGGER.info("worker_started mode=%s", self.store.database_mode)
             if recovered_claims:
