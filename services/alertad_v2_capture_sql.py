@@ -7,14 +7,14 @@ from datetime import datetime, timezone
 import re
 
 from services.alertad_v2.src.alertad_v2.contracts import (
-    CaptureBatch, CaptureReceipt, Cursor, Envelope, Lane, MAX_BATCH_EVENTS,
+    CaptureBatch, CaptureBusy, CaptureReceipt, Cursor, Envelope, Lane, MAX_BATCH_EVENTS,
     MAX_EVENT_BYTES, PendingEvent, nonempty,
 )
 from services.alertad_v2.src.alertad_v2.journal import CheckpointConflict, EvidenceConflict
 from services.alertad_v2_schema import STORES
 
 
-DATABASE = re.compile(r'sentinel_alertad_v2_core_[0-9]{8}_[0-9]{6}_[0-9]{3}')
+DATABASE = re.compile(r'sentinel_alertad_v2_(?:core|recovery)_[0-9]{8}_[0-9]{6}_[0-9]{3}')
 LOCK_SQL = 'SELECT pg_catalog.pg_advisory_xact_lock(1094997554,3)'
 CONTROL = 'operacional.alertad_v2_source_control'
 TABLE_CONTROL = 'operacional.alertad_v2_table_control'
@@ -25,6 +25,10 @@ class CaptureSQLError(RuntimeError):
     def __init__(self, code='indisponivel'):
         self.code = code
         super().__init__('Captura SQL V2 nao confirmada (' + code + ').')
+
+
+class CaptureSQLBusy(CaptureSQLError, CaptureBusy):
+    pass
 
 
 def table(name):
@@ -44,15 +48,19 @@ class PostgresCaptureJournal:
         self.database, self.factory = database, connection_factory
 
     @contextmanager
-    def _cursor(self, *, write=False, require_initialized=True):
+    def _cursor(self, *, write=False, require_initialized=True, budget_ms=5000, lock_ms=100):
+        if type(budget_ms) is not int or not 1 <= budget_ms <= 5000:
+            raise ValueError('invalid SQL budget')
+        if type(lock_ms) is not int or not 1 <= lock_ms <= 100:
+            raise ValueError('invalid lock budget')
         completed = False
         try:
             with self.factory() as connection:
                 with connection.cursor() as cursor:
                     cursor.execute('SET TRANSACTION ISOLATION LEVEL READ COMMITTED' if write else
                                    'SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY')
-                    cursor.execute("SET LOCAL statement_timeout='5s'")
-                    cursor.execute("SET LOCAL lock_timeout='100ms'")
+                    cursor.execute("SET LOCAL statement_timeout='" + str(budget_ms) + "ms'")
+                    cursor.execute("SET LOCAL lock_timeout='" + str(lock_ms) + "ms'")
                     cursor.execute('SELECT current_database(),current_user,inet_server_port()')
                     if cursor.fetchone() != (self.database, 'sentinel_collector', 5433):
                         raise CaptureSQLError('destino_divergente')
@@ -70,7 +78,9 @@ class PostgresCaptureJournal:
             if write and completed:
                 raise CaptureSQLError('commit_incerto') from None
             if getattr(error, 'sqlstate', None) in {'55P03', '40P01', '40001'}:
-                raise CaptureSQLError('ocupado') from None
+                raise CaptureSQLBusy('ocupado') from None
+            if getattr(error, 'sqlstate', None) == '57014':
+                raise CaptureSQLBusy('orcamento') from None
             raise CaptureSQLError() from None
 
     def initialize_synthetic(self):

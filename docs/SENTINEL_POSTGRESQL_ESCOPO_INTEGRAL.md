@@ -142,6 +142,12 @@ somente numa nova copia sintetica; nao e runtime completo nem ativacao. A conta
 Windows do worker V2 difere da web e seu acesso SQL deve ser validado antes do
 corte, preservando os acessos AD atuais.
 
+O nucleo V2 foi confirmado em `sentinel_alertad_v2_core_20261228_150253_044`,
+inclusive disputa entre conexoes e lote de 500 eventos em 1,551 s. Nao repetir.
+O proximo pacote ensaia recuperacao e retencao com progresso SQL em outra copia
+sintetica; ainda nao seleciona backend, efeitos/diretorio/mailbox ou runtime de
+producao. Manter a medida sintetica separada do aceite de desempenho real.
+
 A fonte de firmware no Rigel foi conferida: dez agendamentos encerrados e dez
 tentativas, sem rascunhos, jobs ativos ou blobs de senha retidos naquele snapshot.
 A preparacao de 051 e a simulacao correspondente estao em

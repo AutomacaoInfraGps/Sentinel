@@ -122,7 +122,8 @@ ambiente/modulos efetivamente carregados ainda nao foram comprovados.
 
 `services/alertad_v2_capture_sql.py` implementa os contratos de checkpoint,
 append, pendencias e ack com os DTOs do V2, sem abrir SQLite. Aceita apenas
-`sentinel_alertad_v2_core_<data_hora>` e exige sentinel_collector/5433 em cada
+isolados `sentinel_alertad_v2_core_<data_hora>` e `sentinel_alertad_v2_recovery_<data_hora>`;
+exige sentinel_collector/5433 em cada
 transacao. Nao ha selecao de producao, importacao pelo worker nem fallback.
 
 Escritas usam READ COMMITTED e advisory lock transacional por captura; leituras
@@ -168,3 +169,63 @@ permissoes ou concorrencia PostgreSQL; essas provas dependem do retorno nativo.
 Recovery/streams, retencao, efeitos, diretorio, mailbox, web/health, escopo,
 integracao do worker e ativacao continuam pendentes. Nao declarar o runtime V2
 completo com base no nucleo de captura.
+
+## Nucleo confirmado no Rigel; recuperacao e retencao SQL
+
+O retorno confirmou o nucleo no isolado
+`sentinel_alertad_v2_core_20261228_150253_044`: disputa entre conexoes,
+checkpoint/eventos/contadores atomicos, rollback, ack e replay de recibo incerto
+passaram. O lote sintetico de 500 eventos levou 1,551 s. Essa medida nao prova
+capacidade para todo o historico nem dispensa afericao do runtime integrado.
+Nao repetir o nucleo. Producoes V1/V2 e fontes reais permaneceram inalteradas.
+
+O algoritmo RecoveryController agora recebe uma porta de persistencia opcional;
+o default continua nas mesmas consultas SQLite, sem escolher SQL automaticamente.
+O adaptador SQL usa a transacao/trava de captura para plano, streams, seeds e
+lacunas. Restart transforma a cauda recente nao lida em faixa de recuperacao;
+mudanca de geracao e bookmark perdido registram lacuna, nunca falsa continuidade.
+BatchCollector reconhece uma indisponibilidade transitoria de armazenamento
+confirmada sem commit e preserva o lote em memoria para retry sem reler a fonte.
+
+A retencao SQL usa UPDATE em lote apenas do payload de captura concluida antiga
+e DELETE apenas de detalhes antigos do tipo authentication. Preserva IDs,
+digests, fila/checkpoints, detalhes de bloqueio, processed, alertas e outbox.
+A nova tabela normalizada alertad_v2_retention_progress guarda limites,
+cutoffs, cursores e contadores na mesma transacao da limpeza. Restart retoma
+esse cursor; eventos inseridos alem do limite do sweep esperam a proxima
+varredura. Nao usa VACUUM, reconstrucao de payload expurgado ou leitura integral
+do historico. Cada lote limita selecao/alteracao a 250 registros por fonte
+(configuravel 1..500), statement budget de 50 ms e checagem do orcamento local;
+conexao e commit nao sao cobertos por essa checagem. Timeout reverte o lote e
+reduz seu tamanho. Reserva inferior a 128 MiB impede limpeza. Recibo incerto
+nao vira sucesso: o proximo passo reconcilia pelo cursor confirmado no SQL.
+
+```powershell
+& {
+    $ErrorActionPreference = 'Stop'
+    Set-Location 'C:\Automacao'
+    git pull --ff-only origin main
+    if ($LASTEXITCODE -ne 0) { throw 'Atualizacao falhou.' }
+    & '.\scripts\database\rehearse_alertad_v2_recovery_retention.ps1' `
+        -TemplateDatabase 'sentinel_alertad_v2_core_20261228_150253_044'
+}
+```
+
+O comando usa senha SQL sentinel_admin. Confere o template sintetico aprovado
+com verificacoes limitadas, cria outra copia e aplica 065 somente em
+`sentinel_alertad_v2_recovery_<data_hora>`. Os grants de UPDATE/DELETE sao para
+essa copia, nao autorizacao de corte ou privilegios de producao. Nao reinicia
+web, V1 ou V2 e nao abre arquivos SQLite reais nem consulta AD/envia alertas.
+
+O ensaio usa fontes simuladas para plano atomico, reinicio, perda de bookmark,
+troca de geracao, recuperacao de dados ainda retidos e disputa de captura apos
+ler a fonte. Injeta rollback da limpeza, estouro de orcamento e perda de recibo
+apos commit; confere retomada SQL e limites do sweep. O historico sintetico do
+nucleo anterior e preservado no template. A nova copia permanece para diagnostico.
+As comparacoes integrais em memoria deste ensaio sao limitadas as fixtures
+sinteticas, nao ao historico operacional de milhoes de eventos.
+
+Testes locais: 151 testes do SDK V2 e 20 de modelo/nucleo/recuperacao/retencao
+passaram; o transporte usa double explicito. Sintaxe/permissoes e disputa
+PostgreSQL desta etapa ainda dependem do retorno nativo. Efeitos, diretorio,
+mailbox, health/publicacao, escopo, integracao e ativacao continuam pendentes.

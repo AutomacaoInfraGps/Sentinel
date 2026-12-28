@@ -12,6 +12,10 @@ MAX_BATCH_EVENTS = 500
 MAX_EVENT_BYTES = 65_536
 
 
+class CaptureBusy(RuntimeError):
+    """Storage confirmed no commit while its write budget/lease was unavailable."""
+
+
 class Lane(StrEnum):
     RECENT = 'recent'
     RECOVERY = 'recovery'
