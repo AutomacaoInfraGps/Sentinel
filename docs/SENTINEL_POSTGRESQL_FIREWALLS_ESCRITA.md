@@ -217,3 +217,30 @@ Antes do corte, apos reinicio do Rigel as 00:32, o servico especifico
 depois Running/Automatic e conexoes aceitas em 127.0.0.1:5433. O servico Aegis
 e outro cluster e nao foi alterado. A configuracao automatica foi conferida;
 um novo teste de reboot ainda nao foi realizado por esta etapa.
+
+## Atualizacao Automatica E Alertas Do Mapa (28/12/2026)
+
+Corrigida a leitura primaria que retornava o documento SQL sem verificar o
+`ttl_seconds` solicitado pelo ciclo automatico. Isso fazia o ciclo reutilizar
+uma coleta antiga indefinidamente, ate uma atualizacao manual. Agora o ciclo
+consulta novamente o FortiManager quando o documento ultrapassa uma hora.
+Datas ausentes, invalidas ou futuras tambem exigem uma nova coleta. A leitura
+sem TTL continua exibindo a ultima observacao conhecida; falhas SQL nao usam JSON.
+
+O navegador consulta o mapa a cada minuto. O cache geral vence em cinco minutos
+por padrao (`MAPA_MONITORAMENTO_TTL_SECONDS`); uma requisicao com cache vencido
+inicia a atualizacao das fontes em segundo plano. A coleta FortiManager conserva
+seu prazo de uma hora e acontece nesse ciclo, depois de links, switches e UniFi.
+Esses intervalos nao constituem um agendamento independente do acesso ao mapa.
+O relogio LIVE da tela nao e o horario de consulta dos equipamentos.
+
+A projecao de firewalls SQL tambem passa a sinalizar mudancas ao mapa, que
+recalcula alertas e totais da resposta restrita ao usuario mesmo quando nenhum
+outro dominio mudou. Manutencao/inatividade continuam sobrepostas. O cache de
+origem e seu horario permanecem intactos; projetar dados nao inicia uma coleta.
+
+Regressoes locais cobrem vencimento na fronteira de uma hora, coleta automatica
+com documento SQL vencido, reutilizacao do documento recente, transicoes de
+disponibilidade e manutencao, sem equipamento ou PostgreSQL real. A verificacao
+da coleta automatica no Rigel permanece necessaria apos atualizar e reiniciar
+somente a web. Nao repetir migracao, carga ou DDL para aplicar esta correcao.

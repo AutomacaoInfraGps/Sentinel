@@ -1,12 +1,13 @@
 import ast
 from copy import deepcopy
-from datetime import datetime
+from datetime import datetime, timedelta
 import io
 import json
 from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
+from types import SimpleNamespace
 
 from flask import Flask, current_app, request, jsonify
 
@@ -175,6 +176,44 @@ class FirewallObservationConsumersTest(unittest.TestCase):
         self.assertFalse(firewall_reader.enabled())
         with self.assertRaises(firewall_reader.FirewallReadError):
             firewall_reader.fetch_snapshot()
+
+    def test_primary_cache_respects_ttl_but_remains_visible_without_ttl(self):
+        now=datetime.now().replace(microsecond=0)
+        clock=Mock(wraps=datetime); clock.now.return_value=now
+        self.ns['datetime']=clock
+        self.source.write_text('invalid JSON must never be consulted')
+        for age,expected in ((3599,True),(3600,True),(3601,False),(-60,False)):
+            current=self.repo.read()
+            current.payload['atualizado_em']=(now-timedelta(seconds=age)).isoformat()
+            self.repo.save(current.payload,expected_revision=current.revision)
+            with self.app.test_request_context('/api/mapa/dados'):
+                cached=self.ns['_carregar_cache_dashboard']('firewalls',ttl_seconds=3600)
+                self.assertEqual(cached is not None,expected)
+                self.assertIsNotNone(self.ns['_carregar_cache_dashboard']('firewalls'))
+        self.ns['FortiManagerClient'].assert_not_called()
+        self.assertEqual(self.source.read_text(),'invalid JSON must never be consulted')
+
+    def test_map_cycle_recollects_expired_sql_report_and_reuses_fresh_report(self):
+        from tests.unit.vpn_manager_only_test import load_function
+        now=datetime.now().replace(microsecond=0)
+        clock=Mock(wraps=datetime); clock.now.return_value=now
+        self.ns['datetime']=clock
+        current=self.repo.read(); current.payload['atualizado_em']=(now-timedelta(hours=2)).isoformat()
+        self.repo.save(current.payload,expected_revision=current.revision)
+        namespace={**self.ns,'app':self.app,'sys':SimpleNamespace(executable='synthetic-python'),
+            'subprocess':SimpleNamespace(run=Mock(return_value=SimpleNamespace(returncode=0))),
+            '_executar_sincronizacao_links_todas_regionais':Mock(return_value={'success':True})}
+        cycle=load_function('_mapa_atualizar_fontes_operacionais',namespace)
+        with self.app.app_context(),patch('sys.stdout',new_callable=io.StringIO):
+            result=cycle()
+        self.assertTrue(result['firewalls']['success'])
+        self.client.login.assert_called_once()
+        self.assertEqual(self.repo.read().payload['atualizado_em'],now.isoformat())
+        self.client.reset_mock()
+        with self.app.app_context():
+            result=cycle()
+        self.assertTrue(result['firewalls']['success'])
+        self.client.login.assert_not_called()
 
     def test_legacy_collection_still_publishes_json_and_enqueues_old_mirror(self):
         self.config.unlink()
