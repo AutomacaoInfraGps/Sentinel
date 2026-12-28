@@ -7,7 +7,8 @@ from services.alertad_v1.src.alertad.sentinel_read import SentinelAlertReader
 from services.alertad_v1.src.alertad.manual_refresh import request_refresh, refresh_status
 
 
-def manual_refresh_data(config, *, authorized, request_id=None, environ=None, now=None):
+def manual_refresh_data(config, *, authorized, request_id=None, environ=None, now=None,
+                        refresh_backend=None):
     """Escreve somente o pedido; AD e entregas continuam sob a identidade do worker."""
     if not authorized:
         raise PermissionError('Acesso não autorizado')
@@ -18,6 +19,8 @@ def manual_refresh_data(config, *, authorized, request_id=None, environ=None, no
     settings = AlertADNotificationSettings.from_external_config(config, environ=environ)
     if not settings.enabled:
         return {'status': 'disabled'}
+    if refresh_backend is not None:
+        return refresh_backend(settings.database_path,request_id=request_id,now=now)
     if request_id is not None:
         return refresh_status(settings.database_path, request_id, now=now)
     return request_refresh(settings.database_path, now=now)

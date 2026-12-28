@@ -42,9 +42,10 @@ def _connect(database_path, *, writable=False):
         connection.close()
 
 
-def request_refresh(database_path, *, now=None):
+def request_refresh(database_path, *, now=None, connection_factory=None):
     now = now or datetime.now(timezone.utc)
-    with _connect(database_path, writable=True) as connection:
+    scope = connection_factory(writable=True) if connection_factory else _connect(database_path, writable=True)
+    with scope as connection:
         worker = read(connection, WORKER_KEY)
         if not worker or now - datetime.fromisoformat(worker['at']) > timedelta(minutes=5):
             raise RuntimeError('Worker de validade sem confirmação recente; confira se a rotina está habilitada.')
@@ -60,9 +61,10 @@ def request_refresh(database_path, *, now=None):
         return item
 
 
-def refresh_status(database_path, request_id, *, now=None):
+def refresh_status(database_path, request_id, *, now=None, connection_factory=None):
     now = now or datetime.now(timezone.utc)
-    with _connect(database_path) as connection:
+    scope = connection_factory(writable=False) if connection_factory else _connect(database_path)
+    with scope as connection:
         item = read(connection, REQUEST_KEY)
     if not item or item['id'] != request_id:
         raise LookupError('Pedido de atualização não encontrado ou substituído.')

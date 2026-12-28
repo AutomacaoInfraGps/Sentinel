@@ -276,3 +276,83 @@ os novos dados sinteticos ficam mantidos so nela.
 Continuam pendentes os adaptadores do processo/worker e seus locks, endpoints
 web (inclusive criacao de refresh), selecao de backend, carga final, backup e
 aceite real. V1/V2 de producao continuam nas fontes atuais nesta etapa.
+
+## Contas/leitores 060 confirmados e ensaio de worker/web
+
+O Rigel confirmou todos os cenarios de contas/leitores, inclusive snapshot
+estavel durante escrita e dados anteriores preservados. Resultado mantido em
+sentinel_alertad_v1_accounts_20261228_070318_811. Nao repetir nem limpar 060.
+
+O ensaio seguinte precisa de um banco novo vazio para os fixtures do worker.
+Usa o **modelo 058 vazio preservado como template**, sem reler SQLite nem repetir
+o transporte de dados reais. 059/060 aceitam tambem o prefixo runtime apenas para
+este fim, sempre na instancia de ensaio; continuam recusando sentinel e Aegis.
+
+```powershell
+& {
+    $ErrorActionPreference = 'Stop'
+    Set-Location 'C:\Automacao'
+    git pull --ff-only origin main
+    if ($LASTEXITCODE -ne 0) { throw 'Atualizacao falhou.' }
+    & '.\scripts\database\rehearse_alertad_v1_runtime.ps1' `
+        -SourceDatabase 'sentinel_alertad_v1_rehearsal_20261223_160729_897'
+}
+```
+
+Execute como a conta Windows da web. Use a senha SQL de sentinel_admin nos
+prompts PostgreSQL. O wrapper confere todas as tabelas 058 vazias por leitura,
+cria sentinel_alertad_v1_runtime_<data_hora> restrito, aplica 059/060/061 so nele
+e mantem todos os isolados anteriores. Falha preserva a copia nova; nao repetir
+automaticamente. A leitura de tarefas retorna apenas indicios de conta/versao
+e mencao ao repositorio; nao comprova o interpretador/modulo carregado.
+
+### Exclusao e geracao do worker
+
+worker_instance_lock conserva o lock de arquivo para EventStore SQLite e aceita
+um contexto explicito do store SQL. O CLI recebe factory opcional, sem seletor
+ou dependencia nova do Sentinel no pacote standalone. Defaults continuam SQLite.
+--initialize-at-end agora executa dentro do lock, antes da coleta, e continua
+recusando checkpoint existente. A thread de entrega e aguardada antes de liberar
+o contexto, inclusive durante shutdown.
+
+O SQL usa uma conexao **nova e dedicada** por contexto para um advisory lock
+de sessao (namespace V1, recurso fixo, escopo do banco). Nao usar pool/reutilizar
+essa conexao: o PostgreSQL permite aquisicao reentrante na mesma sessao.
+O lock de sessao sobrevive a commit/rollback e termina com a sessao, conforme
+[PostgreSQL 18](https://www.postgresql.org/docs/18/explicit-locking.html#ADVISORY-LOCKS).
+
+061 adiciona uma linha de controle com geracao monotona e PID proprietario.
+Cada operacao do worker SQL exige contexto ativo, geracao/PID correspondentes
+e lock concedido em pg_locks. Escritas seguram a linha de geracao FOR SHARE ate
+terminar; leituras validam propriedade sem lock de escrita. As mesmas verificacoes
+ocorrem ao final da transacao e imediatamente antes do notificador. Perda de
+propriedade invalida o store; nao reconecta ou faz fallback. Uma liberacao antiga
+nao pode apagar o dono de uma geracao posterior.
+
+Um envio externo ja iniciado ainda pode ter resultado incerto. Isso nao prova
+entrega exatamente uma vez: continuam preservados claim, token, prazo incerto e
+reconciliacao do protocolo V1. Nenhum lock de transacao e mantido durante rede.
+O lock de sessao continua aberto ate a thread de entrega terminar.
+
+### Fronteiras de integracao ensaiadas
+
+O nativo usa o CLI --once e o AlertWorker continuo com Event Log, diretorio e
+notificadores falsos. Outro processo Python tenta adquirir o mesmo estado durante
+o envio simulado e apos o encerramento. O teste fecha a sessao proprietaria e
+tambem simula perda do lock com conexao antiga ainda aberta: o store antigo nao
+pode continuar gravando nem remover a nova geracao. Os filhos recebem apenas
+o nome do isolado; leem sua credencial SQL DPAPI existente, sem senha em argv.
+
+Os consumidores monitor_data e load_alertad_notifications recebem o leitor SQL
+explicito. A atualizacao manual recebe backend explicito e reutiliza as mesmas
+funcoes de pedido/status do V1. Nao operador e recusado antes de consultar dados.
+Dois pedidos concorrentes compartilham o id; o worker confirma o pedido sem novo
+envio. A precedencia V2 e o feed V1 de grupos sao conferidos com V2 falso, sem
+abrir bancos V2 de producao. Ambiente do console nao escolhe fontes no fixture.
+
+Os callbacks sao internos; nao ha parametro HTTP nem flag de producao para
+habilita-los. Nao se trata de um teste HTTP/login do servidor real. A selecao
+persistida, bootstrap efetivo, tarefas, credenciais da identidade do worker,
+carga final/backup e aceite de producao continuam pendentes. Git pull nao atualiza
+automaticamente uma instalacao standalone externa do AlertAD. Nenhum script
+desta etapa altera tarefas, cofre de ferramentas ou o backend de producao.

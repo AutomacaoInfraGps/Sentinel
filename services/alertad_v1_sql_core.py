@@ -9,7 +9,7 @@ import re
 from services.alertad_v1.src.alertad.persistence import EventStore
 from services.alertad_v1_core_sql import SQL_RULES
 
-DATABASE = re.compile(r'sentinel_alertad_v1_(?:core|accounts)_[0-9]{8}_[0-9]{6}_[0-9]{3}')
+DATABASE = re.compile(r'sentinel_alertad_v1_(?:core|accounts|runtime)_[0-9]{8}_[0-9]{6}_[0-9]{3}')
 MAX_ID = 2**63 - 1
 
 

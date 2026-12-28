@@ -27,6 +27,7 @@ from .worker import (
     AlertWorker,
     WorkerAlreadyRunningError,
     WorkerInstanceLock,
+    worker_instance_lock,
     initialize_checkpoint_at_end,
 )
 
@@ -173,7 +174,7 @@ def _notifiers(settings: Settings):
     return result
 
 
-def _run_worker(args) -> int:
+def _run_worker(args, *, store_factory=None) -> int:
     if args.password_expiry_deliveries and not args.password_expiry:
         raise ValueError('--password-expiry-deliveries exige --password-expiry')
     if args.password_expiry and args.account_scope is None:
@@ -192,7 +193,7 @@ def _run_worker(args) -> int:
     settings.validate_for_worker()
     configure_logging(args.log_file)
     mode = _database_mode(args)
-    store = EventStore(
+    store = (store_factory or EventStore)(
         args.database,
         max_delivery_attempts=settings.max_delivery_attempts,
         database_mode=mode,
@@ -206,8 +207,7 @@ def _run_worker(args) -> int:
         include_lockouts=lockouts is not None,
         include_authentication=lockouts is not None,
     )
-    if args.initialize_at_end:
-        initialize_checkpoint_at_end(source, store)
+    initialize = (lambda: initialize_checkpoint_at_end(source, store)) if args.initialize_at_end else None
     notifiers = {} if args.dry_run else _notifiers(settings)
     worker = AlertWorker(
         source=source,
@@ -224,9 +224,12 @@ def _run_worker(args) -> int:
         password_expiry=PasswordExpiryMonitor(store, resolver.client,
             deliveries_enabled=args.password_expiry_deliveries) if args.password_expiry else None,
         on_dry_run_message=print if args.dry_run else None,
+        on_start_locked=initialize,
     )
     if args.once:
-        with WorkerInstanceLock(store.database_path):
+        with worker_instance_lock(store):
+            if initialize is not None:
+                initialize()
             store.recover_abandoned_claims()
             worker.run_once()
         print(json.dumps(asdict(worker.metrics), ensure_ascii=False, sort_keys=True))
