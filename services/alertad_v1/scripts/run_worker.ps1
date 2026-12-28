@@ -22,8 +22,13 @@ $ErrorActionPreference = "Stop"
 $projectRoot = Split-Path -Parent $PSScriptRoot
 $python = Join-Path $projectRoot ".venv\Scripts\python.exe"
 $launcher = Join-Path $projectRoot "alertad.py"
-if ($SentinelSql) {
-    $sentinelRoot = Split-Path -Parent (Split-Path -Parent $projectRoot)
+$sentinelRoot = Split-Path -Parent (Split-Path -Parent $projectRoot)
+$selectedSql = $false
+if ($sentinelRoot -ieq 'C:\Automacao') {
+    $selectedSql = (Test-Path -LiteralPath (Join-Path $sentinelRoot 'instance\alertad-v1-storage.json')) -or
+                   (Test-Path -LiteralPath (Join-Path $sentinelRoot 'instance\alertad-v1-sql-only.json'))
+}
+if ($SentinelSql -or $selectedSql) {
     if ($sentinelRoot -ine 'C:\Automacao' -or $DryRun -or $InitializeAtEnd) {
         throw 'Contexto SQL do Sentinel divergente.'
     }
