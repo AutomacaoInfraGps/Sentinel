@@ -122,7 +122,8 @@ ambiente/modulos efetivamente carregados ainda nao foram comprovados.
 
 `services/alertad_v2_capture_sql.py` implementa os contratos de checkpoint,
 append, pendencias e ack com os DTOs do V2, sem abrir SQLite. Aceita apenas
-isolados `sentinel_alertad_v2_core_<data_hora>` e `sentinel_alertad_v2_recovery_<data_hora>`;
+isolados `sentinel_alertad_v2_core_<data_hora>`, `sentinel_alertad_v2_recovery_<data_hora>`
+e `sentinel_alertad_v2_effects_<data_hora>`;
 exige sentinel_collector/5433 em cada
 transacao. Nao ha selecao de producao, importacao pelo worker nem fallback.
 
@@ -229,3 +230,69 @@ Testes locais: 151 testes do SDK V2 e 20 de modelo/nucleo/recuperacao/retencao
 passaram; o transporte usa double explicito. Sintaxe/permissoes e disputa
 PostgreSQL desta etapa ainda dependem do retorno nativo. Efeitos, diretorio,
 mailbox, health/publicacao, escopo, integracao e ativacao continuam pendentes.
+
+## Recuperacao/retencao confirmadas; efeitos integrados SQL
+
+O retorno nativo confirmou recuperacao e retencao no isolado
+`sentinel_alertad_v2_recovery_20261228_155242_512`: plano/seed atomicos,
+reinicio, lacunas, geracoes, disputa apos leitura da fonte, rollback/timeout,
+recibo incerto, retomada de cursor e limite superior do sweep passaram.
+Pendencias/identidades e demais tabelas foram preservadas. Nao repetir.
+Producao, fontes reais e workers continuaram na selecao anterior.
+
+O pacote seguinte reutiliza IntegratedEffects/EffectStore existentes. Nao
+reescreve regras de protocolos, janelas, bloqueios, excecoes ou dia Brasilia.
+`services/alertad_v2_effects_sql.py` substitui somente o armazenamento e aceita
+exclusivamente o novo prefixo isolado effects, sentinel_collector e porta 5433.
+O catalogo fechado de 36 consultas e gerado por
+`tools/manual/build_alertad_v2_effect_queries.py` a partir dos statements das
+regras. Consultas novas/desconhecidas recusam a transacao. INSERT/UPSERT usam
+colunas explicitas, ordens internas monotonicamente alocadas e conflitos apenas
+pela identidade de negocio; colisao do allocator nao pode suprimir um alerta.
+As ordens existentes nao sao reescritas. Codecs de agregados numeric exigem
+inteiros exatos, sem arredondamento. Parametros continuam vinculados, nunca SQL.
+
+Escritores de efeitos tem lease transacional independente da captura. O ack
+de captura acontece depois do commit dos efeitos; retry encontra processed e
+nao repete alertas/contagens. A retencao passa a adquirir capture antes de effects
+para coordenar sua futura execucao conjunta, sem inverter a ordem de travas.
+Falhas posteriores a tentativa de commit permanecem incertas, sem retry cego.
+Diagnosticos podem incluir somente SQLSTATE validado, nunca SQL/erro bruto.
+
+Os metodos herdados que retornam colecoes diagnosticas limitam a consulta no
+servidor a 5.001 linhas e recusam resultados acima de 5.000, em vez de truncar
+ou carregar historico inteiro. Isso nao e um contrato final de paginacao HTTP:
+leitores paginados de web/publicacao ainda precisam ser adaptados antes do corte.
+Nenhum leitor, worker ou seletor de producao passa a usar esse store agora.
+
+```powershell
+& {
+    $ErrorActionPreference = 'Stop'
+    Set-Location 'C:\Automacao'
+    git pull --ff-only origin main
+    if ($LASTEXITCODE -ne 0) { throw 'Atualizacao falhou.' }
+    & '.\scripts\database\rehearse_alertad_v2_effects.ps1' `
+        -TemplateDatabase 'sentinel_alertad_v2_model_20261228_104901_436'
+}
+```
+
+Usar senha SQL sentinel_admin. O modelo vazio original e apenas template;
+nao repete seu transporte nem os ensaios ja aprovados. Cria outra copia e aplica
+066 somente em sentinel_alertad_v2_effects_<data_hora>. Os grants de escrita
+sao para o isolado; nao alteram privilegios de producao. Nao precisa reiniciar.
+
+O ensaio gera somente evidencia sintetica e cria uma referencia SQLite
+temporaria com o algoritmo original. Compara integralmente as 12 tabelas a cada
+cenario: protocolos, janela/replay, negociacao Kerberos, bloqueio/desbloqueio
+atrasados, excecao, historico, escopo/quarentena, dia Brasilia e tick. Injeta
+falha antes do commit, interrupcao entre efeito e ack e perda de recibo apos
+commit. Confere disputa de efeitos, snapshot leitor durante escrita e somente
+outbox internal/pending. Tambem mede um lote de 500 efeitos e compara seu
+resultado com a referencia. Esses dados ficam no novo isolado; arquivos reais,
+AD e envios externos nao sao usados.
+
+Validacao local: 151 testes do SDK e 27 dos componentes SQL/modelo passaram,
+com double explicito de transporte, parser PowerShell e SomentePlano. SQLSTATE,
+permissoes, concorrencia e desempenho PostgreSQL desta etapa aguardam retorno
+nativo. Diretorio, mailbox, escopo SQL, health/publicacao, paginacao, runtime
+integrado e ativacao continuam pendentes. Nao declarar V2 migrado integralmente.

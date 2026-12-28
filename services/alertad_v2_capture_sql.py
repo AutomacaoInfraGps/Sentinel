@@ -14,16 +14,18 @@ from services.alertad_v2.src.alertad_v2.journal import CheckpointConflict, Evide
 from services.alertad_v2_schema import STORES
 
 
-DATABASE = re.compile(r'sentinel_alertad_v2_(?:core|recovery)_[0-9]{8}_[0-9]{6}_[0-9]{3}')
+DATABASE = re.compile(r'sentinel_alertad_v2_(?:core|recovery|effects)_[0-9]{8}_[0-9]{6}_[0-9]{3}')
 LOCK_SQL = 'SELECT pg_catalog.pg_advisory_xact_lock(1094997554,3)'
+EFFECTS_LOCK_SQL = 'SELECT pg_catalog.pg_advisory_xact_lock(1094993202,2)'
 CONTROL = 'operacional.alertad_v2_source_control'
 TABLE_CONTROL = 'operacional.alertad_v2_table_control'
 MAX_INTEGER = 2**63 - 1
 
 
 class CaptureSQLError(RuntimeError):
-    def __init__(self, code='indisponivel'):
+    def __init__(self, code='indisponivel', *, sqlstate=None):
         self.code = code
+        self.sqlstate = sqlstate if isinstance(sqlstate, str) and re.fullmatch(r'[0-9A-Z]{5}', sqlstate) else None
         super().__init__('Captura SQL V2 nao confirmada (' + code + ').')
 
 
@@ -48,7 +50,9 @@ class PostgresCaptureJournal:
         self.database, self.factory = database, connection_factory
 
     @contextmanager
-    def _cursor(self, *, write=False, require_initialized=True, budget_ms=5000, lock_ms=100):
+    def _cursor(self, *, write=False, require_initialized=True, budget_ms=5000, lock_ms=100, resource='capture'):
+        if resource not in {'capture', 'effects'}:
+            raise ValueError('invalid SQL resource')
         if type(budget_ms) is not int or not 1 <= budget_ms <= 5000:
             raise ValueError('invalid SQL budget')
         if type(lock_ms) is not int or not 1 <= lock_ms <= 100:
@@ -65,7 +69,7 @@ class PostgresCaptureJournal:
                     if cursor.fetchone() != (self.database, 'sentinel_collector', 5433):
                         raise CaptureSQLError('destino_divergente')
                     if write:
-                        cursor.execute(LOCK_SQL)
+                        cursor.execute(LOCK_SQL if resource == 'capture' else EFFECTS_LOCK_SQL)
                     if require_initialized:
                         cursor.execute('SELECT application_id,schema_version FROM ' + CONTROL + " WHERE store_kind='capture'")
                         if cursor.fetchone() != (1094997554, 3):
@@ -75,13 +79,14 @@ class PostgresCaptureJournal:
         except (CaptureSQLError, CheckpointConflict, EvidenceConflict, ValueError):
             raise
         except Exception as error:
+            sqlstate = getattr(error, 'sqlstate', None)
             if write and completed:
-                raise CaptureSQLError('commit_incerto') from None
-            if getattr(error, 'sqlstate', None) in {'55P03', '40P01', '40001'}:
-                raise CaptureSQLBusy('ocupado') from None
-            if getattr(error, 'sqlstate', None) == '57014':
-                raise CaptureSQLBusy('orcamento') from None
-            raise CaptureSQLError() from None
+                raise CaptureSQLError('commit_incerto', sqlstate=sqlstate) from None
+            if sqlstate in {'55P03', '40P01', '40001'}:
+                raise CaptureSQLBusy('ocupado', sqlstate=sqlstate) from None
+            if sqlstate == '57014':
+                raise CaptureSQLBusy('orcamento', sqlstate=sqlstate) from None
+            raise CaptureSQLError(sqlstate=sqlstate) from None
 
     def initialize_synthetic(self):
         """Initialize only empty capture tables; never repair or reload an authority."""

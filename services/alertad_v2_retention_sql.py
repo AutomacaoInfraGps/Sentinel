@@ -2,7 +2,7 @@
 from datetime import datetime, timedelta
 from time import monotonic
 
-from services.alertad_v2_capture_sql import CaptureSQLBusy, CaptureSQLError, marks, table
+from services.alertad_v2_capture_sql import CaptureSQLBusy, CaptureSQLError, EFFECTS_LOCK_SQL, marks, table
 from services.alertad_v2.src.alertad_v2.detection import stamp
 from services.alertad_v2.src.alertad_v2.retention import MINIMUM_RESERVE, PRUNED_PAYLOAD, RetentionPolicy
 
@@ -98,6 +98,9 @@ class PostgresRetentionManager:
             return self.health()
         try:
             with self.journal._cursor(write=True, budget_ms=int(self.budget * 1000), lock_ms=1) as cursor:
+                # All cross-store writers acquire capture before effects. Effects
+                # processing releases its own transaction before capture ack.
+                cursor.execute(EFFECTS_LOCK_SQL)
                 started = self.clock()
                 progress = self._load(cursor)
                 complete = progress is not None and progress['raw_done'] and progress['details_done']
