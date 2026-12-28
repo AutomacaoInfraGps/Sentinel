@@ -7,7 +7,7 @@ import time
 from typing import Callable
 
 from .contracts import (
-    CaptureBatch, CaptureJournal, CaptureReceipt, Lane, MAX_BATCH_EVENTS,
+    CaptureBatch, CaptureBusy, CaptureJournal, CaptureReceipt, Lane, MAX_BATCH_EVENTS,
     MAX_EVENT_BYTES, Source, SourcePage, nonempty,
 )
 
@@ -62,8 +62,8 @@ class BatchCollector:
         assert self._pending is not None
         try:
             receipt = self.journal.append(self._pending)
-        except sqlite3.OperationalError as exc:
-            if not is_database_busy(exc):
+        except (sqlite3.OperationalError, CaptureBusy) as exc:
+            if not isinstance(exc, CaptureBusy) and not is_database_busy(exc):
                 raise
             # Bounded in-memory retry; a crash instead re-reads the source from
             # its durable cursor. Never claim durable capture before the commit.
