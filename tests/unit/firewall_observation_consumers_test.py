@@ -198,22 +198,85 @@ class FirewallObservationConsumersTest(unittest.TestCase):
         now=datetime.now().replace(microsecond=0)
         clock=Mock(wraps=datetime); clock.now.return_value=now
         self.ns['datetime']=clock
-        current=self.repo.read(); current.payload['atualizado_em']=(now-timedelta(hours=2)).isoformat()
+        current=self.repo.read(); current.payload['atualizado_em']=(now-timedelta(seconds=241)).isoformat()
         self.repo.save(current.payload,expected_revision=current.revision)
+        order = []
+        def links(**kwargs):
+            order.append('links')
+            return {'success': True}
+        def unifi(*args, **kwargs):
+            order.append('aps')
+            return SimpleNamespace(returncode=0)
+        self.ns['gerenciador_switches']._carregar_switches_api.side_effect = lambda: order.append('switches') or True
+        self.client.login.side_effect = lambda: order.append('firewalls')
         namespace={**self.ns,'app':self.app,'sys':SimpleNamespace(executable='synthetic-python'),
-            'subprocess':SimpleNamespace(run=Mock(return_value=SimpleNamespace(returncode=0))),
-            '_executar_sincronizacao_links_todas_regionais':Mock(return_value={'success':True})}
+            'subprocess':SimpleNamespace(run=Mock(side_effect=unifi)),
+            '_executar_sincronizacao_links_todas_regionais':links}
         cycle=load_function('_mapa_atualizar_fontes_operacionais',namespace)
         with self.app.app_context(),patch('sys.stdout',new_callable=io.StringIO):
             result=cycle()
         self.assertTrue(result['firewalls']['success'])
         self.client.login.assert_called_once()
+        self.assertEqual(order, ['links', 'switches', 'aps', 'firewalls'])
         self.assertEqual(self.repo.read().payload['atualizado_em'],now.isoformat())
         self.client.reset_mock()
         with self.app.app_context():
             result=cycle()
         self.assertTrue(result['firewalls']['success'])
         self.client.login.assert_not_called()
+
+    def test_firewall_deadline_starts_background_cycle_even_with_fresh_map_cache(self):
+        from services import firewall_refresh
+        from tests.unit.vpn_manager_only_test import load_function
+        now = datetime.now().replace(microsecond=0)
+        clock = Mock(wraps=datetime)
+        clock.now.return_value = now
+        self.source.write_text('invalid JSON must not be consulted')
+        cached = {'regionais': [], 'cache_atualizado_em': 'unchanged-map-time'}
+        start = Mock(return_value=True)
+        collect = Mock(side_effect=AssertionError('No equipment collection in the HTTP request'))
+        namespace = {
+            **self.ns, '_mapa_carregar_cache': lambda: (deepcopy(cached), 10),
+            '_mapa_cache_esta_fresco': lambda age: True,
+            '_mapa_sincronizar_manutencoes_payload': Mock(),
+            '_mapa_iniciar_refresh_background': start,
+            '_mapa_atualizar_fontes_operacionais': collect,
+            '_mapa_filtrar_payload_leitura': lambda payload: payload,
+        }
+        route = load_function('api_mapa_dados', namespace)
+        for age, busy, expected in ((239, False, 'fresh'), (240, False, 'fresh'),
+                                    (241, False, 'refreshing'), (241, True, 'stale_refreshing')):
+            with self.subTest(age=age, busy=busy):
+                snapshot = self.repo.read()
+                snapshot.payload['atualizado_em'] = (now - timedelta(seconds=age)).isoformat()
+                self.repo.save(snapshot.payload, expected_revision=snapshot.revision)
+                start.reset_mock()
+                start.return_value = not busy
+                with patch.object(firewall_refresh, 'datetime', clock), self.app.test_request_context('/api/mapa/dados'):
+                    result = route().get_json()
+                self.assertEqual(result['cache_status'], expected)
+                self.assertEqual(result['cache_atualizado_em'], 'unchanged-map-time')
+                self.assertEqual(start.call_count, int(age > 240))
+        collect.assert_not_called()
+        self.ns['FortiManagerClient'].assert_not_called()
+        self.assertEqual(cached, {'regionais': [], 'cache_atualizado_em': 'unchanged-map-time'})
+
+    def test_firewall_deadline_failure_does_not_hide_sql_error_or_start_collection(self):
+        from services import firewall_refresh
+        self.db.row = None
+        with self.assertRaises(FirewallObservationError):
+            firewall_refresh.collection_due()
+        self.ns['FortiManagerClient'].assert_not_called()
+
+    def test_deadline_and_map_projection_share_one_sql_snapshot_per_request(self):
+        from services import firewall_refresh
+        with patch.object(self.repo, 'read_published', wraps=self.repo.read_published) as read:
+            with self.app.test_request_context('/api/mapa/dados'):
+                firewall_refresh.collection_due()
+                projected = firewall_reader.project_primary_groups(self.original['firewalls_por_regional'])
+            self.assertEqual(read.call_count, 1)
+        self.assertEqual(projected['REG_TEST'][0]['serial'], 'PRIVATE_SERIAL')
+        self.ns['FortiManagerClient'].assert_not_called()
 
     def test_legacy_collection_still_publishes_json_and_enqueues_old_mirror(self):
         self.config.unlink()

@@ -4472,8 +4472,9 @@ def _mapa_atualizar_fontes_operacionais():
         resultados["aps"] = {"success": False, "message": str(exc)}
 
     try:
+        from services.firewall_refresh import COLLECTION_INTERVAL_SECONDS
         coletor_firewalls = getattr(listar_firewalls, "__wrapped__", listar_firewalls)
-        firewall_snapshot = _carregar_cache_dashboard("firewalls", ttl_seconds=3600)
+        firewall_snapshot = _carregar_cache_dashboard("firewalls", ttl_seconds=COLLECTION_INTERVAL_SECONDS)
         if not firewall_snapshot:
             with app.test_request_context("/firewalls?refresh=1"):
                 firewall_snapshot = coletor_firewalls(
@@ -5559,8 +5560,9 @@ def api_mapa_dados():
             return jsonify(_mapa_filtrar_payload_leitura(cached))
 
         if cached and not force_refresh:
+            from services.firewall_refresh import collection_due as firewall_collection_due
             _mapa_sincronizar_manutencoes_payload(cached)
-            if _mapa_cache_esta_fresco(idade):
+            if _mapa_cache_esta_fresco(idade) and not firewall_collection_due():
                 cached["cache_status"] = "fresh"
                 cached["cache_idade_segundos"] = int(idade or 0)
                 return jsonify(_mapa_filtrar_payload_leitura(cached))
@@ -5568,7 +5570,7 @@ def api_mapa_dados():
             refresh_started = _mapa_iniciar_refresh_background()
             cached["cache_status"] = "refreshing" if refresh_started else "stale_refreshing"
             cached["cache_idade_segundos"] = int(idade or 0) if idade is not None else None
-            cached["message"] = "Cache antigo entregue enquanto o mapa atualiza em segundo plano."
+            cached["message"] = "Ultimo estado confirmado entregue enquanto as fontes atualizam em segundo plano."
             return jsonify(_mapa_filtrar_payload_leitura(cached))
 
         _mapa_atualizar_fontes_operacionais()
