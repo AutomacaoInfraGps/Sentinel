@@ -13295,9 +13295,20 @@ def api_salvar_servidor_regional(codigo_regional):
         if not gerenciador_regionais.obter_regional(codigo_regional):
             return jsonify({'success': False, 'message': 'Regional não encontrada'})
         
+        # Exclusions can leave gaps: count + 1 may already belong to a server.
+        # Keep existing identities and let the SQL revision guard reject races.
+        if not servidor_id:
+            servidores = gerenciador_regionais.listar_servidores_regional(codigo_regional)
+            ids_existentes = {str(item.get('id') or '').casefold() for item in servidores}
+            numero = len(servidores) + 1
+            servidor_id = f"srv_{codigo_regional.lower()}_{numero:02d}"
+            while servidor_id.casefold() in ids_existentes:
+                numero += 1
+                servidor_id = f"srv_{codigo_regional.lower()}_{numero:02d}"
+
         # Monta dados do servidor
         servidor = {
-            'id': servidor_id or f"srv_{codigo_regional.lower()}_{len(gerenciador_regionais.listar_servidores_regional(codigo_regional)) + 1:02d}",
+            'id': servidor_id,
             'nome': data['nome'],
             'tipo': tipo_servidor,
             'tipo_monitoramento': 'vm',

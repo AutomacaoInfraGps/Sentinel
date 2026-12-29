@@ -63,6 +63,9 @@
                             <label for="sistema_operacional" class="form-label">Sistema Operacional</label>
                             <select class="form-select" id="sistema_operacional">
                                 <option value="">Selecione o sistema operacional</option>
+                                <option value="win_server_25" {{ 'selected' if servidor and ((servidor.sistema_operacional == 'win_server_25') or (servidor.tipo == 'win_server_25')) else '' }}>
+                                    Win Server 25
+                                </option>
                                 <option value="win_server_22" {{ 'selected' if servidor and ((servidor.sistema_operacional == 'win_server_22') or (servidor.tipo == 'win_server_22')) else '' }}>
                                     Win Server 22
                                 </option>
@@ -396,8 +399,12 @@ function salvarServidor() {
                 showToast('Erro: ' + response.message, 'danger');
             }
         },
-        error: function() {
-            showToast('Erro de conexão ao salvar servidor', 'danger');
+        error: function(xhr) {
+            const resposta = xhr.responseJSON || {};
+            const mensagem = typeof resposta.message === 'string' ? resposta.message :
+                (xhr.status ? `Não foi possível salvar o servidor (HTTP ${xhr.status}).` :
+                              'Erro de conexão ao salvar servidor');
+            showToast(mensagem + (resposta.code ? ` Código: ${resposta.code}.` : ''), 'danger');
         },
         complete: function() {
             hideLoading(btn);
