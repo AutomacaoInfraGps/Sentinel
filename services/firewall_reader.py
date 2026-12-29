@@ -370,9 +370,20 @@ def _project_primary_records(records, *, regional, operational, source=None):
     return result
 
 
-def project_primary_groups(grouped, *, operational=False):
+def project_primary_groups(grouped, *, operational=False, complete=False):
     from services import firewall_observation_storage as storage
     source = storage.read(storage.SOURCE_PATH).payload['firewalls_por_regional']
+    if complete:
+        # Group keys have already passed the caller's regional access filter.
+        # Membership comes from the primary publication, not the older map cache.
+        # Reuse cached presentation overlays only for the same regional and serial.
+        current = {}
+        for code, records in grouped.items():
+            previous = {item['serial'].casefold(): item for item in records
+                        if isinstance(item.get('serial'), str)}
+            current[code] = [previous.get(item['serial'].casefold(), item)
+                             for item in source.get(code, [])]
+        grouped = current
     return {code: _project_primary_records(records, regional=code, operational=operational, source=source)
             for code, records in grouped.items()}
 

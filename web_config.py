@@ -5327,7 +5327,7 @@ def _mapa_projetar_firewalls_leitura(payload, *, audit_surface):
                     if isinstance(item.get('codigo'), str) and item['codigo'].strip() == item['codigo']
                     and item['codigo'] and item.get('em_manutencao') is not True
                     and item.get('ativo') is not False and item.get('status') not in {'maintenance', 'inativo'}}
-        projected = project_primary_groups(eligible, operational=True)
+        projected = project_primary_groups(eligible, operational=True, complete=True)
         for item in payload.get('regionais') or []:
             if item.get('codigo') in projected:
                 changed = changed or item.get('firewalls') != projected[item['codigo']]

@@ -262,3 +262,16 @@ recente, transicoes de disponibilidade e manutencao, sem equipamento ou
 PostgreSQL real. A verificacao
 da coleta automatica no Rigel permanece necessaria apos atualizar e reiniciar
 somente a web. Nao repetir migracao, carga ou DDL para aplicar esta correcao.
+
+Na leitura primaria do mapa, a lista de dispositivos de cada regional permitida
+vem integralmente da publicacao SQL. A lista antiga do cache nao limita a
+inclusao de um firewall novo ou antes ausente. Dispositivos removidos da
+publicacao deixam a resposta. A sobreposicao de manutencao existente so e
+reutilizada para o mesmo serial na mesma regional; nao passa a um substituto.
+Leitores de concordancia de outras telas mantem seu comportamento anterior.
+
+`scripts/database/audit_firewall_map_membership.py --regional REG_PRAIA_GRANDE`
+compara contagens SQL e cache armazenado, indicando ausencia de dispositivos e
+manutencao declarada no cache. Nao consulta equipamentos ou manutencoes atuais,
+nao grava dados e nao comprova a resposta HTTP efetiva. Nao exporta seriais,
+nomes ou IPs. A confirmacao visual apos reiniciar a web continua necessaria.

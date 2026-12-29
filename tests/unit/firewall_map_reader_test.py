@@ -207,6 +207,46 @@ class FirewallMapReaderTest(unittest.TestCase):
         self.assertEqual(regional['totais']['firewalls_maintenance'], 1)
         self.assertEqual(regional['totais']['firewalls_alerta'], 0)
 
+    def test_primary_membership_replaces_incomplete_map_without_crossing_regional_scope(self):
+        from services import firewall_observation_storage as storage
+        cached = self.map_payload([])
+        before = deepcopy(cached)
+        offline = dict(self.record, status='offline', status_disponibilidade='offline', licencas=[])
+        source = {'REG_PRIVATE': [offline], 'REG_DENIED': [dict(offline, serial='DENIED')]}
+        snapshot = types.SimpleNamespace(payload={'firewalls_por_regional': source})
+        self.scope = {'allowed': {'REG_PRIVATE'}, 'corporate': False, 'full_view': False}
+        with patch.object(storage, 'enabled', return_value=True), patch.object(storage, 'read', return_value=snapshot) as read:
+            result = self.project(cached)
+        self.assertEqual([r['codigo'] for r in result['regionais']], ['REG_PRIVATE'])
+        regional = result['regionais'][0]
+        self.assertEqual([f['serial'] for f in regional['firewalls']], [offline['serial']])
+        self.assertEqual(regional['totais']['firewalls_alerta'], 1)
+        self.assertEqual(result['resumo']['firewalls_alerta'], 1)
+        self.assertTrue(any(a['descricao'] == 'firewall offline' for a in regional['alertas']))
+        self.assertEqual(cached, before)
+        read.assert_called_once_with(storage.SOURCE_PATH)
+
+    def test_primary_replacement_removes_departed_device_and_its_cached_alert(self):
+        from services import firewall_observation_storage as storage
+        cached = self.map_payload([dict(self.record, status='offline', status_disponibilidade='offline')])
+        new = dict(self.record, serial='REPLACEMENT', status='online', status_disponibilidade='online', licencas=[])
+        snapshot = types.SimpleNamespace(payload={'firewalls_por_regional': {'REG_PRIVATE': [new]}})
+        with patch.object(storage, 'enabled', return_value=True), patch.object(storage, 'read', return_value=snapshot):
+            result = self.project(cached)
+        self.assertEqual([f['serial'] for f in result['regionais'][0]['firewalls']], ['REPLACEMENT'])
+        self.assertEqual(result['resumo']['firewalls_alerta'], 0)
+        self.assertFalse(result['regionais'][0]['alertas'])
+
+    def test_complete_membership_does_not_transfer_maintenance_to_a_different_serial(self):
+        from services import firewall_observation_storage as storage
+        cached = self.map_payload([dict(self.record, status='maintenance', em_manutencao=True)])
+        new = dict(self.record, serial='REPLACEMENT', status='offline', status_disponibilidade='offline', licencas=[])
+        snapshot = types.SimpleNamespace(payload={'firewalls_por_regional': {'REG_PRIVATE': [new]}})
+        with patch.object(storage, 'enabled', return_value=True), patch.object(storage, 'read', return_value=snapshot):
+            result = self.project(cached)
+        self.assertEqual(result['resumo']['firewalls_alerta'], 1)
+        self.assertEqual(result['regionais'][0]['totais']['firewalls_maintenance'], 0)
+
     def test_disabled_expired_and_failed_validation_preserve_response(self):
         for mode in ('disabled', 'expired', 'failed'):
             self.load()
