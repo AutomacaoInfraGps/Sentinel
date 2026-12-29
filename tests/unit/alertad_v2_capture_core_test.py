@@ -18,7 +18,7 @@ class Busy(RuntimeError):
 
 class Cursor(model_tests.Cursor):
     def execute(self, sql, params=()):
-        if sql in (core.LOCK_SQL, core.EFFECTS_LOCK_SQL):
+        if sql in core.RESOURCE_LOCKS.values():
             if self.db.busy:
                 raise Busy('private driver detail')
             self.fake = [(None,)]
