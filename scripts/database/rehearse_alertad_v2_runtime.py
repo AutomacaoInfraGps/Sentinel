@@ -45,7 +45,31 @@ def scalar(factory, sql, params=()):
 
 
 def count_processed(factory):
-    return scalar(factory, "SELECT count(*) FROM "+PREFIX+"effects_processed WHERE event_key LIKE 'owned-runtime-%'")[0]
+    return scalar(factory, 'SELECT count(*) FROM '+PREFIX+'effects_processed WHERE event_key LIKE %s', ('owned-runtime-%',))[0]
+
+
+def check_prestart(database, factory):
+    """Resume only the pre-worker failure: readonly, never reset a generation."""
+    require(DATABASE.fullmatch(database) is not None)
+    store = PostgresPublication(database, factory)
+    with store.source() as source:
+        cursor = source.cursor
+        cursor.execute('SELECT version,epoch,owner_pid,scope_revision FROM '+FENCE+' WHERE id=1')
+        if cursor.fetchone() != (1,0,None,None):
+            raise core.CaptureSQLError('retomada_recusada')
+        cursor.execute('SELECT 1 FROM '+PREFIX+'retention_progress LIMIT 1')
+        if cursor.fetchone() is not None:
+            raise core.CaptureSQLError('retomada_recusada')
+        for table in ('capture_capture_events','effects_processed','effects_event_details'):
+            cursor.execute('SELECT 1 FROM '+PREFIX+table+' WHERE event_key LIKE %s LIMIT 1', ('owned-runtime-%',))
+            if cursor.fetchone() is not None:
+                raise core.CaptureSQLError('retomada_recusada')
+        cursor.execute('SELECT 1 FROM '+PREFIX+'commands_commands WHERE id=%s', ('a'*32,))
+        if cursor.fetchone() is not None or not 1 <= len(source.scope.accounts) <= 5:
+            raise core.CaptureSQLError('retomada_recusada')
+    return dict(modo='conferencia_preinicio_runtime_sql_somente_leitura',retomada_contexto_inicial_confirmada=True,
+        geracao_worker=0,gravacoes_executadas=False,novo_banco_criado=False,jobs_executados=False,
+        backend_producao_alterado=False)
 
 
 def event(number, sid):
@@ -72,6 +96,7 @@ def exercise(database, factory, *, check_contention=True, on_stage=None):
     with plain.source() as source:
         selected = tuple(sorted(source.scope.accounts))
     require(1 <= len(selected) <= 5)
+    stage('conferencia_eventos_sinteticos_anteriores')
     require(count_processed(factory) == 0)
     log = SimulatedLog([event(number, selected[0]) for number in range(6)], page_size=3)
     log.generation = 'synthetic-owned-runtime-generation'
@@ -229,6 +254,7 @@ def exercise(database, factory, *, check_contention=True, on_stage=None):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--database', required=True)
+    parser.add_argument('--check-prestart',action='store_true')
     args = parser.parse_args(argv)
     stage = ['conexao_isolada']
     try:
@@ -241,6 +267,10 @@ def main(argv=None):
         def factory():
             return psycopg.connect(host='127.0.0.1',port=5433,dbname=args.database,user='sentinel_collector',
                 password=password,connect_timeout=5,autocommit=False,options='-c search_path=pg_catalog -c timezone=UTC')
+        if args.check_prestart:
+            stage[0]='conferencia_preinicio_somente_leitura'
+            print(json.dumps(check_prestart(args.database,factory),indent=2))
+            return 0
         result=exercise(args.database,factory,on_stage=lambda value:stage.__setitem__(0,value))
         result.update(modo='ensaio_runtime_alertad_v2_sql_isolado',banco_isolado=args.database,
             dados_sinteticos_somente_na_nova_copia=True,backend_producao_alterado=False,workers_v1_v2_alterados=False,
@@ -250,6 +280,7 @@ def main(argv=None):
         return 0
     except Exception as error:
         print(json.dumps(dict(modo='ensaio_runtime_v2_nao_confirmado',etapa=stage[0],
+            tipo=type(error).__name__ if type(error).__name__ in {'CaptureSQLError','CaptureSQLBusy','ValueError','TypeError','AssertionError','ProgrammingError','OperationalError','InterfaceError','RuntimeError'} else 'nao_classificado',
             codigo=error.code if isinstance(error,core.CaptureSQLError) else 'nao_confirmado',
             sqlstate=error.sqlstate if isinstance(error,core.CaptureSQLError) else None,
             backend_producao_alterado=False,orientacao='Preserve os isolados; envie o retorno sem repetir automaticamente.')))

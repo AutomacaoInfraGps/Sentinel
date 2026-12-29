@@ -32,6 +32,9 @@ class Registry:
 
 class Cursor(publication.Cursor):
     def execute(self, sql, params=()):
+        # Match psycopg's binding contract even for an empty params tuple.
+        if params is not None and re.search(r'%(?![%sbt])', sql):
+            raise ValueError('unsupported bound placeholder')
         if sql.startswith('SELECT pg_try_advisory_lock'):
             allowed = self.db.registry.owner in (None, self.db.pid)
             if allowed:
@@ -145,7 +148,7 @@ class RuntimeSQLTests(unittest.TestCase):
             while monotonic()<deadline:
                 worker.step()
                 with worker.store.journal._cursor() as cursor:
-                    cursor.execute("SELECT count(*) FROM operacional.alertad_v2_effects_processed WHERE event_key LIKE 'owned-%'")
+                    cursor.execute('SELECT count(*) FROM operacional.alertad_v2_effects_processed WHERE event_key LIKE %s', ('owned-%',))
                     count=cursor.fetchone()[0]
                 if count==5 and worker.publication.ready.is_set() and worker.directory.first_round.is_set():
                     break
@@ -205,6 +208,22 @@ class RuntimeSQLTests(unittest.TestCase):
             with worker.store.journal._cursor() as cursor:
                 cursor.execute("SELECT payload_text FROM operacional.alertad_v2_component_health WHERE component='runtime'")
                 self.assertEqual(json.loads(cursor.fetchone()[0])['status'],'fatal')
+
+    def test_binding_protocol_reproduces_old_preflight_failure_and_accepts_bound_pattern(self):
+        with self.factory() as connection:
+            with connection.cursor() as cursor:
+                with self.assertRaises(ValueError):
+                    cursor.execute("SELECT count(*) FROM operacional.alertad_v2_effects_processed WHERE event_key LIKE 'owned-runtime-%'", ())
+        self.assertEqual(runtime_proof.count_processed(self.factory),0)
+
+    def test_readonly_resume_refuses_any_worker_generation_even_after_release(self):
+        self.assertTrue(runtime_proof.check_prestart(DATABASE,self.factory)['retomada_contexto_inicial_confirmada'])
+        with lease.WorkerLease(DATABASE,self.factory):
+            with self.assertRaises(core.CaptureSQLError) as error:
+                runtime_proof.check_prestart(DATABASE,self.factory)
+            self.assertEqual(error.exception.code,'retomada_recusada')
+        with self.assertRaises(core.CaptureSQLError):
+            runtime_proof.check_prestart(DATABASE,self.factory)
 
 
 if __name__ == '__main__':

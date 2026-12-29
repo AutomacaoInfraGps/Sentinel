@@ -549,3 +549,39 @@ componente marca o runtime como fatal se ainda houver contexto SQL valido,
 em vez de manter heartbeat saudavel. Parser PowerShell, SomentePlano e
 git diff --check passaram. Testes locais usam transporte explicitamente
 simulado; a disputa real de geracao e permissoes ainda precisa do retorno nativo.
+
+### Retomada da falha inicial de binding no ensaio 069
+
+O isolado `sentinel_alertad_v2_runtime_20261229_085130_341` foi criado, mas o
+ensaio parou em contexto_sintetico_e_escopo_sql. A contagem inicial continha
+LIKE 'owned-runtime-%' enquanto execute recebia uma tupla de parametros vazia;
+psycopg interpreta esse percentual como placeholder invalido. A correcao usa
+LIKE %s com o padrao vinculado como valor. O transporte de testes agora aplica
+esse contrato inclusive com tupla vazia, reproduzindo a falha anterior e
+conferindo o harness completo com o binding corrigido. Nenhum contrato de
+persistencia, regra, schema ou seletor de producao muda nessa correcao.
+
+Nao recriar esse banco nem reaplicar 069. A opcao ResumeDatabase e exclusiva
+de falha antes da primeira admissao de worker: executa check-prestart em
+REPEATABLE READ/READ ONLY, exige fence versao 1/geracao 0/sem dono, progresso
+de retencao vazio, ausencia de eventos/efeitos/detalhes owned-runtime-* e do
+pedido manual fixo do ensaio. Confere tambem o escopo normalizado e as
+autoridades anteriores. Qualquer geracao iniciada, mesmo ja encerrada, recusa
+a retomada; nunca zera contadores ou limpa fixtures para forcar passagem.
+
+```powershell
+& {
+    $ErrorActionPreference = 'Stop'
+    Set-Location 'C:\Automacao'
+    git pull --ff-only origin main
+    if ($LASTEXITCODE -ne 0) { throw 'Atualizacao falhou.' }
+    & '.\scripts\database\rehearse_alertad_v2_runtime.ps1' `
+        -ResumeDatabase 'sentinel_alertad_v2_runtime_20261229_085130_341'
+}
+```
+
+A retomada usa a credencial SQL DPAPI existente, sem createdb, DDL ou nova
+copia. So inicia o ensaio depois do JSON de conferencia inicial confirmada.
+Se recusar, preservar o banco e enviar o retorno; nao usar TemplateDatabase
+como tentativa automatica de contornar. Erros novos incluem somente tipo
+de excecao de lista fechada, etapa/codigo/SQLSTATE; sem mensagem bruta ou dados.
