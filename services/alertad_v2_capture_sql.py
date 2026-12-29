@@ -14,9 +14,13 @@ from services.alertad_v2.src.alertad_v2.journal import CheckpointConflict, Evide
 from services.alertad_v2_schema import STORES
 
 
-DATABASE = re.compile(r'sentinel_alertad_v2_(?:core|recovery|effects)_[0-9]{8}_[0-9]{6}_[0-9]{3}')
+DATABASE = re.compile(r'sentinel_alertad_v2_(?:core|recovery|effects|directory)_[0-9]{8}_[0-9]{6}_[0-9]{3}')
 LOCK_SQL = 'SELECT pg_catalog.pg_advisory_xact_lock(1094997554,3)'
 EFFECTS_LOCK_SQL = 'SELECT pg_catalog.pg_advisory_xact_lock(1094993202,2)'
+DIRECTORY_LOCK_SQL = 'SELECT pg_catalog.pg_advisory_xact_lock(1094997042,2)'
+COMMANDS_LOCK_SQL = 'SELECT pg_catalog.pg_advisory_xact_lock(1094992690,1)'
+RESOURCE_LOCKS = {'capture': LOCK_SQL, 'effects': EFFECTS_LOCK_SQL,
+                  'directory': DIRECTORY_LOCK_SQL, 'commands': COMMANDS_LOCK_SQL}
 CONTROL = 'operacional.alertad_v2_source_control'
 TABLE_CONTROL = 'operacional.alertad_v2_table_control'
 MAX_INTEGER = 2**63 - 1
@@ -51,7 +55,7 @@ class PostgresCaptureJournal:
 
     @contextmanager
     def _cursor(self, *, write=False, require_initialized=True, budget_ms=5000, lock_ms=100, resource='capture'):
-        if resource not in {'capture', 'effects'}:
+        if resource not in RESOURCE_LOCKS:
             raise ValueError('invalid SQL resource')
         if type(budget_ms) is not int or not 1 <= budget_ms <= 5000:
             raise ValueError('invalid SQL budget')
@@ -69,7 +73,7 @@ class PostgresCaptureJournal:
                     if cursor.fetchone() != (self.database, 'sentinel_collector', 5433):
                         raise CaptureSQLError('destino_divergente')
                     if write:
-                        cursor.execute(LOCK_SQL if resource == 'capture' else EFFECTS_LOCK_SQL)
+                        cursor.execute(RESOURCE_LOCKS[resource])
                     if require_initialized:
                         cursor.execute('SELECT application_id,schema_version FROM ' + CONTROL + " WHERE store_kind='capture'")
                         if cursor.fetchone() != (1094997554, 3):

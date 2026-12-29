@@ -56,16 +56,21 @@ class Result:
 
 
 class EffectSQLPort:
-    def __init__(self, journal):
+    def __init__(self, journal, *, kind='effects', queries=None, read_limit=None, batch_limit=500):
+        if kind not in {'effects', 'directory', 'commands'}:
+            raise ValueError('invalid store resource')
         self.journal, self.current, self.closed = journal, None, False
+        self.kind, self.queries = kind, QUERIES if queries is None else queries
+        self.read_limit, self.batch_limit = read_limit, batch_limit
 
     @contextmanager
     def session(self, *, write=False, initialized=True):
-        with self.journal._cursor(write=write, resource='effects') as cursor:
+        with self.journal._cursor(write=write, resource=self.kind) as cursor:
             if initialized:
-                cursor.execute('SELECT application_id,schema_version FROM ' + CONTROL + " WHERE store_kind='effects'")
-                if cursor.fetchone() != (1094993202, 2):
-                    raise CaptureSQLError('efeitos_nao_inicializados')
+                cursor.execute('SELECT application_id,schema_version FROM ' + CONTROL + ' WHERE store_kind=%s', (self.kind,))
+                store = STORES[self.kind]
+                if cursor.fetchone() != (store['application_id'], store['version']):
+                    raise CaptureSQLError('store_nao_inicializado')
             yield cursor
 
     @contextmanager
@@ -81,34 +86,35 @@ class EffectSQLPort:
 
     def _execute(self, cursor, sql, params):
         normalized = ' '.join(sql.split())
-        spec = QUERIES.get(normalized)
+        spec = self.queries.get(normalized)
         if spec is None:
             raise CaptureSQLError('consulta_nao_catalogada')
         native, insert = spec
         if insert:
             cursor.execute('UPDATE ' + TABLE_CONTROL + ' SET source_highwater=source_highwater+1 '
                            'WHERE store_kind=%s AND table_name=%s AND source_highwater<%s RETURNING source_highwater',
-                           ('effects', insert, MAX_INTEGER))
+                           (self.kind, insert, MAX_INTEGER))
             order = cursor.fetchone()
             if order is None:
                 raise CaptureSQLError('contador_nao_confirmado')
             params = (order[0], *params)
         read = normalized.startswith('SELECT ')
+        limit = MAX_READ_ROWS if self.read_limit is None else self.read_limit
         if read and ' LIMIT ' not in native.upper():
-            native += ' LIMIT ' + str(MAX_READ_ROWS + 1)
+            native += ' LIMIT ' + str(limit + 1)
         cursor.execute(native, params)
         if not read:
             return Result(rowcount=cursor.rowcount)
         columns = tuple(getattr(column, 'name', None) or column[0] for column in cursor.description)
         rows = cursor.fetchall()
-        if len(rows) > MAX_READ_ROWS:
+        if len(rows) > limit:
             raise CaptureSQLError('leitura_exige_paginacao')
         return Result(tuple(Record(columns, row) for row in rows), rowcount=len(rows))
 
     def execute(self, sql, params=()):
         if self.closed:
             raise CaptureSQLError('sessao_fechada')
-        if ' '.join(sql.split()) not in QUERIES:
+        if ' '.join(sql.split()) not in self.queries:
             raise CaptureSQLError('consulta_nao_catalogada')
         if self.current is not None:
             return self._execute(self.current, sql, tuple(params))
@@ -122,7 +128,7 @@ class EffectSQLPort:
             raise CaptureSQLError('transacao_necessaria')
         changed = 0
         for number, values in enumerate(rows):
-            if number >= 500:
+            if number >= self.batch_limit:
                 raise CaptureSQLError('lote_excessivo')
             changed += self.execute(sql, values).rowcount
         return Result(rowcount=changed)

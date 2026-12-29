@@ -45,8 +45,10 @@ def queries():
     return result
 
 
-def compile_query(sql):
-    tables = STORES['effects']['tables']
+def compile_query(sql, store='effects'):
+    if store not in {'effects', 'directory', 'commands'}:
+        raise ValueError('unrecognized store')
+    tables = STORES[store]['tables']
     native = sql
     insert = re.match(r'INSERT( OR IGNORE)? INTO (\w+)(?:\s*\(([^)]+)\))? VALUES\s*\((.*?)\)(.*)$', sql)
     kind = None
@@ -71,13 +73,13 @@ def compile_query(sql):
             for column in names:
                 updates = re.sub(r'(?<![\w.])' + re.escape(column) + r'(?!\w|\s*=)', 'current_row.' + column, updates)
             suffix = prefix + ' DO UPDATE SET ' + updates
-        native = ('INSERT INTO operacional.alertad_v2_effects_' + kind + ' AS current_row (source_order,' +
+        native = ('INSERT INTO operacional.alertad_v2_' + store + '_' + kind + ' AS current_row (source_order,' +
                   ','.join(columns) + ') VALUES (?,' + values + ')' + suffix)
     else:
         if sql.startswith('INSERT '):
             raise ValueError('unrecognized insert grammar')
         for name in tables:
-            native = re.sub(r'\b' + re.escape(name) + r'\b', 'operacional.alertad_v2_effects_' + name, native)
+            native = re.sub(r'\b' + re.escape(name) + r'\b', 'operacional.alertad_v2_' + store + '_' + name, native)
         native = re.sub(r'\browid\b', 'source_order', native)
     return native.replace('?', '%s'), kind
 

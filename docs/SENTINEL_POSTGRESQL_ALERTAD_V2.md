@@ -296,3 +296,75 @@ com double explicito de transporte, parser PowerShell e SomentePlano. SQLSTATE,
 permissoes, concorrencia e desempenho PostgreSQL desta etapa aguardam retorno
 nativo. Diretorio, mailbox, escopo SQL, health/publicacao, paginacao, runtime
 integrado e ativacao continuam pendentes. Nao declarar V2 migrado integralmente.
+
+## Efeitos nativos aprovados; diretorio e mailbox do worker
+
+O retorno do Rigel confirmou 066 no isolado
+`sentinel_alertad_v2_effects_20261228_164654_388`: as doze tabelas conferiram
+com a referencia SQLite, incluindo replay, contagens, bloqueios, interrupcao
+entre efeito e ack, rollback e commit incerto. O lote sintetico de 500 efeitos
+levou 4,183 s; essa medida nao estima o transporte do historico real de 17 GB.
+Nao repetir o ensaio de efeitos. V1 SQL e V2 operacional foram preservados.
+
+O proximo pacote herda IntegratedDirectoryTasks e CommandMailbox originais,
+substituindo apenas a conexao e o limite transacional por SQL. O catalogo
+fechado e gerado das consultas originais: 33 de diretorio e 12 de comandos.
+As consultas que Mailbox.consume executa contra tasks ficam no catalogo de
+diretorio, nunca no de comandos. Ordens de admissao usadas nas iteracoes e
+desempate de comandos ficam explicitas com source_order. As identidades,
+textos JSON e regras de data permanecem as mesmas.
+
+Consultas ao AD continuam fora da transacao SQL; cada claim e conclusao tem
+sua transacao. A conclusao exige token vigente e conta ainda no escopo; uma
+revisao de bloqueio nova impede o resultado antigo de sobrescreve-la. Escritas
+de diretorio e mailbox usam travas transacionais independentes; nao ha trava
+de banco mantida enquanto o leitor consulta o AD. O hook de recuperacao de jobs
+interrompidos continua restrito ao startup com ownership confirmado; o ensaio
+simula esse reinicio, mas nao implementa ainda a posse multiprocesso do worker.
+
+Pedidos manuais preservam heartbeat de 90 s, escopo exato, reuso/idempotencia,
+limite de 128 pendencias e expiracao de 15 min. A admissao no diretorio e a
+atualizacao da mailbox permanecem transacoes separadas, como no algoritmo
+original; retry reconcilia pelo identificador, sem presumir atomicidade entre
+esses dois passos. O resultado de commit perdido continua incerto ate releitura.
+Os avisos de senha/bloqueio sao somente intencoes duraveis; nenhum envio e feito.
+
+Colecoes de diretorio/comandos recusam mais de 10.000 linhas, sem truncamento.
+O limite admite o escopo original de ate 10.000 contas; nao e uma API paginada.
+Leitores de historico/publicacao e a alimentacao SQL de escopo continuam pendentes.
+
+```powershell
+& {
+    $ErrorActionPreference = 'Stop'
+    Set-Location 'C:\Automacao'
+    git pull --ff-only origin main
+    if ($LASTEXITCODE -ne 0) { throw 'Atualizacao falhou.' }
+    & '.\scripts\database\rehearse_alertad_v2_directory.ps1' `
+        -TemplateDatabase 'sentinel_alertad_v2_effects_20261228_164654_388'
+}
+```
+
+Usar senha SQL sentinel_admin nos prompts. O wrapper confere o template de
+efeitos aprovado com consultas limitadas, copia para novo
+`sentinel_alertad_v2_directory_<data_hora>` e aplica 067 somente nessa copia.
+Nao carrega arquivos reais nem repete a carga dos efeitos. O template permanece
+intacto. O ensaio usa sentinel_collector e seu DPAPI SQL existente, duas conexoes
+para disputa/snapshot e referencias SQLite exclusivamente temporarias.
+Compara integralmente nove tabelas de diretorio e duas da mailbox, injeta
+rollback inclusive dos alocadores e perda de recibo apos commit. Confere dia
+Brasilia, avisos de sexta-feira, pedido manual sem aviso extra, expiracao,
+AD inconclusivo com tres tentativas, evento atrasado, mudanca de escopo e token
+antigo. Captura, efeitos e seus controles anteriores devem permanecer iguais.
+
+Este e um contrato do lado worker em isolado, nao liberacao de escrita para a
+identidade web. Nao cria roles globais ou altera memberships. Os grants 067
+estao limitados ao novo banco sintetico. Admissao web com privilegio minimo,
+ownership/fencing, bridge de eventos SQL, health/publicacao, launcher e acesso
+SQL da conta real do worker ainda precisam de integracao/prova antes do corte.
+Nenhum worker, seletor ou processo de producao e alterado por este pacote.
+
+Validacao local: 151 testes do SDK e 34 dos componentes SQL/modelo passaram,
+incluindo os sete testes novos de diretorio/mailbox; parser PowerShell,
+SomentePlano e diff --check tambem passaram. Validacao PostgreSQL 067 depende
+do retorno do Rigel; os testes locais usam um double explicito de transporte e
+nao substituem sintaxe/permissoes/concorrencia do servidor real.
