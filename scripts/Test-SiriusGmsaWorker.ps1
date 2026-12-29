@@ -26,6 +26,17 @@ function Measure-Probe([string]$Name, [scriptblock]$Probe) {
             confirmado = $false; tipo = $_.Exception.GetType().Name
             hresult = ('0x{0:X8}' -f $_.Exception.HResult)
         }
+        # ManagementException.HResult identifies the wrapper, not the WBEM cause.
+        # Export only the typed status, never driver messages or ErrorInformation.
+        $exception = $_.Exception
+        for ($depth = 0; $null -ne $exception -and $depth -lt 5; $depth++) {
+            if ($exception -is [System.Management.ManagementException]) {
+                $report.consultas[$Name]['wmi_codigo'] = [string]$exception.ErrorCode
+                $report.consultas[$Name]['wmi_codigo_hex'] = ('0x{0:X8}' -f [int]$exception.ErrorCode)
+                break
+            }
+            $exception = $exception.InnerException
+        }
     }
     $report.consultas[$Name]['duracao_ms'] = $watch.ElapsedMilliseconds
 }
