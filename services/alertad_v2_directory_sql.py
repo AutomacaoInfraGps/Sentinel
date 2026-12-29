@@ -13,7 +13,7 @@ from services.alertad_v2_schema import STORES
 from services.alertad_v2.src.alertad_v2.directory_tasks import IntegratedDirectoryTasks
 from services.alertad_v2.src.alertad_v2.mailbox import CommandMailbox
 
-DATABASE = re.compile(r'sentinel_alertad_v2_(?:directory|publication)_[0-9]{8}_[0-9]{6}_[0-9]{3}')
+DATABASE = re.compile(r'sentinel_alertad_v2_(?:directory|publication|runtime)_[0-9]{8}_[0-9]{6}_[0-9]{3}')
 
 
 class SQLTransactions:

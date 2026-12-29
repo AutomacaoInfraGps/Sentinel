@@ -454,3 +454,98 @@ de transporte, ausencia de arquivos legados, resumos na virada do mes Brasilia,
 deduplicacao de expiracao e conflitos de escopo/health. Parser PowerShell,
 SomentePlano e git diff --check passaram. O double adapta explicitamente os
 agregados PostgreSQL para SQLite; nao e prova de sintaxe ou permissoes nativas.
+
+## Publicacao aprovada; runtime original e dono unico SQL
+
+O retorno do Rigel confirmou 068 em
+`sentinel_alertad_v2_publication_20261229_081710_935`: escopo, painel, sino,
+resumos, detalhes paginados, heartbeat, CAS, rollback, recibo incerto,
+indisponibilidade, disputa e snapshot passaram. As tabelas anteriores foram
+preservadas depois das fixtures. Nao repetir 068. Producao permaneceu na selecao
+anterior, sem consulta AD ou envio real.
+
+O pacote 069 compoe Runtime, RecoveryController, DirectoryService e
+PublicationService originais com os adaptadores SQL ja ensaiados. As opcoes
+de armazenamento sao explicitas; o caminho SQLite/arquivos continua sendo o
+padrao dos launchers legados. O novo SQLWorker aceita somente prefixo runtime
+isolado e exige fonte, clock e sonda de disco fornecidos pelo chamador. Contas
+de AD tambem sao explicitas e precisam pertencer ao escopo; sem adaptador AD
+explicito ele recusa iniciar essas consultas. Nao ha envio externo ou escolha
+automatica de outro banco na falha.
+
+Um advisory lock de sessao, exclusivo do V2 e do banco, impede outro worker.
+Sua conexao fica idle depois de confirmar a geracao, sem transacao longa aberta.
+A tabela worker_fence registra geracao, PID dono e revisao do escopo. Cada
+transacao dos adaptadores valida identidade/porta, geracao, sessao ainda dona e
+escopo; escrita mantem FOR SHARE nas linhas de fence/escopo ate commit. A
+validacao ocorre tambem antes do commit real. O proximo dono precisa avancar a
+geracao por UPDATE e aguarda transacoes antigas terminarem. Conexoes de trabalho
+abertas antes da troca de geracao nao podem gravar depois dela. Liberacao antiga
+e condicional e nao limpa o novo dono. Estado perdido fica envenenado, sem
+reaproveitamento do mesmo objeto.
+
+As validacoes tambem antecedem leituras de fonte/AD. Uma chamada de consulta ja
+em voo pode terminar, mas seu processo antigo nao consegue confirmar resultado
+ou checkpoint depois de perder o contexto. Nao existe parada/alteracao de AD ou
+servicos remotos neste ensaio. Uma transacao em voo mantem a fronteira ate
+terminar; a nova geracao nao e admitida antes disso. Escritores pelo adaptador
+sem conexao fenced sao recusados no prefixo runtime. Isso e protecao operacional,
+nao a separacao final de privilegios entre a identidade web e o worker.
+
+Os componentes do mesmo worker tambem tem exclusao local contra inicializacao
+duplicada. Diretorio le no maximo 100 estados de bloqueio por rodada via SQL,
+fecha a leitura antes de escrever tarefas/consultar AD e usa a mailbox SQL.
+Recuperacao de jobs interrompidos so acontece depois da posse global. Health de
+runtime e diretorio usa travas proprias, independentes da publicacao do painel,
+para nao parar captura atras de uma montagem de projecao. A retencao SQL 065 e
+reutilizada com seu progresso transacional; erro de ownership nao e convertido
+em simples aviso de retencao. Os drivers compartilham CaptureBusy no runtime.
+
+O encerramento espera os componentes antes de liberar a sessao. Se um deles
+nao encerrar no prazo, o contexto e envenenado e o advisory lock permanece
+retido pela conexao ainda aberta ate encerramento controlado do processo;
+nao admitir sobreposicao silenciosa. Perda efetiva da sessao ja remove a trava
+no servidor e as transacoes antigas ficam protegidas pela geracao.
+
+```powershell
+& {
+    $ErrorActionPreference = 'Stop'
+    Set-Location 'C:\Automacao'
+    git pull --ff-only origin main
+    if ($LASTEXITCODE -ne 0) { throw 'Atualizacao falhou.' }
+    & '.\scripts\database\rehearse_alertad_v2_runtime.ps1' `
+        -TemplateDatabase 'sentinel_alertad_v2_publication_20261229_081710_935'
+}
+```
+
+Usar senha SQL sentinel_admin. O wrapper confere o template de 37 tabelas,
+cria outra copia e aplica 069 somente em sentinel_alertad_v2_runtime_<data_hora>.
+As duas tabelas novas sao worker_fence e o progresso de retencao ja aprovado em
+065; o ramo de template escolhido ainda nao tinha esse progresso. Grants ficam
+somente na nova copia; nao ha roles globais ou alteracao de tarefas reais.
+
+O ensaio usa threads reais do runtime e dos servicos, mas fonte e leitor AD
+sinteticos, clock fixo e disco livre sintetico. Confere captura/efeitos,
+mailbox manual, publicacao, parada ordenada, reinicio sem repetir efeitos e
+novos eventos apos reinicio. Depois testa outro worker, conexao antiga aberta,
+liberacao antiga e perda de sessao com gravacao em voo. No PostgreSQL nativo,
+confere que o novo dono fica bloqueado no fence ate rollback da transacao
+antiga; testa tambem heartbeat de runtime durante a trava de publicacao.
+O template anterior permanece intacto; fixtures mudam somente a nova copia.
+Nenhum launcher, worker V1/V2 ou seletor de producao e modificado.
+
+Validacao nativa 069 ainda depende do retorno do Rigel. Os testes locais usam
+transporte SQLite explicito/serializado e nao representam concorrencia ou
+permissoes PostgreSQL. Admissao web com privilegio minimo, credencial SQL da
+conta Windows real do V2, launcher/selecao, copia integral de producao e corte
+continuam pendentes. O sucesso deste ensaio nao autoriza carga nem ativacao
+automatica e nao encerra a migracao integral do Sentinel.
+
+Validacao local: 151 testes do SDK, 48 de modelo/componentes SQL e 15 do feed
+de notificacoes passaram (214 no total). Incluem runtime e threads de servico,
+reinicio/continuidade, perda de sessao antes do commit, geracao, mudanca de
+escopo e encerramento incompleto sem liberar o dono. Falha terminal de um
+componente marca o runtime como fatal se ainda houver contexto SQL valido,
+em vez de manter heartbeat saudavel. Parser PowerShell, SomentePlano e
+git diff --check passaram. Testes locais usam transporte explicitamente
+simulado; a disputa real de geracao e permissoes ainda precisa do retorno nativo.

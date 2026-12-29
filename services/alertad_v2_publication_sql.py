@@ -14,7 +14,7 @@ from services.alertad_v2.src.alertad_v2.runtime import parse_scope, health_view
 from services.alertad_v2.src.alertad_v2.detection import stamp
 from services.alertad_v2.src.alertad_v2.web_projection import build_projection, refresh_projection, account_details
 
-DATABASE = re.compile(r'sentinel_alertad_v2_publication_[0-9]{8}_[0-9]{6}_[0-9]{3}')
+DATABASE = re.compile(r'sentinel_alertad_v2_(?:publication|runtime)_[0-9]{8}_[0-9]{6}_[0-9]{3}')
 PREFIX = 'operacional.alertad_v2_'
 COMPONENTS = {'runtime', 'directory', 'publication'}
 
@@ -110,7 +110,10 @@ class PostgresPublication:
         return previous + 1
 
     def put_health(self, component, body, *, expected_revision):
-        with self.journal._cursor(write=True, resource='publication') as cursor:
+        if component not in COMPONENTS:
+            raise ValueError('invalid health component')
+        resource = 'publication' if component == 'publication' else 'health_'+component
+        with self.journal._cursor(write=True, resource=resource) as cursor:
             updated = self._put_health(cursor, component, body, expected_revision)
             self._before_commit()
         return updated
