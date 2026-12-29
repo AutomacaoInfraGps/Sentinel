@@ -1,0 +1,109 @@
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)][string]$OutputPath,
+    [Parameter(Mandatory)][ValidatePattern('^[a-f0-9]{32}$')][string]$RunId,
+    [Parameter(Mandatory)][ValidatePattern('^S-1-[0-9-]+$')][string]$ExpectedSid
+)
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+$report = [ordered]@{
+    modo = 'piloto_sirius_gmsa_wmi_dcom'; execucao = $RunId
+    iniciado_em_utc = [DateTime]::UtcNow.ToString('o')
+    alvo = 'sirius.galaxia.local'; ip_esperado = '10.254.12.11'
+    conta_gmsa_confirmada = $false; kerberos_exigido = $true
+    consultas = [ordered]@{}; piloto_confirmado = $false
+    postgres_acessado = $false; dpapi_acessado = $false
+    sentinel_alterado = $false; servicos_alterados = $false
+    permissoes_de_escrita_nao_testadas = $true
+}
+function Measure-Probe([string]$Name, [scriptblock]$Probe) {
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    try {
+        $data = & $Probe
+        $report.consultas[$Name] = [ordered]@{ confirmado = $true; dados = $data }
+    } catch {
+        $report.consultas[$Name] = [ordered]@{
+            confirmado = $false; tipo = $_.Exception.GetType().Name
+            hresult = ('0x{0:X8}' -f $_.Exception.HResult)
+        }
+    }
+    $report.consultas[$Name]['duracao_ms'] = $watch.ElapsedMilliseconds
+}
+try {
+    if ($env:COMPUTERNAME -ne 'RIGEL') { throw 'Host divergente.' }
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    $report.conta_gmsa_confirmada = $identity.User.Value -eq $ExpectedSid -and
+        $identity.Name -ieq 'GALAXIA\gmsaRigelMon$'
+    if (-not $report.conta_gmsa_confirmada) { throw 'Identidade divergente.' }
+    Measure-Probe 'dns' {
+        $addresses = @([Net.Dns]::GetHostAddresses('sirius.galaxia.local') |
+            ForEach-Object { $_.IPAddressToString })
+        if ('10.254.12.11' -notin $addresses) { throw 'DNS divergente.' }
+        @{ ip_esperado_confirmado = $true }
+    }
+    if (-not $report.consultas.dns.confirmado) { throw 'DNS nao confirmado.' }
+    foreach ($destination in @('sirius.galaxia.local', '10.254.12.11')) {
+        $ping = New-Object Net.NetworkInformation.Ping
+        try {
+            $reply = $ping.Send($destination, 2000)
+            $report.consultas['ping_' + $destination] = @{
+                confirmado = $reply.Status -eq [Net.NetworkInformation.IPStatus]::Success
+                status = [string]$reply.Status; tempo_ms = $reply.RoundtripTime
+            }
+        } catch {
+            $report.consultas['ping_' + $destination] = @{ confirmado = $false; status = 'erro_icmp' }
+        } finally { $ping.Dispose() }
+    }
+    # No -Credential: the scheduled process identity authenticates every call.
+    # Authority explicitly requests Kerberos; no NTLM retry or IP fallback.
+    $wmi = @{ ComputerName = 'sirius.galaxia.local'; Namespace = 'root\cimv2'
+        Authority = 'Kerberos:GALAXIA\SIRIUS'; Authentication = 'PacketPrivacy'
+        Impersonation = 'Impersonate'; ErrorAction = 'Stop' }
+    Measure-Probe 'sistema_operacional' {
+        $os = Get-WmiObject @wmi -Class Win32_OperatingSystem
+        if (-not $os.Caption -or -not $os.LastBootUpTime) { throw 'Sistema incompleto.' }
+        $boot = $os.ConvertToDateTime($os.LastBootUpTime)
+        @{ sistema = $os.Caption; versao = $os.Version
+           uptime_horas = [Math]::Round(((Get-Date) - $boot).TotalHours, 2) }
+    }
+    Measure-Probe 'memoria_e_modelo' {
+        $system = Get-WmiObject @wmi -Class Win32_ComputerSystem
+        if ($system.Name -ine 'SIRIUS' -or $system.TotalPhysicalMemory -le 0) { throw 'Inventario divergente.' }
+        @{ identidade_alvo_confere = $true; memoria_gib = [Math]::Round($system.TotalPhysicalMemory / 1GB, 2)
+           fabricante = $system.Manufacturer; modelo = $system.Model; processadores = $system.NumberOfProcessors }
+    }
+    Measure-Probe 'cpu' {
+        $processors = @(Get-WmiObject @wmi -Class Win32_Processor)
+        if ($processors.Count -eq 0) { throw 'CPU ausente.' }
+        @($processors | Select-Object Name, LoadPercentage)
+    }
+    Measure-Probe 'discos' {
+        $disks = @(Get-WmiObject @wmi -Class Win32_LogicalDisk -Filter 'DriveType=3')
+        if ($disks.Count -eq 0) { throw 'Discos ausentes.' }
+        @($disks | ForEach-Object {
+            if ($_.Size -le 0 -or $null -eq $_.FreeSpace) { throw 'Disco incompleto.' }
+            @{ unidade = $_.DeviceID; total_gib = [Math]::Round($_.Size / 1GB, 2)
+               livre_gib = [Math]::Round($_.FreeSpace / 1GB, 2) }
+        })
+    }
+    Measure-Probe 'servicos' {
+        $services = @(Get-WmiObject @wmi -Class Win32_Service)
+        if ($services.Count -eq 0) { throw 'Servicos ausentes.' }
+        if (@($services | Where-Object { -not $_.Name -or -not $_.State -or -not $_.StartMode }).Count) {
+            throw 'Dados de servicos incompletos.'
+        }
+        $bitdefender = @($services | Where-Object { $_.Name -match 'Bitdefender' -or $_.DisplayName -match 'Bitdefender' })
+        @{ quantidade = $services.Count; nome_estado_inicio_confirmados = $true
+           bitdefender_servicos = $bitdefender.Count
+           bitdefender_em_execucao = @($bitdefender | Where-Object { $_.State -eq 'Running' }).Count }
+    }
+    $report.piloto_confirmado = @($report.consultas.Values | Where-Object { -not $_.confirmado }).Count -eq 0
+} catch {
+    $report['falha_precondicao'] = @{ tipo = $_.Exception.GetType().Name
+        hresult = ('0x{0:X8}' -f $_.Exception.HResult) }
+} finally {
+    $report['finalizado_em_utc'] = [DateTime]::UtcNow.ToString('o')
+    # The launcher reads only after the task exits; a partial file is never success.
+    $report | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $OutputPath -Encoding UTF8
+}
+if ($report.piloto_confirmado) { exit 0 } else { exit 1 }

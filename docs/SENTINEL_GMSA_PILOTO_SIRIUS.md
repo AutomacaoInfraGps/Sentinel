@@ -1,0 +1,47 @@
+# Piloto gMSA no SIRIUS
+
+Executar `scripts/Test-SiriusGmsa.ps1 -Executar` em Windows PowerShell elevado
+no RIGEL. Cria uma tarefa nova, sem gatilho recorrente, com a identidade
+`GALAXIA\gmsaRigelMon$` e limite de tres minutos. Nao altera tarefas do
+Sentinel, SQL, DPAPI, cadastro ou permissoes remotas. Nenhuma senha e pedida.
+
+O logon `Password` da tarefa e o tipo utilizado para a senha gerenciada pelo
+Windows, nao uma senha cadastrada pelo operador. A gMSA precisa estar
+disponivel no RIGEL e autorizada para logon em lote; o piloto nao instala a
+conta, altera GPO ou concede privilegios administrativos.
+
+O worker e copiado para uma pasta restrita em
+`C:\ProgramData\SentinelGmsaPilot`, com codigo gravavel somente por
+Administrators/SYSTEM. A gMSA pode ler o codigo e gravar apenas na subpasta de
+resultados. A tarefa e o relatorio ficam preservados para revisao. Para
+consultar uma execucao ainda em andamento, usar `-Resultado <execucao>` com o
+identificador de 32 caracteres impresso pelo comando.
+
+O worker valida o SID/nome da propria identidade e o DNS de
+`sirius.galaxia.local` contendo `10.254.12.11`. Testa ICMP por FQDN e IP
+separadamente. ICMP nao autentica: bloqueio de ping nao equivale a falha WMI.
+
+As consultas usam Windows PowerShell 5.1 `Get-WmiObject`, `root\cimv2`, DCOM,
+`PacketPrivacy`, `Impersonate` e autoridade explicita
+`Kerberos:GALAXIA\SIRIUS`. Nao informam `-Credential` e nao fazem retry NTLM.
+Leem Win32_OperatingSystem, Win32_ComputerSystem, Win32_Processor,
+Win32_LogicalDisk (DriveType=3) e Win32_Service. O relatorio inclui hardware,
+contagens de servicos e a verificacao dos campos Name/State/StartMode, alem
+das contagens do filtro Bitdefender usado atualmente pelo Sentinel. Zero
+servicos Bitdefender nao significa falha se a consulta completa teve sucesso.
+Erros sao apresentados por etapa/tipo/HRESULT, sem mensagem bruta de driver.
+
+`piloto_confirmado=true` exige DNS, os dois pings e as cinco consultas WMI.
+Falhas sao independentes: uma negacao de leitura de servicos nao vira lista
+vazia de sucesso nem e ocultada por sucesso da coleta de hardware.
+
+Este piloto confirma apenas a coleta nesse alvo sob essa identidade. Nao
+comprova exclusividade de permissoes de leitura (nao tentamos iniciar/parar
+servicos), todos os demais servidores, rotacao futura da senha, servico
+Windows definitivo ou integracao com o Sentinel. Antes de retirar a conta
+pessoal, integrar o coletor, validar o fluxo real e ampliar gradualmente os
+alvos. O coletor nao pode herdar acesso ao cofre DPAPI de outra identidade.
+
+Referencias: [gMSA e tarefas](https://techcommunity.microsoft.com/blog/coreinfrastructureandsecurityblog/windows-server-2012-group-managed-service-accounts/255910),
+[WMI e autoridade Kerberos](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.management/get-wmiobject?view=powershell-5.1),
+[permissoes remotas WMI/DCOM](https://learn.microsoft.com/en-us/windows/win32/wmisdk/securing-a-remote-wmi-connection).
