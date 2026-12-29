@@ -1,26 +1,40 @@
-[CmdletBinding()]
+[CmdletBinding(DefaultParameterSetName='New')]
 param(
+    [Parameter(ParameterSetName='New')]
     [ValidatePattern('^sentinel_alertad_v2_publication_[0-9]{8}_[0-9]{6}_[0-9]{3}$')]
     [string]$TemplateDatabase,
+    [Parameter(ParameterSetName='Resume')]
+    [ValidatePattern('^sentinel_alertad_v2_runtime_[0-9]{8}_[0-9]{6}_[0-9]{3}$')]
+    [string]$ResumeDatabase,
     [switch]$SomentePlano
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 if ($SomentePlano) {
-    'Conferir isolado de publicacao aprovado; criar outra copia; aplicar 069 somente nela.'
+    if ($ResumeDatabase) {
+        'Conferir somente leitura: geracao zero, nenhum dono, retencao vazia e ausencia de dados deste ensaio.'
+        'Se confirmado, continuar no isolado existente sem createdb, DDL ou recarga; caso contrario, recusar.'
+    } else {
+        'Conferir isolado de publicacao aprovado; criar outra copia; aplicar 069 somente nela.'
+    }
     'Executar Runtime, DirectoryService e PublicationService originais com SQL, fonte e AD sinteticos.'
     'Conferir reinicio, dono unico, fencing e rollback na perda de sessao; preservar workers e producao.'
     return
 }
-if ($env:COMPUTERNAME -ne 'RIGEL' -or -not $TemplateDatabase) { throw 'Execute no Rigel com o isolado de publicacao aprovado.' }
+if ($env:COMPUTERNAME -ne 'RIGEL' -or (-not $TemplateDatabase -and -not $ResumeDatabase)) { throw 'Execute no Rigel com o template aprovado ou retomada explicita do isolado inicial.' }
 Set-Location -LiteralPath 'C:\Automacao'
 $python = 'C:\Automacao\.venv31410\Scripts\python.exe'
 $bin = 'C:\Program Files\PostgreSQL\18\bin'
-$database = 'sentinel_alertad_v2_runtime_' + (Get-Date -Format 'yyyyMMdd_HHmmss_fff')
+$database = if ($ResumeDatabase) { $ResumeDatabase } else { 'sentinel_alertad_v2_runtime_' + (Get-Date -Format 'yyyyMMdd_HHmmss_fff') }
 $stage = 'template_sintetico_aprovado'
 try {
     & $python -B -X utf8 -c 'from scripts.database.postgresql_backup import runtime_guard; runtime_guard()'
     if ($LASTEXITCODE -ne 0) { throw 'Contexto nao confirmado.' }
+    if ($ResumeDatabase) {
+        $stage = 'retomada_pre_inicio_somente_leitura'
+        & $python -B -X utf8 '.\scripts\database\rehearse_alertad_v2_runtime.py' --database $database --check-prestart
+        if ($LASTEXITCODE -ne 0) { throw 'Retomada recusada; preserve o isolado sem repetir carga.' }
+    } else {
     @'
 BEGIN TRANSACTION READ ONLY;
 DO $$
@@ -59,6 +73,7 @@ GRANT CONNECT ON DATABASE "$database" TO sentinel_collector;
     $stage = 'schema_069'
     & (Join-Path $bin 'psql.exe') -X -q -h 127.0.0.1 -p 5433 -U sentinel_admin -d $database -W -v ON_ERROR_STOP=1 -f '.\scripts\database\sql\069_alertad_v2_runtime.sql'
     if ($LASTEXITCODE -ne 0) { throw 'Schema do novo isolado nao confirmado.' }
+    }
     $stage = 'runtime_e_ownership_sinteticos'
     & $python -B -X utf8 '.\scripts\database\rehearse_alertad_v2_runtime.py' --database $database
     if ($LASTEXITCODE -ne 0) { throw 'Runtime nao confirmado.' }
