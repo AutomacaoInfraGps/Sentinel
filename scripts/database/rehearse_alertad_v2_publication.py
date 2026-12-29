@@ -244,9 +244,11 @@ def exercise(database, factory, *, check_contention=True, on_stage=None):
                 require(error.code == 'indisponivel')
             if check_contention:
                 stage('disputa_e_snapshot_entre_conexoes')
+                with store.source() as source:
+                    _, revisions = store._health(source.cursor, now=NOW)
                 with journal._cursor(write=True, resource='publication'):
                     try:
-                        PostgresPublication(database, factory).put_health('runtime', health_payload('runtime'), expected_revision=2)
+                        PostgresPublication(database, factory).put_health('publication', health_payload('publication'), expected_revision=revisions['publication'])
                         raise AssertionError('second publication writer acquired active lock')
                     except core.CaptureSQLBusy:
                         pass

@@ -126,6 +126,8 @@ class PostgresRetentionManager:
                 self.batch_size = max(1, self.batch_size // 2)
             self._health = {'status': 'time_budget' if error.code == 'orcamento' else 'database_busy'}
         except CaptureSQLError as error:
+            if error.code.startswith('worker_'):
+                raise
             self._health = {'status': 'confirmation_pending' if error.code == 'commit_incerto' else 'failed', 'code': error.code}
         except Exception:
             self._health = {'status': 'failed'}

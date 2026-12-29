@@ -9,6 +9,7 @@ import time
 from uuid import uuid4
 
 from .capture import is_database_busy
+from .contracts import CaptureBusy
 from .detection import EventProcessor, stamp
 from .windows_source import Scope
 from .retention import RetentionManager
@@ -89,7 +90,7 @@ class Runtime:
     def __init__(self, controller, effects, health_path, *, free_bytes=None,
                  minimum_free_bytes=256 * 1024 ** 2, max_pending=1000000,
                  recover=True, clock=None, directory=None,
-                 processing_seconds=0.1, processing_batches=4,publication=None):
+                 processing_seconds=0.1, processing_batches=4,publication=None,persistence=None):
         if type(minimum_free_bytes) is not int or minimum_free_bytes < 0:
             raise ValueError('invalid disk reserve')
         if type(max_pending) is not int or max_pending < 1000:
@@ -101,11 +102,12 @@ class Runtime:
         self.processing_seconds, self.processing_batches = processing_seconds, processing_batches
         self.controller, self.journal, self.effects = controller, controller.journal, effects
         self.processor = EventProcessor(self.journal, effects)
-        self.retention = RetentionManager(self.journal,effects)
-        self.health_path = Path(health_path)
-        if self.health_path.parent.resolve() != self.journal.path.parent:
+        self.persistence = persistence
+        self.retention = persistence.retention if persistence is not None else RetentionManager(self.journal,effects)
+        self.health_path = None if persistence is not None else Path(health_path)
+        if persistence is None and self.health_path.parent.resolve() != self.journal.path.parent:
             raise ValueError('health must belong to the isolated state directory')
-        self.free_bytes = free_bytes or (lambda: shutil.disk_usage(self.journal.path.parent).free)
+        self.free_bytes = free_bytes or (persistence.free_bytes if persistence is not None else lambda: shutil.disk_usage(self.journal.path.parent).free)
         self.minimum_free_bytes, self.max_pending = minimum_free_bytes, max_pending
         self.recover, self.clock = recover, clock
         self.directory = directory
@@ -134,7 +136,10 @@ class Runtime:
             body['directory'] = self.directory.health()
         if self.publication is not None:
             body['publication']=self.publication.health()
-        write_health(self.health_path, body)
+        if self.persistence is not None:
+            self.persistence.write_health(body)
+        else:
+            write_health(self.health_path, body)
         self._health = body
         return body
 
@@ -174,7 +179,7 @@ class Runtime:
                 processing_at = max(now, self.clock()) if self.clock else now
                 try:
                     self._drain(processing_at)
-                except sqlite3.OperationalError as exc:
+                except (sqlite3.OperationalError, CaptureBusy) as exc:
                     if not is_database_busy(exc):
                         raise
                     self.busy_retries += 1
@@ -203,7 +208,7 @@ class Runtime:
             processing_at = max(now, self.clock()) if self.clock else now
             try:
                 self._drain(processing_at)
-            except sqlite3.OperationalError as exc:
+            except (sqlite3.OperationalError, CaptureBusy) as exc:
                 if not is_database_busy(exc):
                     raise
                 self.busy_retries += 1

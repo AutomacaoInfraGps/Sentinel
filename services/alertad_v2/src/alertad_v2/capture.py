@@ -30,6 +30,8 @@ class CaptureStep:
 
 
 def is_database_busy(exc: sqlite3.OperationalError) -> bool:
+    if isinstance(exc, CaptureBusy):
+        return True
     code = getattr(exc, 'sqlite_errorcode', None)
     return isinstance(code, int) and (code & 255) in {sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED}
 
