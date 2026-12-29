@@ -8,19 +8,20 @@ import re
 
 from services.alertad_v2.src.alertad_v2.contracts import (
     CaptureBatch, CaptureBusy, CaptureReceipt, Cursor, Envelope, Lane, MAX_BATCH_EVENTS,
-    MAX_EVENT_BYTES, PendingEvent, nonempty,
+    MAX_EVENT_BYTES, PendingEvent, nonempty, ScopeAccessError,
 )
 from services.alertad_v2.src.alertad_v2.journal import CheckpointConflict, EvidenceConflict
 from services.alertad_v2_schema import STORES
 
 
-DATABASE = re.compile(r'sentinel_alertad_v2_(?:core|recovery|effects|directory)_[0-9]{8}_[0-9]{6}_[0-9]{3}')
+DATABASE = re.compile(r'sentinel_alertad_v2_(?:core|recovery|effects|directory|publication)_[0-9]{8}_[0-9]{6}_[0-9]{3}')
 LOCK_SQL = 'SELECT pg_catalog.pg_advisory_xact_lock(1094997554,3)'
 EFFECTS_LOCK_SQL = 'SELECT pg_catalog.pg_advisory_xact_lock(1094993202,2)'
 DIRECTORY_LOCK_SQL = 'SELECT pg_catalog.pg_advisory_xact_lock(1094997042,2)'
 COMMANDS_LOCK_SQL = 'SELECT pg_catalog.pg_advisory_xact_lock(1094992690,1)'
+PUBLICATION_LOCK_SQL = 'SELECT pg_catalog.pg_advisory_xact_lock(1094996018,1)'
 RESOURCE_LOCKS = {'capture': LOCK_SQL, 'effects': EFFECTS_LOCK_SQL,
-                  'directory': DIRECTORY_LOCK_SQL, 'commands': COMMANDS_LOCK_SQL}
+                  'directory': DIRECTORY_LOCK_SQL, 'commands': COMMANDS_LOCK_SQL, 'publication': PUBLICATION_LOCK_SQL}
 CONTROL = 'operacional.alertad_v2_source_control'
 TABLE_CONTROL = 'operacional.alertad_v2_table_control'
 MAX_INTEGER = 2**63 - 1
@@ -80,7 +81,7 @@ class PostgresCaptureJournal:
                             raise CaptureSQLError('captura_nao_inicializada')
                     yield cursor
                 completed = True
-        except (CaptureSQLError, CheckpointConflict, EvidenceConflict, ValueError):
+        except (CaptureSQLError, CheckpointConflict, EvidenceConflict, ValueError, ScopeAccessError):
             raise
         except Exception as error:
             sqlstate = getattr(error, 'sqlstate', None)

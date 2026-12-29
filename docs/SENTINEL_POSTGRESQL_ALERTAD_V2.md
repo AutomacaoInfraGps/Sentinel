@@ -368,3 +368,89 @@ incluindo os sete testes novos de diretorio/mailbox; parser PowerShell,
 SomentePlano e diff --check tambem passaram. Validacao PostgreSQL 067 depende
 do retorno do Rigel; os testes locais usam um double explicito de transporte e
 nao substituem sintaxe/permissoes/concorrencia do servidor real.
+
+## Diretorio/mailbox aprovados; leitores e publicacao SQL
+
+O retorno do Rigel confirmou 067 em
+`sentinel_alertad_v2_directory_20261229_075113_568`: onze tabelas conferiram
+com a referencia, incluindo disputa/snapshot, claim durante consulta, mudanca
+de escopo/token, expiracao, rollback e commit incerto. Captura e efeitos foram
+preservados. Nao repetir essa etapa. V1/V2 de producao continuaram inalterados.
+
+O pacote 068 acrescenta seis tabelas SQL na nova copia: identidade de schema,
+head de escopo, versoes integrais do escopo, contas ativas por revisao,
+health por componente e ultima projecao de painel. A assinatura, valores,
+campos adicionais, contas desabilitadas e ordem do documento de escopo ficam
+preservados no texto integral. A projecao de contas ativas usa exatamente
+parse_scope/Scope originais; o leitor confere ambas. Revisoes antigas nao sao
+sobrescritas. O espelho ativo e a versao original sao gravados na mesma transacao.
+
+Runtime, diretorio e publicacao possuem linhas de health independentes com CAS.
+Um componente nao substitui os dados do outro. Heartbeat mais antigo e revisao
+vencida sao recusados. A leitura aplica health_view em cada componente, sem
+congelar um estado saudavel antigo que estava embutido no heartbeat do pai.
+Datas futuras acima da tolerancia e heartbeats vencidos sinalizam indisponibilidade.
+Isso nao cria novo ciclo de consulta ao AD nem envia mensagens.
+
+O painel e montado pelo renderer atual com uma fonte SQL opcional; o caminho
+legado permanece o padrao ate selecao futura. O catalogo fechado de onze SELECTs
+de estado/detalhes e gerado a partir desse renderer. As consultas de estado
+filtram o escopo ativo; detalhes mantem limite 1..100 e offset ate 10.000,
+sem consulta a conta fora do escopo. A combinacao de eventos de bloqueio e
+query_audit continua igual. Desempate de audit por source_order corresponde
+a ordem do indice SQLite original. O sino reutiliza o formatador existente;
+os avisos de grupo do V1 continuam preservados.
+
+Resumos mensais usam dois agregados SQL, preservando o fuso fixo Brasilia,
+excecoes de acesso, identidades de avisos de senha e ranking. Nao carregam
+todos os alertas ou detalhes historicos no Python. Intencoes diretas e de
+resumo da mesma conta/ciclo/dia contam uma unica vez, como no leitor original.
+Estados e paginas tem limites explicitos; estouro recusa a leitura, sem truncar.
+O desempenho do historico real ainda precisa ser medido antes da ativacao.
+
+Escopo, health e dados de leitura compartilham um snapshot SQL REPEATABLE READ.
+A publicacao derivada e seu heartbeat sao gravados juntos por CAS; se escopo,
+outro publicador ou o proprio componente publication avancarem durante a
+montagem, o resultado antigo e recusado. Heartbeats de captura/diretorio podem
+avancar sem impedir a publicacao, pois suas linhas nao sao sobrescritas; o
+leitor usa o health mais recente no mesmo snapshot da leitura. Leitor recusa
+snapshot de outra revisao de escopo. Falha SQL nao
+retorna zeros nem abre arquivo local. Recibo de commit perdido exige releitura,
+nao repeticao cega. A projecao SQL e dado derivado; eventos/estados normalizados
+continuam sendo a fonte, sem promover monitor.json antigo a autoridade.
+
+```powershell
+& {
+    $ErrorActionPreference = 'Stop'
+    Set-Location 'C:\Automacao'
+    git pull --ff-only origin main
+    if ($LASTEXITCODE -ne 0) { throw 'Atualizacao falhou.' }
+    & '.\scripts\database\rehearse_alertad_v2_publication.ps1' `
+        -TemplateDatabase 'sentinel_alertad_v2_directory_20261229_075113_568'
+}
+```
+
+Usar senha SQL sentinel_admin. O wrapper confere as 31 tabelas do template
+sintetico aprovado e os quatro controles; copia para
+`sentinel_alertad_v2_publication_<data_hora>` e aplica 068 somente na nova copia.
+O template e preservado. As fixtures adicionais de painel sao apenas sinteticas;
+a referencia SQLite e temporaria. O ensaio compara painel, sino, resumos,
+expiracao, detalhes paginados e virada do mes em Brasilia. Tambem confere CAS,
+rollback, recibo incerto, falha SQL, troca de escopo e, no PostgreSQL nativo,
+disputa e snapshot entre conexoes. As 29 tabelas e controles originais devem
+permanecer iguais depois da preparacao das fixtures. Nao precisa reiniciar.
+
+Os grants 068 continuam exclusivos do novo isolado e do contrato de worker;
+nao criam roles globais nem liberam admissao web a tabelas de coleta/AD.
+O pacote ainda nao liga Runtime, DirectoryService e PublicationService reais
+a esses adaptadores, nao troca launcher/seletores e nao importa payload real.
+Ownership/fencing, permissao/DPAPI da conta real do worker, admissao web com
+privilegio minimo, copia de producao e corte continuam pendentes. O ensaio
+nativo 068 deve confirmar sintaxe/permissoes/concorrencia antes de prosseguir.
+
+Validacao local: 151 testes do SDK, 41 de modelo/componentes SQL e 15 do feed
+de notificacoes passaram (207 no total). Incluem o ensaio integral com double
+de transporte, ausencia de arquivos legados, resumos na virada do mes Brasilia,
+deduplicacao de expiracao e conflitos de escopo/health. Parser PowerShell,
+SomentePlano e git diff --check passaram. O double adapta explicitamente os
+agregados PostgreSQL para SQLite; nao e prova de sintaxe ou permissoes nativas.

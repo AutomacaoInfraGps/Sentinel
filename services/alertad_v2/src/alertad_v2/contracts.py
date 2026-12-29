@@ -133,3 +133,7 @@ class Source(Protocol):
 class CaptureJournal(Protocol):
     def checkpoint(self, source: str, lane: Lane) -> Cursor | None: ...
     def append(self, batch: CaptureBatch) -> CaptureReceipt: ...
+
+
+class ScopeAccessError(LookupError):
+    """Requested account is outside the active monitoring scope."""
