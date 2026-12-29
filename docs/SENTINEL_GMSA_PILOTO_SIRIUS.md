@@ -30,6 +30,10 @@ contagens de servicos e a verificacao dos campos Name/State/StartMode, alem
 das contagens do filtro Bitdefender usado atualmente pelo Sentinel. Zero
 servicos Bitdefender nao significa falha se a consulta completa teve sucesso.
 Erros sao apresentados por etapa/tipo/HRESULT, sem mensagem bruta de driver.
+Em ManagementException, o relatorio inclui tambem `wmi_codigo` e
+`wmi_codigo_hex` (ManagementStatus/WBEM). O HRESULT generico da excecao .NET
+nao permite concluir que houve acesso negado; usar o codigo WMI especifico
+antes de solicitar novas permissoes.
 
 `piloto_confirmado=true` exige DNS, os dois pings e as cinco consultas WMI.
 Falhas sao independentes: uma negacao de leitura de servicos nao vira lista

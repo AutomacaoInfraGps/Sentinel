@@ -58,5 +58,12 @@ Measure-Probe 'servicos' ([scriptblock]::Create($serviceProbe.CommandElements[-1
 if ($report.consultas.servicos.confirmado -or ($report | ConvertTo-Json -Depth 8) -match 'PRIVATE_SYNTHETIC_ERROR') {
     throw 'Service failure must be explicit and sanitized.'
 }
+Measure-Probe 'management_error' { throw [System.Management.ManagementException]::new('PRIVATE_WMI_ERROR') }
+if (-not $report.consultas.management_error.Contains('wmi_codigo') -or
+    -not $report.consultas.management_error.Contains('wmi_codigo_hex') -or
+    ($report | ConvertTo-Json -Depth 8) -match 'PRIVATE_WMI_ERROR') {
+    throw 'Typed WBEM code must be available without private error text.'
+}
 @{ consultas_sinteticas_aprovadas = 5; falha_de_servicos_sanitizada = $true
+   codigo_wmi_especifico_conferido = $true
    gmsa_real_executada = $false; rede_consultada = $false } | ConvertTo-Json
