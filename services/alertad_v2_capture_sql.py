@@ -14,7 +14,7 @@ from services.alertad_v2.src.alertad_v2.journal import CheckpointConflict, Evide
 from services.alertad_v2_schema import STORES
 
 
-DATABASE = re.compile(r'sentinel_alertad_v2_(?:core|recovery|effects|directory|publication|runtime)_[0-9]{8}_[0-9]{6}_[0-9]{3}')
+DATABASE = re.compile(r'sentinel_alertad_v2_(?:core|recovery|effects|directory|publication|runtime|web)_[0-9]{8}_[0-9]{6}_[0-9]{3}')
 LOCK_SQL = 'SELECT pg_catalog.pg_advisory_xact_lock(1094997554,3)'
 EFFECTS_LOCK_SQL = 'SELECT pg_catalog.pg_advisory_xact_lock(1094993202,2)'
 DIRECTORY_LOCK_SQL = 'SELECT pg_catalog.pg_advisory_xact_lock(1094997042,2)'
@@ -68,7 +68,7 @@ class PostgresCaptureJournal:
         completed = False
         try:
             with self.factory() as connection:
-                if write and self.database.startswith('sentinel_alertad_v2_runtime_') and getattr(connection, 'worker_fenced', False) is not True:
+                if write and self.database.startswith(('sentinel_alertad_v2_runtime_', 'sentinel_alertad_v2_web_')) and getattr(connection, 'worker_fenced', False) is not True:
                     raise CaptureSQLError('worker_lock_ausente')
                 with connection.cursor() as cursor:
                     cursor.execute('SET TRANSACTION ISOLATION LEVEL READ COMMITTED' if write else

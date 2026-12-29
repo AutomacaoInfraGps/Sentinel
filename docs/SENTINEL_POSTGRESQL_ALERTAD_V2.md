@@ -585,3 +585,73 @@ copia. So inicia o ensaio depois do JSON de conferencia inicial confirmada.
 Se recusar, preservar o banco e enviar o retorno; nao usar TemplateDatabase
 como tentativa automatica de contornar. Erros novos incluem somente tipo
 de excecao de lista fechada, etapa/codigo/SQLSTATE; sem mensagem bruta ou dados.
+
+## Runtime aprovado; contrato web de privilegio minimo
+
+O Rigel confirmou a retomada de geracao zero e aprovou 069 no proprio
+`sentinel_alertad_v2_runtime_20261229_085130_341`. Runtime/servicos SQL,
+mailbox, parada, reinicio sem duplicacao, continuidade, recusa de segundo dono,
+conexao antiga, liberacao antiga, rollback na perda de sessao e takeover atras
+da transacao antiga passaram. Os heartbeats independentes tambem passaram.
+Nao repetir 069. Producao, V1/V2 ativos e fontes reais foram preservados.
+
+O pacote 070 cria quatro funcoes RPC acessiveis a sentinel_api: snapshot do
+painel, detalhes paginados de conta ativa, status de pedido e admissao manual.
+Um helper interno de status nao e executavel pela API. Todas as funcoes usam
+SECURITY DEFINER sob sentinel_owner, search_path fixo pg_catalog, relacoes
+qualificadas e parametros tipados. Nao recebem SQL, targets, datas, status,
+contadores ou digests arbitrarios para gravacao. API nao recebe grants de
+tabela, coluna ou criacao de objetos. Schema/data de producao nao sao alterados.
+
+A admissao manual deriva o escopo completo no servidor, exige painel e
+heartbeats recentes e dono SQL vigente, preserva limite de 500 contas,
+capacidade de 128 pendencias, TTL de 15 minutos, reuso e idempotencia. A ordem
+de travas e escopo antes de comandos, como no worker. Targets SID ASCII sao
+ordenados e serializados com a mesma forma compacta do SDK; o digest funcional
+e comparado com hashlib da referencia. A API so pode criar pending via funcao;
+nao pode confirmar trabalho, publicar health ou mexer na coleta/AD/fence.
+Clock e timestamps de admissao/status vem do servidor, nao de argumento web.
+
+O cliente WebGateway aceita apenas o novo prefixo web, sentinel_api e porta
+5433; usa quatro statements fixos e verifica autorizacao antes de consultar
+SQL. Reutiliza formadores do painel/sino, expira heartbeat por componente e
+recusa conta fora do escopo. Detalhes sao limitados no cliente e no servidor.
+Recibo de commit perdido nao gera retry automatico: o identificador fica
+disponivel para reconciliacao por status. Nao consulta arquivos ou collector
+como fallback. A identidade collector e recusada pelo cliente API.
+
+```powershell
+& {
+    $ErrorActionPreference = 'Stop'
+    Set-Location 'C:\Automacao'
+    git pull --ff-only origin main
+    if ($LASTEXITCODE -ne 0) { throw 'Atualizacao falhou.' }
+    & '.\scripts\database\rehearse_alertad_v2_web_gateway.ps1' `
+        -TemplateDatabase 'sentinel_alertad_v2_runtime_20261229_085130_341'
+}
+```
+
+Usar senha SQL sentinel_admin nos prompts, inclusive no Python para prova da
+role. O preflight exige runtime sintetico parado e role API sem poderes amplos;
+nao altera membership para forcar passagem. Cria outra copia web e instala 070
+somente nela. A prova autentica como admin e aplica SET LOCAL ROLE sentinel_api
+antes dos dados, depois de SET TRANSACTION. Isso exercita os privilegios reais
+da role e nao comprova login/cofre exclusivo de API; essa pendencia permanece.
+Nao cria login nem modifica roles globais ou seletores.
+
+Na nova copia, somente o health sintetico e alinhado ao clock SQL; registros
+de evento, observacao e historico do template nao tem datas reescritas. Um ator
+de worker simulado com dono SQL atende os pedidos manuais pelo SDK original,
+sem fonte Windows/AD real. O ensaio verifica ACLs de tabela/coluna, tentativas
+reais de acesso recusadas, helper privado, igualdade de pedido/digest com
+mailbox SQLite temporaria, reuso, consumo e recibo incerto. Depois compara
+painel, sino e paginas com o leitor SQL aprovado e recusa pedido com coletor
+parado. O template anterior fica intacto. Nenhum envio externo e executado.
+
+Validacao local: 151 testes SDK e 75 SQL/modelo/notificacoes passaram (226),
+incluindo dez do cliente gateway; parser PowerShell, SomentePlano e diff --check
+aprovados. O PL/pgSQL, ACLs e chamadas RPC reais ainda dependem do Rigel. Nao
+substituir essa prova por mocks nem declarar ativacao concluida. Login/cofre
+real da API, credencial da conta do worker, launcher/selecao, carga integral e
+corte continuam pendentes. Os dois repositorios devem receber a mesma main
+apos a integracao deste pacote.
