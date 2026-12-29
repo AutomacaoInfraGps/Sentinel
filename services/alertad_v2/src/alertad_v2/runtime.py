@@ -19,6 +19,11 @@ def load_scope(path):
     if path.stat().st_size > 5_000_000:
         raise ValueError('scope file too large')
     body = json.loads(path.read_text(encoding='utf-8-sig'))
+    return parse_scope(body)
+
+
+def parse_scope(body):
+    """Same scope validation for file and SQL adapters; never expands access."""
     if not isinstance(body, dict) or body.get('assinatura') != 'AlertAD-Autenticacoes':
         raise ValueError('invalid scope signature')
     rows = body.get('contas')
@@ -68,6 +73,11 @@ def read_health(path, *, now, stale_seconds=90):
     if path.stat().st_size > 65536:
         raise ValueError('invalid health file size')
     body = json.loads(path.read_text(encoding='utf-8'))
+    return health_view(body, now=now, stale_seconds=stale_seconds)
+
+
+def health_view(body, *, now, stale_seconds=90):
+    body = dict(body)
     age = (now - datetime.fromisoformat(body['heartbeat_utc'])).total_seconds()
     body['stale'] = body.get('status') != 'stopped' and (age < -5 or age > stale_seconds)
     if body['stale']:

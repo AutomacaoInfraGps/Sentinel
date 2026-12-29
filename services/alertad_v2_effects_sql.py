@@ -8,7 +8,7 @@ from services.alertad_v2_effect_queries import QUERIES
 from services.alertad_v2_schema import STORES
 from services.alertad_v2.src.alertad_v2.integrated import IntegratedEffects
 
-DATABASE = re.compile(r'sentinel_alertad_v2_effects_[0-9]{8}_[0-9]{6}_[0-9]{3}')
+DATABASE = re.compile(r'sentinel_alertad_v2_(?:effects|publication)_[0-9]{8}_[0-9]{6}_[0-9]{3}')
 MAX_READ_ROWS = 5000
 
 

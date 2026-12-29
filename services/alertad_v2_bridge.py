@@ -6,6 +6,7 @@ from urllib.parse import urlencode
 
 from services.alertad_v2.src.alertad_v2.web_projection import read_projection,account_details
 from services.alertad_v2.src.alertad_v2.mailbox import CommandMailbox
+from services.alertad_v2.src.alertad_v2.contracts import ScopeAccessError
 
 
 def settings(config,*,environ=None):
@@ -30,10 +31,17 @@ def monitor(root,*,now=None,sid=None,offset=0,limit=20):
         raise ValueError('invalid V2 page')
     now=now or datetime.now(timezone.utc)
     body=read_projection(root,now=now)
+    return monitor_body(body,sid=sid,offset=offset,limit=limit,
+        details=lambda account:account_details(root,account,offset=offset,limit=limit))
+
+
+def monitor_body(body, *, sid=None, offset=0, limit=20, details=None):
+    if type(offset) is not int or offset<0 or type(limit) is not int or not 1<=limit<=100:
+        raise ValueError('invalid V2 page')
     if sid is not None:
         if sid not in {row['account_sid'] for row in body['accounts']}:
-            raise LookupError('account outside active scope')
-        return account_details(root,sid,offset=offset,limit=limit)
+            raise ScopeAccessError('account outside active scope')
+        return details(sid)
     alerts=body['alerts']
     body=dict(body,alerts=alerts[offset:offset+limit],has_more=len(alerts)>offset+limit,offset=offset)
     return body
@@ -41,6 +49,10 @@ def monitor(root,*,now=None,sid=None,offset=0,limit=20):
 
 def notifications(root,*,now=None,limit=100):
     body=read_projection(root,now=now or datetime.now(timezone.utc))
+    return notification_items(body,limit=limit)
+
+
+def notification_items(body, *, limit=100):
     result=[]
     for alert in body['alerts'][:limit]:
         result.append(dict(id=alert['notification_id'],type='alertad',severity=alert['severity'],

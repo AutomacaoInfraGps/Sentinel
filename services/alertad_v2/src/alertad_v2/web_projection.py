@@ -55,7 +55,7 @@ def expiry_notice_items(notice):
         yield notice
 
 
-def build_projection(root, scope, *, now):
+def build_projection(root, scope, *, now, source=None):
     root=Path(root)
     names=scope.accounts
     day=now.astimezone(BRASILIA).date().isoformat()
@@ -65,20 +65,20 @@ def build_projection(root, scope, *, now):
         index=local.year*12+local.month-1-distance
         months.append(f'{index//12:04d}-{index%12+1:02d}')
     try:
-        health=read_health(root/'health.json',now=now)
+        health=source.health(now=now) if source is not None else read_health(root/'health.json',now=now)
     except (OSError,ValueError,KeyError):
         health={'status':'unavailable','stale':True}
     fresh=not health.get('stale') and health.get('status') in {'running','capturing','capturing_with_gaps','recovering'}
     directory={}
-    if (root/'directory.db').exists():
-        with read_database(root/'directory.db',0x41445432,(1,2)) as connection:
+    if source is not None or (root/'directory.db').exists():
+        with source.database('directory') if source is not None else read_database(root/'directory.db',0x41445432,(1,2)) as connection:
             passwords={row['account']:json.loads(row['state_json']) for row in connection.execute('SELECT * FROM passwords')}
             locks={row['account']:dict(row) for row in connection.execute('SELECT * FROM lockouts')}
             due={row['account']:row['due'] for row in connection.execute("SELECT account,MIN(due) AS due FROM jobs WHERE kind='lockout' AND status='pending' GROUP BY account")}
             raw_notices=[dict(row) for row in connection.execute("SELECT * FROM notices WHERE channel='teams' AND kind IN ('password_expired','password_expired_summary') ORDER BY rowid DESC LIMIT 100")]
             notices=[item for notice in raw_notices for item in expiry_notice_items(notice)]
             expiry_months=[]
-            monthly_notices=[dict(row) for row in connection.execute("SELECT * FROM notices WHERE channel='teams' AND kind IN ('password_expired','password_expired_summary') AND day>=?",(months[0]+'-01',))]
+            monthly_notices=[] if source is not None else [dict(row) for row in connection.execute("SELECT * FROM notices WHERE channel='teams' AND kind IN ('password_expired','password_expired_summary') AND day>=?",(months[0]+'-01',))]
             seen_expiry=set()
             for notice in monthly_notices:
                 for item in expiry_notice_items(notice):
@@ -86,12 +86,14 @@ def build_projection(root, scope, *, now):
                     if key not in seen_expiry:
                         expiry_months.append({'account':item['account'],'month':item['day'][:7],'total':1})
                         seen_expiry.add(key)
+            if source is not None:
+                expiry_months=source.expiry_months(months[0]+'-01')
     else:
         passwords,locks,due,notices,expiry_months={},{},{},[],[]
     accounts=[]
     monthly={month:dict(month=month,access=0,lockouts=0,expired=0) for month in months}
     ranking={sid:dict(account_sid=sid,account_name=name,access=0,lockouts=0,expired=0) for sid,name in names.items()}
-    with read_database(root/'effects.db',0x41444532,(2,)) as connection:
+    with source.database('effects') if source is not None else read_database(root/'effects.db',0x41444532,(2,)) as connection:
         states={row['account_id']:dict(row) for row in connection.execute('SELECT * FROM accounts')}
         counts={row['account_id']:dict(row) for row in connection.execute('SELECT * FROM daily_counts WHERE day=?',(day,))}
         activity={row['account_id']:dict(row) for row in connection.execute('SELECT * FROM latest_activity')}
@@ -118,16 +120,18 @@ def build_projection(root, scope, *, now):
         rows=connection.execute('SELECT * FROM alerts ORDER BY created_at DESC,alert_id DESC LIMIT 500').fetchall()
         alerts=[alert_view(row,names) for row in rows if row['account_id'] in names]
         start=datetime.fromisoformat(months[0]+'-01').replace(tzinfo=BRASILIA).astimezone(timezone.utc).isoformat()
-        for row in connection.execute('SELECT account_id,kind,occurred_at FROM alerts WHERE occurred_at>=?',(start,)):
+        month_rows=source.alert_months(start) if source is not None else connection.execute('SELECT account_id,kind,occurred_at FROM alerts WHERE occurred_at>=?',(start,))
+        for row in month_rows:
             if row['account_id'] not in names:
                 continue
-            month=datetime.fromisoformat(row['occurred_at']).astimezone(BRASILIA).strftime('%Y-%m')
+            month=row['month'] if source is not None else datetime.fromisoformat(row['occurred_at']).astimezone(BRASILIA).strftime('%Y-%m')
             if month in monthly and row['kind'] in {'critical','preventive','after_lockout','locked'}:
                 key='lockouts' if row['kind']=='locked' else 'access'
                 if key=='lockouts' or names[row['account_id']].casefold() not in exempt:
-                    monthly[month][key]+=1
+                    total=row['total'] if source is not None else 1
+                    monthly[month][key]+=total
                     if month==months[-1]:
-                        ranking[row['account_id']][key]+=1
+                        ranking[row['account_id']][key]+=total
     seen=set()
     for notice in notices:
         sid=notice['account']
@@ -174,9 +178,15 @@ def read_projection(root, *, now):
         raise ValueError('projection size exceeded')
     body=json.loads(path.read_text(encoding='utf-8'))
     try:
-        body['health']=read_health(Path(root)/'health.json',now=now)
+        health=read_health(Path(root)/'health.json',now=now)
     except (OSError,ValueError,KeyError):
-        body['health']={'status':'unavailable','stale':True}
+        health={'status':'unavailable','stale':True}
+    return refresh_projection(body,health=health,now=now)
+
+
+def refresh_projection(body, *, health, now):
+    """Re-evaluate freshness and expiry for either persisted projection transport."""
+    body['health']=health
     if body['health'].get('stale') or body['health'].get('publication',{}).get('status')=='failed' or body['health'].get('status') not in {'running','capturing','capturing_with_gaps','recovering'}:
         body['health_message']='Coleta indisponível ou encerrada; exibindo os últimos registros conhecidos.'
         for account in body['accounts']:
@@ -196,11 +206,11 @@ def read_projection(root, *, now):
     return body
 
 
-def account_details(root, sid, *, offset=0, limit=20):
+def account_details(root, sid, *, offset=0, limit=20, source=None):
     if type(offset) is not int or not 0<=offset<=10000 or type(limit) is not int or not 1<=limit<=100:
         raise ValueError('invalid detail page')
     result={}
-    with read_database(Path(root)/'effects.db',0x41444532,(2,)) as connection:
+    with source.database('effects') if source is not None else read_database(Path(root)/'effects.db',0x41444532,(2,)) as connection:
         for kind,label in (('authentication','authentications'),('lockout','lockouts')):
             rows=connection.execute('SELECT * FROM event_details WHERE account_id=? AND kind=? ORDER BY occurred_at DESC,event_key DESC LIMIT ? OFFSET ?',
                                     (sid,kind,offset+limit+1 if kind=='lockout' else limit+1,0 if kind=='lockout' else offset)).fetchall()
@@ -212,8 +222,8 @@ def account_details(root, sid, *, offset=0, limit=20):
             result[label]=values
             if kind=='authentication':
                 result['has_more']=len(rows)>limit
-    if (Path(root)/'directory.db').exists():
-        with read_database(Path(root)/'directory.db',0x41445432,(1,2)) as connection:
+    if source is not None or (Path(root)/'directory.db').exists():
+        with source.database('directory') if source is not None else read_database(Path(root)/'directory.db',0x41445432,(1,2)) as connection:
             version=connection.execute('PRAGMA user_version').fetchone()[0]
             if version==2:
                 for row in connection.execute("SELECT finished_at,result FROM query_audit WHERE account=? AND kind='lockout' ORDER BY finished_at DESC LIMIT ?",(sid,offset+limit+1)):

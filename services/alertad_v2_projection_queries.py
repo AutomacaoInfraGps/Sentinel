@@ -1,0 +1,15 @@
+"""Generated closed readonly projection catalog; see build_alertad_v2_projection_queries.py."""
+
+QUERIES = {
+    ('directory', 'SELECT * FROM lockouts'): 'SELECT state.* FROM operacional.alertad_v2_directory_lockouts state JOIN operacional.alertad_v2_scope_accounts active ON active.account_sid=state.account AND active.revision=(SELECT revision FROM operacional.alertad_v2_scope_head WHERE singleton=1)',
+    ('directory', "SELECT * FROM notices WHERE channel='teams' AND kind IN ('password_expired','password_expired_summary') ORDER BY rowid DESC LIMIT 100"): "SELECT * FROM operacional.alertad_v2_directory_notices WHERE channel='teams' AND kind IN ('password_expired','password_expired_summary') ORDER BY source_order DESC LIMIT 100",
+    ('directory', 'SELECT * FROM passwords'): 'SELECT state.* FROM operacional.alertad_v2_directory_passwords state JOIN operacional.alertad_v2_scope_accounts active ON active.account_sid=state.account AND active.revision=(SELECT revision FROM operacional.alertad_v2_scope_head WHERE singleton=1)',
+    ('directory', "SELECT account,MIN(due) AS due FROM jobs WHERE kind='lockout' AND status='pending' GROUP BY account"): "SELECT account,MIN(due) AS due FROM operacional.alertad_v2_directory_jobs WHERE kind='lockout' AND status='pending' GROUP BY account",
+    ('directory', "SELECT finished_at,result FROM query_audit WHERE account=? AND kind='lockout' ORDER BY finished_at DESC LIMIT ?"): "SELECT finished_at,result FROM operacional.alertad_v2_directory_query_audit WHERE account=%s AND kind='lockout' ORDER BY finished_at DESC,source_order DESC LIMIT %s",
+    ('effects', 'SELECT * FROM accounts'): 'SELECT state.* FROM operacional.alertad_v2_effects_accounts state JOIN operacional.alertad_v2_scope_accounts active ON active.account_sid=state.account_id AND active.revision=(SELECT revision FROM operacional.alertad_v2_scope_head WHERE singleton=1)',
+    ('effects', 'SELECT * FROM alerts ORDER BY created_at DESC,alert_id DESC LIMIT 500'): 'SELECT * FROM operacional.alertad_v2_effects_alerts ORDER BY created_at DESC,alert_id DESC LIMIT 500',
+    ('effects', 'SELECT * FROM daily_counts WHERE day=?'): 'SELECT state.* FROM operacional.alertad_v2_effects_daily_counts state JOIN operacional.alertad_v2_scope_accounts active ON active.account_sid=state.account_id AND active.revision=(SELECT revision FROM operacional.alertad_v2_scope_head WHERE singleton=1) WHERE day=%s',
+    ('effects', 'SELECT * FROM event_details WHERE account_id=? AND kind=? ORDER BY occurred_at DESC,event_key DESC LIMIT ? OFFSET ?'): 'SELECT * FROM operacional.alertad_v2_effects_event_details WHERE account_id=%s AND kind=%s ORDER BY occurred_at DESC,event_key DESC LIMIT %s OFFSET %s',
+    ('effects', 'SELECT * FROM latest_activity'): 'SELECT state.* FROM operacional.alertad_v2_effects_latest_activity state JOIN operacional.alertad_v2_scope_accounts active ON active.account_sid=state.account_id AND active.revision=(SELECT revision FROM operacional.alertad_v2_scope_head WHERE singleton=1)',
+    ('effects', 'SELECT name FROM exceptions'): 'SELECT name FROM operacional.alertad_v2_effects_exceptions',
+}
