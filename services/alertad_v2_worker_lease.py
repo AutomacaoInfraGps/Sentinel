@@ -5,7 +5,7 @@ import threading
 
 from services.alertad_v2_capture_sql import CaptureSQLError
 
-DATABASE = re.compile(r'sentinel_alertad_v2_runtime_[0-9]{8}_[0-9]{6}_[0-9]{3}')
+DATABASE = re.compile(r'sentinel_alertad_v2_(?:runtime|web)_[0-9]{8}_[0-9]{6}_[0-9]{3}')
 NAMESPACE, RESOURCE = 0x415632, 7
 FENCE = 'operacional.alertad_v2_worker_fence'
 HELD = """SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_locks

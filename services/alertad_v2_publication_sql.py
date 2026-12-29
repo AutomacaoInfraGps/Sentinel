@@ -14,7 +14,7 @@ from services.alertad_v2.src.alertad_v2.runtime import parse_scope, health_view
 from services.alertad_v2.src.alertad_v2.detection import stamp
 from services.alertad_v2.src.alertad_v2.web_projection import build_projection, refresh_projection, account_details
 
-DATABASE = re.compile(r'sentinel_alertad_v2_(?:publication|runtime)_[0-9]{8}_[0-9]{6}_[0-9]{3}')
+DATABASE = re.compile(r'sentinel_alertad_v2_(?:publication|runtime|web)_[0-9]{8}_[0-9]{6}_[0-9]{3}')
 PREFIX = 'operacional.alertad_v2_'
 COMPONENTS = {'runtime', 'directory', 'publication'}
 
