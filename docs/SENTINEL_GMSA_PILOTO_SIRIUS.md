@@ -55,6 +55,31 @@ ausencia de Bitdefender como condicao de falha permanecem preservados.
 Esses testes nao comprovam permissoes ou coleta real; repetir o piloto no
 Rigel com as permissoes atuais, sem ampliar grants a partir de suposicoes.
 
+## Diagnostico servicos-2
+
+O worker versionado incorpora os campos adicionais revisados do segundo ZIP,
+mantendo o helper com parametro explicito e sem instalar pacotes externos.
+Informa `linhas_completas`, `incompletos` (no maximo dez nomes de servicos e
+campos faltantes), `detalhes_omitidos`, `bits_visivel` e `netlogon_visivel`.
+Nao exporta DisplayName, PathName ou StartName dos servicos incompletos.
+
+Os indicadores de visibilidade significam apenas que o nome foi retornado;
+nao exigem estado Running nem comprovam existencia/ausencia fora da enumeracao.
+`inventario_integral_validado` permanece false: nao ha comparacao com uma
+referencia administrativa local. Mesmo quantidades iguais nao comprovam que
+os conjuntos de servicos sao iguais. Uma futura conferencia deve comparar
+identidades e considerar os horarios de coleta.
+
+Um registro incompleto continua reprovando a etapa. Este pacote nao cria
+estado PARCIAL no Sentinel nem muda o aceite do piloto. A eventual preservacao
+de resultados parciais de producao exige um contrato separado de validade e
+completude, sem converter invisibilidade em servico ausente/offline.
+
+O harness passou dez cenarios sinteticos, incluindo 77 servicos com um
+incompleto, limite de dez detalhes em doze incompletos e visibilidade de BITS
+parado/Netlogon sem Bitdefender. Uma consulta de servicos por cenario; nenhum
+acesso real a rede, gMSA, SCM ou alteracao de permissoes durante esses testes.
+
 `piloto_confirmado=true` exige DNS, os dois pings e as cinco consultas WMI.
 Falhas sao independentes: uma negacao de leitura de servicos nao vira lista
 vazia de sucesso nem e ocultada por sucesso da coleta de hardware.
