@@ -8,7 +8,7 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $report = [ordered]@{
     modo = 'piloto_sirius_gmsa_wmi_dcom'; execucao = $RunId
-    versao_diagnostico = 'servicos-1'
+    versao_diagnostico = 'servicos-2'
     iniciado_em_utc = [DateTime]::UtcNow.ToString('o')
     alvo = 'sirius.galaxia.local'; ip_esperado = '10.254.12.11'
     conta_gmsa_confirmada = $false; kerberos_exigido = $true
@@ -51,6 +51,9 @@ function New-ServiceDiagnostic {
         consulta_concluida = $false; quantidade = $null
         linhas_incompletas = $null; sem_nome = $null
         sem_estado = $null; sem_modo_inicio = $null
+        linhas_completas = $null; incompletos = $null; detalhes_omitidos = $null
+        bits_visivel = $null; netlogon_visivel = $null
+        inventario_integral_validado = $false
     }
 }
 try {
@@ -125,13 +128,28 @@ try {
         $emptyState = 0
         $emptyMode = 0
         $invalidRows = 0
+        $details = @()
+        $svcDiag.bits_visivel = $false
+        $svcDiag.netlogon_visivel = $false
         foreach ($service in $services) {
-            $missing = $false
-            if (-not $service.Name) { $emptyName++; $missing = $true }
-            if (-not $service.State) { $emptyState++; $missing = $true }
-            if (-not $service.StartMode) { $emptyMode++; $missing = $true }
-            if ($missing) { $invalidRows++ }
+            $missing = @()
+            if ($service.Name -eq 'BITS') { $svcDiag.bits_visivel = $true }
+            if ($service.Name -eq 'Netlogon') { $svcDiag.netlogon_visivel = $true }
+            if (-not $service.Name) { $emptyName++; $missing += 'Name' }
+            if (-not $service.State) { $emptyState++; $missing += 'State' }
+            if (-not $service.StartMode) { $emptyMode++; $missing += 'StartMode' }
+            if ($missing.Count -gt 0) {
+                $invalidRows++
+                if ($details.Count -lt 10) {
+                    # Diagnostic disclosure is limited to incomplete service names
+                    # and fixed property names, never accounts or command lines.
+                    $details += [ordered]@{ nome = $service.Name; faltam = $missing }
+                }
+            }
         }
+        $svcDiag.incompletos = $details
+        $svcDiag.detalhes_omitidos = $invalidRows - $details.Count
+        $svcDiag.linhas_completas = $services.Count - $invalidRows
         $svcDiag.linhas_incompletas = $invalidRows
         $svcDiag.sem_nome = $emptyName
         $svcDiag.sem_estado = $emptyState

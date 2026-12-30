@@ -58,6 +58,26 @@ function Get-WmiObject {
                     [pscustomobject]@{ Name = 'Other'; DisplayName = 'Other'; State = 'Running'; StartMode = 'Auto' }
                     return
                 }
+                'inventory_77' {
+                    foreach ($number in 1..76) {
+                        $name = if ($number -eq 1) { 'BITS' } elseif ($number -eq 2) { 'Netlogon' } else { 'Synthetic' + $number }
+                        [pscustomobject]@{ Name = $name; DisplayName = 'Synthetic'; State = 'Running'; StartMode = 'Auto' }
+                    }
+                    [pscustomobject]@{ Name = 'Incomplete77'; DisplayName = 'Synthetic'; State = ''; StartMode = 'Manual' }
+                    return
+                }
+                'detail_limit' {
+                    foreach ($number in 1..12) {
+                        [pscustomobject]@{ Name = ('Incomplete' + $number); DisplayName = 'PRIVATE_DISPLAY';
+                            State = ''; StartMode = 'Auto'; StartName = 'PRIVATE_ACCOUNT'; PathName = 'PRIVATE_COMMAND' }
+                    }
+                    return
+                }
+                'visible_without_bitdefender' {
+                    [pscustomobject]@{ Name = 'BITS'; DisplayName = 'Synthetic'; State = 'Stopped'; StartMode = 'Manual' }
+                    [pscustomobject]@{ Name = 'Netlogon'; DisplayName = 'Synthetic'; State = 'Running'; StartMode = 'Auto' }
+                    return
+                }
             }
             [pscustomobject]@{ Name = 'BitdefenderSynthetic'; DisplayName = 'Synthetic'; State = 'Running'; StartMode = 'Auto' }
             [pscustomobject]@{ Name = 'Other'; DisplayName = 'Other'; State = 'Stopped'; StartMode = 'Manual' }
@@ -89,7 +109,10 @@ $cases = @(
     @{ scenario = 'incomplete'; confirmed = $false; reason = 'campos_incompletos'; queryCompleted = $true; count = 1 },
     @{ scenario = 'field_error'; confirmed = $false; reason = 'erro_leitura_campos'; queryCompleted = $true; count = 1 },
     @{ scenario = 'count_error'; confirmed = $false; reason = 'erro_contagem'; queryCompleted = $true; count = 1 },
-    @{ scenario = 'no_bitdefender'; confirmed = $true; reason = 'ok'; queryCompleted = $true; count = 1 }
+    @{ scenario = 'no_bitdefender'; confirmed = $true; reason = 'ok'; queryCompleted = $true; count = 1 },
+    @{ scenario = 'inventory_77'; confirmed = $false; reason = 'campos_incompletos'; queryCompleted = $true; count = 77 },
+    @{ scenario = 'detail_limit'; confirmed = $false; reason = 'campos_incompletos'; queryCompleted = $true; count = 12 },
+    @{ scenario = 'visible_without_bitdefender'; confirmed = $true; reason = 'ok'; queryCompleted = $true; count = 2 }
 )
 foreach ($case in $cases) {
     $script:serviceScenario = $case.scenario
@@ -107,7 +130,24 @@ foreach ($case in $cases) {
     }
     if ($case.scenario -eq 'query_error' -and -not $result.Contains('wmi_codigo')) { throw 'WBEM status lost.' }
     if ($case.scenario -eq 'no_bitdefender' -and $result.dados.bitdefender_servicos -ne 0) { throw 'Bitdefender is not mandatory.' }
-    if (($result | ConvertTo-Json -Depth 8) -match 'PRIVATE_SYNTHETIC_ERROR|BitdefenderSynthetic') {
+    if ($diag.inventario_integral_validado) { throw 'Enumeration alone cannot prove full inventory.' }
+    if ($case.scenario -eq 'inventory_77' -and
+        ($diag.linhas_completas -ne 76 -or $diag.linhas_incompletas -ne 1 -or
+         @($diag.incompletos).Count -ne 1 -or $diag.incompletos[0].nome -ne 'Incomplete77' -or
+         @($diag.incompletos[0].faltam).Count -ne 1 -or $diag.incompletos[0].faltam[0] -ne 'State' -or
+         -not $diag.bits_visivel -or -not $diag.netlogon_visivel)) { throw '77-service diagnostic mismatch.' }
+    if ($case.scenario -eq 'detail_limit' -and
+        (@($diag.incompletos).Count -ne 10 -or $diag.detalhes_omitidos -ne 2 -or $diag.linhas_completas -ne 0)) {
+        throw 'Incomplete service details must be bounded.'
+    }
+    if ($case.scenario -eq 'no_bitdefender' -and ($diag.bits_visivel -or $diag.netlogon_visivel)) {
+        throw 'Visibility must reflect returned services.'
+    }
+    if ($case.scenario -eq 'visible_without_bitdefender' -and
+        (-not $diag.bits_visivel -or -not $diag.netlogon_visivel -or $result.dados.bitdefender_servicos -ne 0)) {
+        throw 'Visibility must not require Running state or Bitdefender.'
+    }
+    if (($result | ConvertTo-Json -Depth 8) -match 'PRIVATE_SYNTHETIC_ERROR|BitdefenderSynthetic|PRIVATE_DISPLAY|PRIVATE_ACCOUNT|PRIVATE_COMMAND') {
         throw 'Service details or private error text leaked.'
     }
 }
