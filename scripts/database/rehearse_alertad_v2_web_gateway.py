@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 import getpass
 import json
 from pathlib import Path
+import re
 import sys
 import tempfile
 import time
@@ -20,6 +21,98 @@ from services.alertad_v2_directory_sql import PostgresDirectoryTasks,PostgresCom
 from services.alertad_v2.src.alertad_v2.mailbox import CommandMailbox
 from services.alertad_v2.src.alertad_v2.directory_tasks import PasswordFacts,LockoutFacts
 from scripts.database.rehearse_alertad_v2_capture_core import require
+
+
+TEMPLATE = re.compile(r'^sentinel_alertad_v2_runtime_[0-9]{8}_[0-9]{6}_[0-9]{3}$')
+
+
+def read_admin_password(*, gui=False):
+    if gui:
+        import tkinter as tk
+        from tkinter import simpledialog
+        root=tk.Tk()
+        try:
+            root.withdraw()
+            root.attributes('-topmost',True)
+            value=simpledialog.askstring('Ensaio web V2 isolado',
+                'Senha SQL sentinel_admin (Ctrl+V para colar):',show='*',parent=root)
+        finally:
+            root.destroy()
+    else:
+        value=getpass.getpass('Senha SQL sentinel_admin (somente prova da role no isolado): ')
+    if value is None or value=='':
+        raise ValueError('entrada_senha_nao_informada')
+    return value
+
+
+def connection_failure_code(error):
+    # Match known diagnostics locally, never export raw libpq text/parameters.
+    message=str(error).casefold()
+    for needles,code in (
+        (('no password supplied','entrada_senha_nao_informada'),'senha_nao_informada'),
+        (('password authentication failed','autentica\u00e7\u00e3o por senha falhou'),'autenticacao_senha_recusada'),
+        (('in recovery mode','starting up','shutting down'),'servidor_indisponivel'),
+        (('connection refused','conexao recusada','conex\u00e3o recusada'),'conexao_recusada'),
+        (('timeout expired','connection timeout'),'tempo_conexao_excedido'),
+        (('too many clients','remaining connection slots'),'limite_de_conexoes'),
+    ):
+        if any(needle in message for needle in needles):
+            return code
+    return 'nao_confirmado'
+
+
+def initial_snapshot(database,factory):
+    """Bounded, read-only snapshot of one synthetic database, no resets."""
+    require(DATABASE.fullmatch(database) is not None or TEMPLATE.fullmatch(database) is not None)
+    from scripts.database.postgresql_backup import begin_read,table_fingerprints
+    with factory() as connection:
+        with connection.cursor() as cursor:
+            begin_read(cursor)
+            cursor.execute("SELECT current_database(),current_user,inet_server_port(),replace(current_setting('data_directory'),chr(92),'/')")
+            require(cursor.fetchone()==(database,'sentinel_admin',5433,'E:/Sentinel/PostgreSQL/data'))
+            cursor.execute("SELECT tablename FROM pg_catalog.pg_tables WHERE schemaname NOT IN ('pg_catalog','information_schema') AND schemaname !~ '^pg_toast' AND schemaname !~ '^pg_temp' ORDER BY schemaname,tablename")
+            names=[row[0] for row in cursor.fetchall()]
+            require(len(names)==39 and all(re.fullmatch(r'alertad_v2_[a-z0-9_]+',name) for name in names))
+            cursor.execute("SELECT coalesce(sum(pg_catalog.pg_total_relation_size(c.oid)),0) FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='operacional' AND c.relkind='r'")
+            require(cursor.fetchone()[0]<=64*1024*1024)
+            for name in names:
+                cursor.execute('SELECT count(*) FROM (SELECT 1 FROM operacional.'+name+' LIMIT 5001) bounded')
+                require(cursor.fetchone()[0]<=5000)
+            cursor.execute('SELECT version,epoch,owner_pid FROM '+PREFIX+'worker_fence WHERE id=1')
+            fence=cursor.fetchone()
+            require(fence is not None and fence[0]==1 and fence[1]>0 and fence[2] is None)
+            cursor.execute('SELECT 1 FROM '+PREFIX+"commands_commands WHERE status IN ('pending','running') LIMIT 1")
+            require(cursor.fetchone() is None)
+            cursor.execute('SELECT 1 FROM '+PREFIX+"directory_jobs WHERE status='running' LIMIT 1")
+            require(cursor.fetchone() is None)
+            if DATABASE.fullmatch(database):
+                cursor.execute("SELECT pg_catalog.to_regprocedure(p) IS NOT NULL FROM unnest(%s::text[]) p",([
+                    'operacional.alertad_v2_web_snapshot()',
+                    'operacional.alertad_v2_web_details(text,integer,integer)',
+                    'operacional.alertad_v2_web_status(text)',
+                    'operacional.alertad_v2_web_request(text)',
+                    'operacional.alertad_v2_web_status_internal(text,timestamp with time zone)',
+                ],))
+                require(cursor.fetchall()==[(True,)]*5)
+            cursor.execute("SELECT c.relname,a.attname,pg_catalog.format_type(a.atttypid,a.atttypmod),a.attnotnull FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace JOIN pg_catalog.pg_attribute a ON a.attrelid=c.oid WHERE n.nspname='operacional' AND c.relkind='r' AND a.attnum>0 AND NOT a.attisdropped ORDER BY c.relname,a.attnum")
+            columns=cursor.fetchall()
+            return columns,table_fingerprints(cursor)
+
+
+def check_initial(database,template,admin_factory,*,on_stage=None):
+    require(DATABASE.fullmatch(database) is not None and TEMPLATE.fullmatch(template) is not None)
+    stage=on_stage or (lambda value:None)
+    stage('conferencia_isolado_somente_leitura')
+    actual=initial_snapshot(database,lambda:admin_factory(database))
+    stage('conferencia_template_somente_leitura')
+    expected=initial_snapshot(template,lambda:admin_factory(template))
+    if actual!=expected:
+        raise core.CaptureSQLError('retomada_recusada')
+    return dict(modo='conferencia_preinicio_gateway_web_somente_leitura',
+        conexao_admin_confirmada=True,estado_integral_confere_com_template=True,
+        tabelas_conferidas=39,gravacoes_executadas=False,novo_banco_criado=False,
+        comparacao_atomica_entre_bancos=False,
+        backend_producao_alterado=False)
 
 
 def scalar(factory,sql,params=()):
@@ -228,7 +321,14 @@ def exercise(database,collector_factory,api_factory,*,on_stage=None):
 def main(argv=None):
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--database',required=True)
+    parser.add_argument('--password-gui',action='store_true')
+    action=parser.add_mutually_exclusive_group()
+    action.add_argument('--check-initial',action='store_true')
+    action.add_argument('--resume-initial',action='store_true')
+    parser.add_argument('--template-database')
     args=parser.parse_args(argv)
+    if (args.check_initial or args.resume_initial) != bool(args.template_database):
+        parser.error('--check-initial/--resume-initial exige --template-database, exclusivamente.')
     stage=['conexao_isolada']
     try:
         require(DATABASE.fullmatch(args.database) is not None)
@@ -236,15 +336,30 @@ def main(argv=None):
         from services.operational_postgres_credentials import read_collector_password
         import psycopg
         runtime_guard()
+        if args.template_database:
+            require(TEMPLATE.fullmatch(args.template_database) is not None)
+        stage[0]='entrada_senha_admin'
+        admin_password=read_admin_password(gui=args.password_gui)
+        def admin(selected):
+            return psycopg.connect(host='127.0.0.1',port=5433,dbname=selected,user='sentinel_admin',password=admin_password,
+                connect_timeout=5,autocommit=False,options='-c search_path=pg_catalog -c timezone=UTC -c default_transaction_read_only=on')
+        if args.check_initial or args.resume_initial:
+            checked=check_initial(args.database,args.template_database,admin,on_stage=lambda value:stage.__setitem__(0,value))
+            print(json.dumps(checked))
+            if args.check_initial:
+                return 0
+        stage[0]='credencial_collector'
         password=read_collector_password()
-        admin_password=getpass.getpass('Senha SQL sentinel_admin (somente prova da role no isolado): ')
         def collector():
             return psycopg.connect(host='127.0.0.1',port=5433,dbname=args.database,user='sentinel_collector',password=password,
                 connect_timeout=5,autocommit=False,options='-c search_path=pg_catalog -c timezone=UTC')
         @contextmanager
         def api():
+            previous=stage[0]
+            stage[0]='conexao_admin_prova_api'
             with psycopg.connect(host='127.0.0.1',port=5433,dbname=args.database,user='sentinel_admin',password=admin_password,
                 connect_timeout=5,autocommit=False,options='-c search_path=pg_catalog -c timezone=UTC') as connection:
+                stage[0]=previous
                 yield RoleSession(connection)
         result=exercise(args.database,collector,api,on_stage=lambda value:stage.__setitem__(0,value))
         result.update(modo='ensaio_gateway_web_alertad_v2_sql_isolado',banco_isolado=args.database,
@@ -257,7 +372,7 @@ def main(argv=None):
     except Exception as error:
         print(json.dumps(dict(modo='ensaio_gateway_web_v2_nao_confirmado',etapa=stage[0],
             tipo=type(error).__name__ if type(error).__name__ in {'CaptureSQLError','PermissionError','ValueError','TypeError','AssertionError','OperationalError','ProgrammingError','RuntimeError'} else 'nao_classificado',
-            codigo=error.code if isinstance(error,core.CaptureSQLError) else 'nao_confirmado',
+            codigo=error.code if isinstance(error,core.CaptureSQLError) else connection_failure_code(error),
             sqlstate=error.sqlstate if isinstance(error,core.CaptureSQLError) else getattr(error,'sqlstate',None),
             backend_producao_alterado=False,orientacao='Preserve os isolados; envie o retorno sem repetir automaticamente.')))
         return 1

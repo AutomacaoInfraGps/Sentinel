@@ -2,6 +2,10 @@
 param(
     [ValidatePattern('^sentinel_alertad_v2_runtime_[0-9]{8}_[0-9]{6}_[0-9]{3}$')]
     [string]$TemplateDatabase,
+    [ValidatePattern('^sentinel_alertad_v2_web_[0-9]{8}_[0-9]{6}_[0-9]{3}$')]
+    [string]$ResumeDatabase,
+    [switch]$SomenteConferir,
+    [switch]$SenhaPopup,
     [switch]$SomentePlano
 )
 Set-StrictMode -Version Latest
@@ -10,17 +14,31 @@ if ($SomentePlano) {
     'Conferir template runtime aprovado e role API; copiar para novo isolado web; aplicar 070 somente nele.'
     'Provar ACLs com SET ROLE, painel/detalhes e admissao manual; sem criar login ou alterar membership global.'
     'Repreparar apenas health sintetico da nova copia para o relogio SQL; preservar producao e isolados anteriores.'
+    'ResumeDatabase confere integralmente as tabelas contra o template, sem createdb/DDL/reset; SomenteConferir nao executa o ensaio.'
     return
 }
 if ($env:COMPUTERNAME -ne 'RIGEL' -or -not $TemplateDatabase) { throw 'Execute no Rigel com o runtime isolado aprovado.' }
+if ($SomenteConferir -and -not $ResumeDatabase) { throw 'SomenteConferir exige ResumeDatabase.' }
 Set-Location -LiteralPath 'C:\Automacao'
 $python='C:\Automacao\.venv31410\Scripts\python.exe'
 $bin='C:\Program Files\PostgreSQL\18\bin'
 $database='sentinel_alertad_v2_web_'+(Get-Date -Format 'yyyyMMdd_HHmmss_fff')
+if ($ResumeDatabase) { $database=$ResumeDatabase }
 $stage='preflight_template_e_role'
 try {
     & $python -B -X utf8 -c 'from scripts.database.postgresql_backup import runtime_guard; runtime_guard()'
     if ($LASTEXITCODE -ne 0) { throw 'Contexto nao confirmado.' }
+    if ($ResumeDatabase) {
+        $stage='conferencia_inicial_do_isolado_existente'
+        $arguments=@('-B','-X','utf8','.\scripts\database\rehearse_alertad_v2_web_gateway.py',
+            '--database',$database,'--template-database',$TemplateDatabase)
+        if ($SomenteConferir) { $arguments+='--check-initial' } else { $arguments+='--resume-initial' }
+        if ($SenhaPopup) { $arguments+='--password-gui' }
+        & $python @arguments
+        if ($LASTEXITCODE -ne 0) { throw 'Isolado nao confirmado; nenhuma recriacao/DDL/reset sera executada.' }
+        Write-Output ('Isolado existente preservado: '+$database)
+        return
+    }
     @'
 BEGIN TRANSACTION READ ONLY;
 DO $$
@@ -65,12 +83,14 @@ GRANT CONNECT ON DATABASE "$database" TO sentinel_collector,sentinel_api;
     & (Join-Path $bin 'psql.exe') -X -q -h 127.0.0.1 -p 5433 -U sentinel_admin -d $database -W -v ON_ERROR_STOP=1 -f '.\scripts\database\sql\070_alertad_v2_web_gateway.sql'
     if ($LASTEXITCODE -ne 0) { throw 'Gateway do novo isolado nao confirmado.' }
     $stage='contratos_e_permissoes_api'
-    & $python -B -X utf8 '.\scripts\database\rehearse_alertad_v2_web_gateway.py' --database $database
+    $arguments=@('-B','-X','utf8','.\scripts\database\rehearse_alertad_v2_web_gateway.py','--database',$database)
+    if ($SenhaPopup) { $arguments+='--password-gui' }
+    & $python @arguments
     if ($LASTEXITCODE -ne 0) { throw 'Gateway nao confirmado.' }
     'Gateway ensaiado somente na nova copia; logins, memberships, seletores e workers reais preservados.'
     Write-Output ('Novo isolado mantido: '+$database)
 } catch {
     Write-Output ('Etapa: '+$stage)
-    Write-Output ('Nome reservado do novo isolado: '+$database)
+    Write-Output ('Isolado desta etapa: '+$database)
     throw 'Preserve os isolados; envie o retorno sem repetir automaticamente. Producao nao ativada.'
 }
