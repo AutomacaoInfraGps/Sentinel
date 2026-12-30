@@ -655,3 +655,38 @@ substituir essa prova por mocks nem declarar ativacao concluida. Login/cofre
 real da API, credencial da conta do worker, launcher/selecao, carga integral e
 corte continuam pendentes. Os dois repositorios devem receber a mesma main
 apos a integracao deste pacote.
+
+## Falha na primeira etapa 070 e retomada do isolado existente
+
+O banco `sentinel_alertad_v2_web_20261230_102520_380` foi criado e recebeu
+070; o Python parou em `permissoes_efetivas_api` com OperationalError sem
+SQLSTATE, antes de health, dono ou pedidos sinteticos. Isso nao confirma
+falta de privilegios: a conexao admin pode ter falhado antes da consulta.
+Nao recriar nem apagar o isolado e nao alterar grants por esse retorno.
+
+`-SenhaPopup` permite colar a senha SQL sentinel_admin na etapa Python;
+senha vazia e recusada. Categorias fechadas de erro ajudam a distinguir
+autenticacao, recuperacao do servidor, timeout e limite de conexoes; nenhuma
+mensagem bruta de libpq ou senha e exportada.
+
+Primeiro, conferir somente por leitura:
+
+```powershell
+& '.\scripts\database\rehearse_alertad_v2_web_gateway.ps1' `
+    -TemplateDatabase 'sentinel_alertad_v2_runtime_20261229_085130_341' `
+    -ResumeDatabase 'sentinel_alertad_v2_web_20261230_102520_380' `
+    -SomenteConferir -SenhaPopup
+```
+
+A comparacao usa snapshots read-only separados: identidade/porta/diretorio,
+39 tabelas com ate 5000 linhas cada e ate 64 MiB de relacoes, worker sem dono,
+nenhum pedido pendente/em execucao, cinco funcoes presentes no alvo, colunas
+e fingerprints integrais das linhas contra o template aprovado. A comparacao
+entre bancos nao e atomica; nao iniciar outros ensaios nesses isolados durante
+a conferencia/retomada. Nao acessa credencial collector nem grava dados.
+
+Depois de confirmada, retirar apenas `-SomenteConferir` para retomar o ensaio.
+A retomada repete a conferencia antes dos testes, nao executa createdb/DDL,
+nao restaura valores, nao zera geracao e nao contorna divergencias. Se um
+teste posterior gravou dados sinteticos, a comparacao deve recusar retomada;
+preservar esse estado para diagnostico. Producao e template sao preservados.
