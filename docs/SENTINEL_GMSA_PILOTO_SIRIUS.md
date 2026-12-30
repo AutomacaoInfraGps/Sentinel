@@ -35,6 +35,26 @@ Em ManagementException, o relatorio inclui tambem `wmi_codigo` e
 nao permite concluir que houve acesso negado; usar o codigo WMI especifico
 antes de solicitar novas permissoes.
 
+A versao `servicos-1` incorpora o detalhamento proposto no arquivo externo
+revisado `Sentinel-Servicos-Diag.zip`. O ZIP nao e instalado nem executado:
+as alteracoes estao no worker versionado e no harness de testes do projeto.
+O launcher habitual continua sendo usado, sem pasta PilotoDiag paralela.
+
+`consultas.servicos.diagnostico` informa `etapa`, `motivo`,
+`consulta_concluida`, `quantidade`, `linhas_incompletas`, `sem_nome`,
+`sem_estado` e `sem_modo_inicio`. Se a consulta ou leitura de propriedades
+falhar antes da contagem terminar, campos nao apurados permanecem null.
+Nao tratar null como zero. O diagnostico e passado explicitamente ao helper,
+em vez de tornar Measure-Probe dependente de uma variavel externa.
+
+Os testes simulados executam o corpo real das consultas com WMI substituido:
+sucesso, erro WMI, lista vazia, campos incompletos, erro ao acessar propriedade,
+erro na contagem Bitdefender e sucesso sem Bitdefender. Cada cenario faz uma
+unica consulta de servicos. Kerberos, identidade, validacoes, codigo WMI e
+ausencia de Bitdefender como condicao de falha permanecem preservados.
+Esses testes nao comprovam permissoes ou coleta real; repetir o piloto no
+Rigel com as permissoes atuais, sem ampliar grants a partir de suposicoes.
+
 `piloto_confirmado=true` exige DNS, os dois pings e as cinco consultas WMI.
 Falhas sao independentes: uma negacao de leitura de servicos nao vira lista
 vazia de sucesso nem e ocultada por sucesso da coleta de hardware.
