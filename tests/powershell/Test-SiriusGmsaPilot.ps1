@@ -5,8 +5,14 @@ $worker = Join-Path $root 'scripts/Test-SiriusGmsaWorker.ps1'
 $tokens = $null; $errorsFound = $null
 $tree = [Management.Automation.Language.Parser]::ParseFile($worker, [ref]$tokens, [ref]$errorsFound)
 if ($errorsFound.Count) { throw 'Worker parse failure.' }
-$helper = $tree.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Measure-Probe' }, $true)
-. ([scriptblock]::Create($helper.Extent.Text))
+foreach ($functionName in @('Measure-Probe', 'New-ServiceDiagnostic')) {
+    $helper = $tree.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $functionName }, $true)
+    . ([scriptblock]::Create($helper.Extent.Text))
+}
+function Get-ProbeBody($Command) {
+    $block = @($Command.CommandElements | Where-Object { $_ -is [Management.Automation.Language.ScriptBlockExpressionAst] })[0]
+    [scriptblock]::Create($block.ScriptBlock.EndBlock.Extent.Text)
+}
 $probes = @($tree.FindAll({ param($n)
     $n -is [Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Measure-Probe'
 }, $true) | Where-Object { $_.CommandElements[1].Value -ne 'dns' })
@@ -14,6 +20,7 @@ $wmi = @{ ComputerName = 'sirius.galaxia.local'; Namespace = 'root\cimv2'
     Authority = 'Kerberos:GALAXIA\SIRIUS'; Authentication = 'PacketPrivacy'; Impersonation = 'Impersonate' }
 $script:failClass = ''
 $script:classes = @()
+$script:serviceScenario = 'success'
 function Get-WmiObject {
     [CmdletBinding()]
     param($Class, $ComputerName, $Namespace, $Authority, $Authentication, $Impersonation, $Filter)
@@ -35,6 +42,23 @@ function Get-WmiObject {
             [pscustomobject]@{ DeviceID = 'C:'; Size = 100GB; FreeSpace = 50GB }
         }
         'Win32_Service' {
+            switch ($script:serviceScenario) {
+                'query_error' { throw [System.Management.ManagementException]::new('PRIVATE_SYNTHETIC_ERROR') }
+                'empty' { return }
+                'incomplete' {
+                    [pscustomobject]@{ Name = ''; DisplayName = ''; State = $null; StartMode = '' }
+                    return
+                }
+                'field_error' { [pscustomobject]@{ Name = 'Other'; StartMode = 'Manual' }; return }
+                'count_error' {
+                    [pscustomobject]@{ Name = 'Other'; State = 'Running'; StartMode = 'Auto' }
+                    return
+                }
+                'no_bitdefender' {
+                    [pscustomobject]@{ Name = 'Other'; DisplayName = 'Other'; State = 'Running'; StartMode = 'Auto' }
+                    return
+                }
+            }
             [pscustomobject]@{ Name = 'BitdefenderSynthetic'; DisplayName = 'Synthetic'; State = 'Running'; StartMode = 'Auto' }
             [pscustomobject]@{ Name = 'Other'; DisplayName = 'Other'; State = 'Stopped'; StartMode = 'Manual' }
         }
@@ -43,8 +67,13 @@ function Get-WmiObject {
 }
 $report = @{ consultas = [ordered]@{} }
 foreach ($probe in $probes) {
-    $body = [scriptblock]::Create($probe.CommandElements[-1].ScriptBlock.EndBlock.Extent.Text)
-    Measure-Probe $probe.CommandElements[1].Value $body
+    $body = Get-ProbeBody $probe
+    if ($probe.CommandElements[1].Value -eq 'servicos') {
+        $svcDiag = New-ServiceDiagnostic
+        Measure-Probe 'servicos' $body -Diagnostic $svcDiag
+    } else {
+        Measure-Probe $probe.CommandElements[1].Value $body
+    }
 }
 if ($report.consultas.Count -ne 5 -or @($report.consultas.Values | Where-Object { -not $_.confirmado }).Count) {
     throw ('Synthetic successful queries failed: ' + ($report | ConvertTo-Json -Depth 8))
@@ -52,11 +81,35 @@ if ($report.consultas.Count -ne 5 -or @($report.consultas.Values | Where-Object 
 if ($report.consultas.servicos.dados.quantidade -ne 2 -or $report.consultas.memoria_e_modelo.dados.memoria_gib -ne 8) {
     throw 'Wrong hardware/service payload.'
 }
-$script:failClass = 'Win32_Service'
 $serviceProbe = @($probes | Where-Object { $_.CommandElements[1].Value -eq 'servicos' })[0]
-Measure-Probe 'servicos' ([scriptblock]::Create($serviceProbe.CommandElements[-1].ScriptBlock.EndBlock.Extent.Text))
-if ($report.consultas.servicos.confirmado -or ($report | ConvertTo-Json -Depth 8) -match 'PRIVATE_SYNTHETIC_ERROR') {
-    throw 'Service failure must be explicit and sanitized.'
+$cases = @(
+    @{ scenario = 'success'; confirmed = $true; reason = 'ok'; queryCompleted = $true; count = 2 },
+    @{ scenario = 'query_error'; confirmed = $false; reason = 'erro_consulta'; queryCompleted = $false; count = $null },
+    @{ scenario = 'empty'; confirmed = $false; reason = 'lista_vazia'; queryCompleted = $true; count = 0 },
+    @{ scenario = 'incomplete'; confirmed = $false; reason = 'campos_incompletos'; queryCompleted = $true; count = 1 },
+    @{ scenario = 'field_error'; confirmed = $false; reason = 'erro_leitura_campos'; queryCompleted = $true; count = 1 },
+    @{ scenario = 'count_error'; confirmed = $false; reason = 'erro_contagem'; queryCompleted = $true; count = 1 },
+    @{ scenario = 'no_bitdefender'; confirmed = $true; reason = 'ok'; queryCompleted = $true; count = 1 }
+)
+foreach ($case in $cases) {
+    $script:serviceScenario = $case.scenario
+    $before = $script:classes.Count
+    $svcDiag = New-ServiceDiagnostic
+    Measure-Probe 'servicos' (Get-ProbeBody $serviceProbe) -Diagnostic $svcDiag
+    $result = $report.consultas.servicos
+    $diag = $result.diagnostico
+    if ($result.confirmado -ne $case.confirmed -or $diag.motivo -ne $case.reason -or
+        $diag.consulta_concluida -ne $case.queryCompleted -or $diag.quantidade -ne $case.count -or
+        $script:classes.Count -ne ($before + 1)) { throw ('Wrong service diagnostic: ' + $case.scenario) }
+    if ($case.scenario -eq 'incomplete' -and
+        ($diag.sem_nome -ne 1 -or $diag.sem_estado -ne 1 -or $diag.sem_modo_inicio -ne 1 -or $diag.linhas_incompletas -ne 1)) {
+        throw 'Missing fields must be counted without duplicating rows.'
+    }
+    if ($case.scenario -eq 'query_error' -and -not $result.Contains('wmi_codigo')) { throw 'WBEM status lost.' }
+    if ($case.scenario -eq 'no_bitdefender' -and $result.dados.bitdefender_servicos -ne 0) { throw 'Bitdefender is not mandatory.' }
+    if (($result | ConvertTo-Json -Depth 8) -match 'PRIVATE_SYNTHETIC_ERROR|BitdefenderSynthetic') {
+        throw 'Service details or private error text leaked.'
+    }
 }
 Measure-Probe 'management_error' { throw [System.Management.ManagementException]::new('PRIVATE_WMI_ERROR') }
 if (-not $report.consultas.management_error.Contains('wmi_codigo') -or
@@ -65,5 +118,6 @@ if (-not $report.consultas.management_error.Contains('wmi_codigo') -or
     throw 'Typed WBEM code must be available without private error text.'
 }
 @{ consultas_sinteticas_aprovadas = 5; falha_de_servicos_sanitizada = $true
+   cenarios_servicos_aprovados = $cases.Count
    codigo_wmi_especifico_conferido = $true
    gmsa_real_executada = $false; rede_consultada = $false } | ConvertTo-Json

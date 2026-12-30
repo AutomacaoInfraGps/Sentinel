@@ -8,6 +8,7 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $report = [ordered]@{
     modo = 'piloto_sirius_gmsa_wmi_dcom'; execucao = $RunId
+    versao_diagnostico = 'servicos-1'
     iniciado_em_utc = [DateTime]::UtcNow.ToString('o')
     alvo = 'sirius.galaxia.local'; ip_esperado = '10.254.12.11'
     conta_gmsa_confirmada = $false; kerberos_exigido = $true
@@ -16,7 +17,7 @@ $report = [ordered]@{
     sentinel_alterado = $false; servicos_alterados = $false
     permissoes_de_escrita_nao_testadas = $true
 }
-function Measure-Probe([string]$Name, [scriptblock]$Probe) {
+function Measure-Probe([string]$Name, [scriptblock]$Probe, [System.Collections.IDictionary]$Diagnostic = $null) {
     $watch = [Diagnostics.Stopwatch]::StartNew()
     try {
         $data = & $Probe
@@ -38,7 +39,19 @@ function Measure-Probe([string]$Name, [scriptblock]$Probe) {
             $exception = $exception.InnerException
         }
     }
+    if ($null -ne $Diagnostic) {
+        $report.consultas[$Name]['diagnostico'] = $Diagnostic
+    }
     $report.consultas[$Name]['duracao_ms'] = $watch.ElapsedMilliseconds
+}
+function New-ServiceDiagnostic {
+    [ordered]@{
+        inicio_utc = [DateTime]::UtcNow.ToString('o')
+        etapa = 'consulta_wmi'; motivo = 'erro_consulta'
+        consulta_concluida = $false; quantidade = $null
+        linhas_incompletas = $null; sem_nome = $null
+        sem_estado = $null; sem_modo_inicio = $null
+    }
 }
 try {
     if ($env:COMPUTERNAME -ne 'RIGEL') { throw 'Host divergente.' }
@@ -97,17 +110,46 @@ try {
                livre_gib = [Math]::Round($_.FreeSpace / 1GB, 2) }
         })
     }
+    $svcDiag = New-ServiceDiagnostic
     Measure-Probe 'servicos' {
         $services = @(Get-WmiObject @wmi -Class Win32_Service)
-        if ($services.Count -eq 0) { throw 'Servicos ausentes.' }
-        if (@($services | Where-Object { -not $_.Name -or -not $_.State -or -not $_.StartMode }).Count) {
+        $svcDiag.consulta_concluida = $true
+        $svcDiag.quantidade = $services.Count
+        $svcDiag.etapa = 'validacao'
+        if ($services.Count -eq 0) {
+            $svcDiag.motivo = 'lista_vazia'
+            throw 'Servicos ausentes.'
+        }
+        $svcDiag.motivo = 'erro_leitura_campos'
+        $emptyName = 0
+        $emptyState = 0
+        $emptyMode = 0
+        $invalidRows = 0
+        foreach ($service in $services) {
+            $missing = $false
+            if (-not $service.Name) { $emptyName++; $missing = $true }
+            if (-not $service.State) { $emptyState++; $missing = $true }
+            if (-not $service.StartMode) { $emptyMode++; $missing = $true }
+            if ($missing) { $invalidRows++ }
+        }
+        $svcDiag.linhas_incompletas = $invalidRows
+        $svcDiag.sem_nome = $emptyName
+        $svcDiag.sem_estado = $emptyState
+        $svcDiag.sem_modo_inicio = $emptyMode
+        if ($invalidRows -gt 0) {
+            $svcDiag.motivo = 'campos_incompletos'
             throw 'Dados de servicos incompletos.'
         }
+        $svcDiag.etapa = 'contagem_bitdefender'
+        $svcDiag.motivo = 'erro_contagem'
         $bitdefender = @($services | Where-Object { $_.Name -match 'Bitdefender' -or $_.DisplayName -match 'Bitdefender' })
-        @{ quantidade = $services.Count; nome_estado_inicio_confirmados = $true
+        $summary = @{ quantidade = $services.Count; nome_estado_inicio_confirmados = $true
            bitdefender_servicos = $bitdefender.Count
            bitdefender_em_execucao = @($bitdefender | Where-Object { $_.State -eq 'Running' }).Count }
-    }
+        $svcDiag.etapa = 'fim'
+        $svcDiag.motivo = 'ok'
+        $summary
+    } -Diagnostic $svcDiag
     $report.piloto_confirmado = @($report.consultas.Values | Where-Object { -not $_.confirmado }).Count -eq 0
 } catch {
     $report['falha_precondicao'] = @{ tipo = $_.Exception.GetType().Name
